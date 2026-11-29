@@ -2410,6 +2410,16 @@ function splitGutters(rects, mode) {
   return out;
 }
 
+// Restack a view only when it is not already on top. addChildView on a view that is already a
+// child takes it out and puts it back, and on a Mac that throws away the page's mouse tracking:
+// a video player that had hidden the pointer then never hears the mouse move again, so the
+// pointer stayed invisible (Jason, 29-Nov-2026: "the moment I play a video the mouse disappears").
+// layout() runs on every state change, so in full screen this happened many times a minute.
+function onTop(view) {
+  const kids = mainWin.contentView.children;
+  if (kids[kids.length - 1] !== view) mainWin.contentView.addChildView(view);
+}
+
 let panes = [];
 let gutters = [];
 let wasFull = false;
@@ -2441,15 +2451,15 @@ function layout() {
     const r = contentRect(); const pw = Math.round(r.width * 0.5);
     peek.view.setBounds({ x: r.x + r.width - pw - 8, y: r.y + 8, width: pw, height: r.height - 16 });
     peek.view.setVisible(!full);
-    if (!overlay && !full) mainWin.contentView.addChildView(peek.view);
+    if (!overlay && !full) onTop(peek.view);
   }
   // A video in full screen owns the whole screen. The AI panel, Peek and the sidebar's view were
   // still stacked above it (seen 13-Nov-2026): they took the mouse over a third of the picture,
   // so the controls never came back and the pointer stayed hidden until Escape. The playing tab
   // goes to the top while it is full screen, and the sidebar's view back on top when it leaves
   // with a panel or a revealed sidebar showing.
-  if (full && active.view) mainWin.contentView.addChildView(active.view);
-  else if (wasFull && (overlay || sideReveal)) mainWin.contentView.addChildView(uiView);
+  if (full && active.view) onTop(active.view);
+  else if (wasFull && (overlay || sideReveal)) onTop(uiView);
   wasFull = !!full;
   if (stageWin && !stageWin.isDestroyed()) {
     const [sw, sh] = stageWin.getContentSize();
@@ -3116,8 +3126,8 @@ function setVolume(t, v) {
 function setOverlay(on) {
   overlay = !!on;
   if (!mainWin) return;
-  if (overlay || sideReveal) mainWin.contentView.addChildView(uiView);
-  else mainWin.contentView.addChildView(uiView, 0);
+  if (overlay || sideReveal) onTop(uiView);
+  else if (mainWin.contentView.children[0] !== uiView) mainWin.contentView.addChildView(uiView, 0);
   layout();
   // Settings sits OVER the page, but the keyboard was still in the page
   // underneath, so Escape went to the website and the panel stayed open. The
