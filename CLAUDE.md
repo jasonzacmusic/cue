@@ -4,6 +4,10 @@ Cue is Nathaniel School of Music's free, open-source browser, built on Electron 
 Owner: Jason Zac, a non-coder who works by voice. GitHub (`main`) is the source of truth.
 `AGENTS.md` points here so Codex reads the same file.
 
+## 0.7.21 — The pointer stays over video
+
+Cue re-added page views to the window on every layout, which on macOS removes and re-adds the view and can leave the pointer hidden over a playing video. `onTop()` in main.js now restacks a view only when it is not already on top. `test/cursor-real.js` proves it on the real screen with the real mouse (by hand only, nobody teaching): the pointer returns in a normal window, full screen, after re-layouts and on YouTube.
+
 ## 0.7.20 — The tab on air, live in Cue's window
 
 Choosing a tab that is on air no longer shows only the words "On air". Cue's window shows that tab live and passes clicks, the scroll wheel, typing, paste and dictation to the real page, which stays in the Stage window, so the class sees every change. `src/main/stage-remote.js` (DevTools screencast plus Input events on the debugger wearIdentity already holds; never detached there). `test/stage-remote.js`.
