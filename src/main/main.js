@@ -24,6 +24,7 @@ const tabAgent = require('./tab-agent');
 const { homepageKey } = require('./homepage');
 const tools = require('./page-tools');
 const capture = require('./capture');
+const stageRemote = require('./stage-remote');
 const importer = require('./importer');
 const extensions = require('./extensions');
 const { createVanish } = require('./vanish');
@@ -3641,6 +3642,20 @@ function uiCommandRaw(cmd, a = {}) {
     case 'split-add': addToSplit(a.id); break;
     case 'live': if (a.on) enterQueueFromBrowser(); else setLive(false); break;
     case 'take': take(a.id); break;
+    // The on-air tab, live and clickable in Cue's own window (stage-remote.js).
+    // Only a tab that really is in the Stage; anything else stops the pictures.
+    case 'stage-remote': {
+      const st = a.id ? byId(a.id) : null;
+      if (!st || st.host !== 'stage' || !st.view || isLocked(st.identity)) { stageRemote.stop(); break; }
+      stageRemote.start(liveContents(st.view), st.id, a.size, (id, data) => sendEvent('stage-frame', { id, data }));
+      break;
+    }
+    case 'stage-input': {
+      const st = a.id ? byId(a.id) : null;
+      if (!st || st.host !== 'stage' || !st.view || stageRemote.current() !== st.id) break;
+      stageRemote.input(liveContents(st.view), st.view, a.ev).catch((e) => logProblem('stage-remote', e));
+      break;
+    }
     case 'cue-add': cueAdd(Number(a.id)); break;
     case 'cue-remove': cueRemove(Number(a.id)); break;
     case 'cue-next': cueNextId = Number(a.id); pushState(); break;

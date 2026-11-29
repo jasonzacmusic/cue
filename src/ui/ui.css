@@ -160,6 +160,18 @@ body.overlay #content { background: transparent; }
 #frames .frame.active { box-shadow: 0 0 0 2px var(--accent); }
 .placeholder { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--muted); font-size: 15px; padding: 24px; }
 .placeholder b { color: var(--onair); display: block; font-size: 22px; margin-bottom: 6px; }
+/* The tab on air, live and clickable (stage-remote.js). */
+.stageremote { position: absolute; inset: 0; display: flex; flex-direction: column; background: #000; }
+.stageremote[hidden] { display: none; }
+.sr-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--onair-wash); color: var(--ink); font-size: 12.5px; border-bottom: 1.5px solid var(--onair); }
+.sr-bar b { color: var(--onair); letter-spacing: .06em; text-transform: uppercase; font-size: 11px; }
+.sr-said { color: var(--muted); }
+.sr-pic { position: relative; flex: 1; min-height: 0; }
+.sr-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; cursor: default; user-select: none; -webkit-user-drag: none; }
+.sr-pic img:not([src]) { visibility: hidden; }
+.sr-pic.focus { box-shadow: inset 0 0 0 2px var(--onair); }
+.sr-wait { position: absolute; inset: 0; display: grid; place-items: center; color: #aaa; font-size: 14px; pointer-events: none; }
+.sr-keys { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; }
 
 /* ---------- overlays ---------- */
 .suggest { position: fixed; z-index: 10; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 50px -16px var(--shadow); padding: 6px; max-height: 60vh; overflow-y: auto; }

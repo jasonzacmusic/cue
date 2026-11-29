@@ -1195,10 +1195,89 @@ function renderContent() {
     const ub = $('#ph-unlock');
     if (ub) ub.onclick = () => send('folder', { name: S.folder });
   }
-  else if (S.live && a && a.id === S.programId) { ph.hidden = false; ph.innerHTML = '<div><b>On air</b>This tab is showing in the Cue Stage window.<br>Click another tab to cue it, then press TAKE.</div>'; }
+  else if (S.live && a && (a.id === S.programId || a.host === 'stage')) ph.hidden = true; // shown live below
   else if (a && a.host === 'popout') { ph.hidden = false; ph.innerHTML = '<div><b style="color:var(--ink)">Popped out</b>This tab is in its own window, ready for Zoom or OBS.<br>Close that window to bring it back.</div>'; }
   else ph.hidden = true;
+  srSync(S.live && a && !S.folderLocked && (a.id === S.programId || a.host === 'stage') ? a.id : null);
 }
+
+// ---------- the tab on air, live and clickable (main/stage-remote.js) ----------
+// The page stays in the Stage window for the class; this is its picture, and
+// every click, wheel turn and key on the picture goes to the real page.
+const SR = { id: null, size: '', moveQueued: null };
+const srBox = $('#stageremote'); const srPic = $('#sr-pic'); const srImg = $('#sr-img'); const srKeys = $('#sr-keys');
+function srSize() {
+  const r = srPic.getBoundingClientRect(); const d = window.devicePixelRatio || 1;
+  return { w: Math.round(r.width * d), h: Math.round(r.height * d) };
+}
+function srSync(id) {
+  if (!id) {
+    if (SR.id) { send('stage-remote', { id: null }); SR.id = null; SR.size = ''; }
+    srBox.hidden = true; srImg.removeAttribute('src'); return;
+  }
+  srBox.hidden = false;
+  const size = srSize(); const key = `${size.w}x${size.h}`;
+  if (id !== SR.id) { srImg.removeAttribute('src'); $('#sr-wait').hidden = false; }
+  if (id !== SR.id || key !== SR.size) { SR.id = id; SR.size = key; send('stage-remote', { id, size }); }
+}
+addEventListener('resize', () => { if (SR.id) srSync(SR.id); });
+// Where on the picture, as fractions of the picture itself (it is letterboxed
+// to keep the Stage's shape, so the black bars do not count).
+function srPoint(e) {
+  const r = srImg.getBoundingClientRect();
+  const nw = srImg.naturalWidth || r.width; const nh = srImg.naturalHeight || r.height;
+  const s = Math.min(r.width / nw, r.height / nh); const w = nw * s; const h = nh * s;
+  const x0 = r.left + (r.width - w) / 2; const y0 = r.top + (r.height - h) / 2;
+  return { fx: (e.clientX - x0) / w, fy: (e.clientY - y0) / h };
+}
+const srMods = (e) => ({ alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey });
+const srSend = (ev) => { if (SR.id) send('stage-input', { id: SR.id, ev }); };
+srImg.addEventListener('pointerdown', (e) => {
+  if (!srImg.getAttribute('src')) return;
+  e.preventDefault();
+  srImg.setPointerCapture(e.pointerId);
+  srKeys.focus({ preventScroll: true });
+  srSend({ type: 'down', ...srPoint(e), button: e.button, clicks: e.detail || 1, mods: srMods(e) });
+});
+srImg.addEventListener('pointermove', (e) => {
+  if (!srImg.getAttribute('src')) return;
+  const queued = !!SR.moveQueued;
+  SR.moveQueued = { type: 'move', ...srPoint(e), held: e.buttons & 1 ? 1 : 0, button: 0, mods: srMods(e) };
+  if (!queued) requestAnimationFrame(() => { const m = SR.moveQueued; SR.moveQueued = null; if (m) srSend(m); });
+});
+srImg.addEventListener('pointerup', (e) => {
+  if (!srImg.getAttribute('src')) return;
+  SR.moveQueued = null;
+  srSend({ type: 'up', ...srPoint(e), button: e.button, clicks: e.detail || 1, mods: srMods(e) });
+});
+srImg.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+  srSend({ type: 'wheel', ...srPoint(e), dx: e.deltaX * k, dy: e.deltaY * k, mods: srMods(e) });
+}, { passive: false });
+srImg.addEventListener('contextmenu', (e) => e.preventDefault());
+srImg.addEventListener('dragstart', (e) => e.preventDefault());
+srKeys.addEventListener('focus', () => srPic.classList.add('focus'));
+srKeys.addEventListener('blur', () => srPic.classList.remove('focus'));
+srKeys.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.isComposing) return;
+  // Paste (and dictation, which pastes) arrives as the paste event below.
+  if ((e.metaKey || e.ctrlKey) && (e.key === 'v' || e.key === 'V')) return;
+  e.preventDefault();
+  srSend({ type: 'key', key: e.key, code: e.code, keyCode: e.keyCode, mods: srMods(e) });
+});
+srKeys.addEventListener('keyup', (e) => {
+  e.stopPropagation(); e.preventDefault();
+  srSend({ type: 'key', up: true, key: e.key, code: e.code, keyCode: e.keyCode, mods: srMods(e) });
+});
+srKeys.addEventListener('paste', (e) => {
+  e.preventDefault();
+  const text = e.clipboardData && e.clipboardData.getData('text/plain');
+  if (text) srSend({ type: 'text', text });
+});
+// Anything typed some other way (dictation, an input method) still reaches the page.
+srKeys.addEventListener('input', () => { const v = srKeys.value; srKeys.value = ''; if (v) srSend({ type: 'text', text: v }); });
 
 function renderLive() {
   const box = $('#livebox');
@@ -3161,6 +3240,7 @@ window.cue.onEvent((name, data) => {
   }
   else if (name === 'find-result') $('#findcount').textContent = data.total ? `${data.active}/${data.total}` : 'No matches';
   else if (name === 'program-thumb' && activityOpen && S.live) $('#lb-thumb').src = data;
+  else if (name === 'stage-frame' && data && data.id === SR.id) { srImg.src = data.data; $('#sr-wait').hidden = true; }
   else if (name === 'share-picker') sharePicker(data);
   else if (name === 'palette-open') openPalette();
   else if (name === 'palette') showPalette(data.colors);
