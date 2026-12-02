@@ -42,7 +42,20 @@ module.exports = async (c) => {
     const background = c.openTab({ url: base + '/background', background: true });
     const activePage = await until(() => pageAt(active, base + '/active'), 'active tab');
     await until(() => pageAt(background, base + '/background'), 'background tab');
-    await activePage.executeJavaScript("sessionStorage.setItem('control', 'preserved')");
+    await activePage.executeJavaScript(`
+      sessionStorage.setItem('control', 'preserved');
+      document.body.insertAdjacentHTML('afterbegin', '<input id="level" type="range"><textarea id="draft"></textarea>');
+      document.getElementById('draft').dispatchEvent(new InputEvent('input', { bubbles: true }));
+      document.getElementById('level').focus();
+    `);
+    activePage.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
+    activePage.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
+    await wait(150);
+    assert.ok(!active.dirty, 'a media slider or a synthetic input must not mark a draft');
+    await activePage.executeJavaScript("document.getElementById('draft').focus()");
+    await activePage.insertText('unfinished draft');
+    await until(() => active.dirty, 'trusted text edit');
+    console.log('PASS only real edits protect a tab as unfinished work');
     const old = await losePage(background);
     assert.ok(!c.win().contentView.children.includes(old), 'destroyed view was detached');
     c.sendState();

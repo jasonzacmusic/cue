@@ -86,7 +86,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
   const RESULT = path.join(UPDATES, 'swap-result.json');
   const TOLD = path.join(UPDATES, 'told.json');
   const say = (e) => { if (log) log({ tool: 'update', error: String((e && e.message) || e) }); };
-  // state: idle | checking | available | downloading | ready | error
+  // state: idle | checking | available | downloading | ready | installing | error
   let state = { state: 'idle', version: app.getVersion(), latest: null, notes: '', percent: 0, error: '', blocked: '' };
   let timer = null;
   let staged = null; // the unpacked app waiting to be swapped in
@@ -152,7 +152,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
     try {
       const copy = await fetchCopy(offer, state.latest);
       const old = staged;
-      if (!old) { dropCopy(copy.dest); return; } // swapped in while this was fetching
+      if (!old || state.state === 'installing') { dropCopy(copy.dest); return; }
       staged = copy.dest;
       dropCopy(old);
       push({ latest: copy.version, notes: offer.notes, feed: offer });
@@ -163,7 +163,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
   }
 
   async function check({ quiet = true } = {}) {
-    if (state.state === 'downloading' || state.state === 'checking') return state;
+    if (installing || state.state === 'downloading' || state.state === 'checking') return state;
     // Background checks stay silent on read-only/system folders so we never waste
     // bandwidth. When the person explicitly clicks "Check for Updates", relocate
     // to a writable permanent home (~/Applications, /Applications, %LOCALAPPDATA%,
@@ -186,6 +186,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
       if (!waiting) push({ state: quiet ? 'idle' : 'error', error: quiet ? '' : SAY.feed });
       return state;
     }
+    if (installing) return state;
     if (!offer) { if (!waiting) push({ state: 'idle', error: '' }); return state; }
     if (waiting) {
       await refreshWaiting(offer);
@@ -339,9 +340,10 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
       return false;
     }
     if (usedSibling && aside) {
-      // Trash via Finder/NSFileManager (works without Full Disk Access); if unavailable, remove cleanly.
-      const trashPromise = shell && typeof shell.trashItem === 'function' ? shell.trashItem(aside) : Promise.reject(new Error('no trashItem'));
-      Promise.resolve(trashPromise).catch(() => { try { fs.rmSync(aside, { recursive: true, force: true }); } catch {} });
+      // Keep the previous installation recoverable if the Trash is unavailable.
+      if (shell && typeof shell.trashItem === 'function') {
+        Promise.resolve(shell.trashItem(aside)).catch((e) => say(`Previous Cue retained at ${aside}: ${e.message}`));
+      }
     }
     dropCopy(staged);
     staged = null;
@@ -377,16 +379,31 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
 
   // The only step that closes Cue, and only ever because you clicked it.
   let installing = false;
-  async function install() {
-    if (installing) return state;
+  async function install({ version = state.latest, confirm } = {}) {
+    if (installing || state.state !== 'ready' || !staged || version !== state.latest) return state;
     installing = true;
-    try { return await installReady(); } finally { installing = false; }
+    try {
+      push({ error: '' });
+      const reason = canInterrupt?.();
+      if (typeof reason === 'string' && reason) { push({ error: reason }); return state; }
+      if (reason && (!confirm || !await confirm(reason.message))) return state;
+      if (version !== state.latest) return state;
+      push({ state: 'installing' });
+      await settleFirst();
+      const current = canInterrupt?.();
+      if (current && (typeof current === 'string' || current.key !== reason?.key)) {
+        push({ state: 'ready', error: typeof current === 'string' ? current : 'Open work changed. Choose Install and reopen again when ready.' });
+        return state;
+      }
+      return installReady();
+    } catch (e) {
+      say(e);
+      push({ state: 'error', error: SAY.install });
+      return state;
+    } finally { installing = false; }
   }
 
-  async function installReady() {
-    if (state.state !== 'ready' || !staged) return state;
-    const reason = canInterrupt && canInterrupt();
-    if (reason) { push({ error: reason }); return state; }
+  function installReady() {
     const where = target({ allowRelocate: true });
     if (where.blocked) { push({ state: 'idle', blocked: where.blocked === 'readonly' ? 'readonly' : '', error: '' }); return state; }
     let live = where.live;
@@ -398,13 +415,12 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
         // Fallback for non-admin Macs where /Applications cannot be written directly:
         // install cleanly into ~/Applications/Cue.app so every user can still update!
         const userBundle = path.join(homedir, 'Applications', 'Cue.app');
-        if (path.resolve(live) !== path.resolve(userBundle) && swapMac(userBundle)) {
+        if (path.resolve(live) !== path.resolve(userBundle) && !wouldDowngrade(userBundle) && swapMac(userBundle)) {
           live = userBundle;
           ok = true;
         }
       }
       if (!ok) { push({ state: 'error', error: SAY.install }); return state; }
-      await settleFirst();
       app.relaunch({ execPath: path.join(live, 'Contents', 'MacOS', 'Cue') });
       app.exit(0);
       return state;
@@ -414,7 +430,6 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
         try { fs.mkdirSync(live, { recursive: true }); ensureEntries({ platform: 'win32', home: live, env: env || process.env, homedir, shell }); } catch (e) { say(e); }
       }
       if (!winSwap(where, true)) { push({ state: 'error', error: SAY.install }); return state; }
-      await settleFirst();
       app.exit(0);
       return state;
     }
@@ -429,7 +444,6 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
     } else {
       if (!linuxSwap(where)) { push({ state: 'error', error: SAY.install }); return state; }
     }
-    await settleFirst();
     app.relaunch({ execPath: launcher, args: process.argv.slice(1) });
     app.exit(0);
     return state;

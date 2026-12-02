@@ -3815,7 +3815,7 @@ function uiCommandRaw(cmd, a = {}) {
     case 'set-scene': if (t) { t.obsScene = a.scene || ''; pushState(); persist(); } break;
     case 'update-check': if (updater) updater.check({ quiet: false }); break;
     case 'update-get': if (updater) updater.download(); break;
-    case 'update-install': if (updater) { saveNow(); updater.install(); } break;
+    case 'update-install': installCueUpdate(a.version); break;
     case 'update-notes': if (updater) updater.openPage(); break;
     case 'update-dismiss': if (updater) updater.dismiss(); break;
     case 'agent-copy': clipboard.writeText(agentSetupText()); sendEvent('toast', 'AI setup copied.'); break;
@@ -5406,6 +5406,20 @@ const aiTabs = () => tabs.filter((t) => t.identity !== 'vanish' && agentsMay(t.i
 
 // ---------------------------------------------------------------- menus
 const MAC = process.platform === 'darwin';
+function installCueUpdate(version) {
+  if (!updater) return;
+  return updater.install({
+    version,
+    confirm: async (message) => {
+      const choice = await dialog.showMessageBox(mainWin, {
+        type: 'warning', message: 'Install and reopen Cue now?', detail: message,
+        buttons: ['Keep working', 'Install and reopen'], defaultId: 0, cancelId: 0,
+      });
+      return choice.response === 1;
+    },
+  });
+}
+
 async function checkForUpdates() {
   if (!updater) return;
   const u = await updater.check({ quiet: false });
@@ -5435,11 +5449,8 @@ async function checkForUpdates() {
   if (updater.state().latest !== u.latest) return;
   if (available) await updater.download();
   if (ready) {
-    const result = await updater.install();
-    if (result.error) {
-      const c2 = await dialog.showMessageBox(mainWin, { message: result.error, buttons: ['OK', 'Open Download Page'], defaultId: 0, cancelId: 0 });
-      if (c2.response === 1) openTab({ url: LABS_PAGE, identity: openFolder() });
-    }
+    const result = await installCueUpdate(u.latest);
+    if (result?.error) await dialog.showMessageBox(mainWin, { message: result.error, buttons: ['OK'] });
   }
 }
 
@@ -6294,8 +6305,8 @@ app.whenReady().then(async () => {
           buttons: ['Later', 'Install and reopen'], defaultId: 0, cancelId: 0,
         });
         if (choice.response === 1 && updater.state().latest === state.latest) {
-          const result = await updater.install();
-          if (result.error) await dialog.showMessageBox(mainWin, { message: result.error, buttons: ['OK'] });
+          const result = await installCueUpdate(state.latest);
+          if (result?.error) await dialog.showMessageBox(mainWin, { message: result.error, buttons: ['OK'] });
         }
       });
       notice.show();
@@ -6307,8 +6318,16 @@ app.whenReady().then(async () => {
       if (recTabId) return 'A tab is being recorded. The update will wait.';
       if (tabs.some((t) => t.playing || t.audible) || vanish?.tabs.some((t) => t.playing)) return 'Pause playback before installing the update.';
       if (downloads.some((d) => d.state === 'progressing')) return 'A download is in progress. Try again when it finishes.';
-      if (openPopups.size || vanish?.window() || tabs.some((t) => t.dirty)) return 'Finish your open form or close the sign-in or Vanish window before updating.';
       if (tabs.some((t) => t.holdAwake)) return 'A page is using your camera or microphone. The update will wait.';
+      const edits = tabs.filter((t) => t.dirty).map((t) => t.id);
+      const popups = [...openPopups].map((p) => p.win.id);
+      const privateWindow = vanish?.window()?.id;
+      const warnings = [
+        edits.length && 'Unsaved text in open tabs could be lost.',
+        popups.length && 'Open sign-in windows will close.',
+        privateWindow && 'The Vanish window will close and its private tabs will be discarded.',
+      ].filter(Boolean);
+      if (warnings.length) return { message: warnings.join(' '), key: JSON.stringify([edits, popups, privateWindow]) };
       return '';
     },
     auto: () => settings().autoUpdate,

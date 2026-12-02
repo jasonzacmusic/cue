@@ -527,12 +527,14 @@ function renderUpdate() {
     say.textContent = `Getting Cue ${u.latest}… ${u.percent}%`;
   } else if (u.state === 'ready') {
     say.textContent = `Cue ${u.latest} is ready to install.`;
-    const go = el('button', '', 'Install and reopen'); go.onclick = () => send('update-install');
+    const go = el('button', '', 'Install and reopen'); go.onclick = () => send('update-install', { version: u.latest });
     act.append(go);
     if (u.notes) {
       const notes = el('details'); notes.append(el('summary', '', 'What’s new'), el('p', '', u.notes));
       act.append(notes);
     }
+  } else if (u.state === 'installing') {
+    say.textContent = `Installing Cue ${u.latest} and reopening…`;
   } else if (u.state === 'error') {
     say.textContent = u.error || 'Cue could not check for a new version just now. It will try again later.';
     const again = el('button', 'ghost', 'Try again'); again.onclick = () => send('update-check');

@@ -600,9 +600,16 @@ window.addEventListener('scroll', () => {
   });
 }, { passive: true });
 
-// a half-typed form must not be lost to tab sleep
+// A real edit should keep the page awake. Sliders, media controls and
+// synthetic input events are not evidence of unsaved writing.
 let typed = false;
-window.addEventListener('input', () => { if (!typed) { typed = true; ipcRenderer.send('cue:dirty'); } }, true);
+window.addEventListener('input', (event) => {
+  if (typed || !event.isTrusted) return;
+  const target = event.composedPath()[0];
+  const editing = target?.isContentEditable || target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement && /^(text|search|email|url|tel|password|number|file)$/.test(target.type));
+  if (editing) { typed = true; ipcRenderer.send('cue:dirty'); }
+}, true);
 
 // play and pause travel to the other tabs in a split view when Play Together is on
 let linkQuiet = 0;

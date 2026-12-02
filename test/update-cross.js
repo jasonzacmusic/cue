@@ -290,11 +290,35 @@ const settle = async (u) => {
     resetHits();
     serveFeed(good, arch1);
     const states = [];
-    const u = make({ installDir: inst, updatesDir: upd, onState: (s) => states.push(s.state) });
+    const editWarning = { message: 'An unfinished edit could be lost.', key: 'tab-1' };
+    let guard = editWarning;
+    let afterSaving = editWarning;
+    let prompts = 0;
+    const u = make({
+      installDir: inst, updatesDir: upd, onState: (s) => states.push(s.state),
+      canInterrupt: () => guard, beforeExit: () => { guard = afterSaving; },
+    });
     await u.check(); const s = await settle(u);
     check('a newer signed version is fetched and unpacked with no one clicking', s.state === 'ready' && s.latest === '1.1.0', { state: s.state, error: s.error });
     check('it went to the updates folder, streamed (no temp copy left)', fs.existsSync(path.join(upd, '1.1.0', APPDIR, EXE)) && !fs.readdirSync(upd).some((f) => /\.part|\.zip$|\.tar\.gz$/.test(f)), fs.readdirSync(upd));
     check('no bar was ever asked for: the states were quiet', !states.includes('error'), states);
+
+    const allow = async () => { prompts++; return true; };
+    await u.install({ version: '1.0.1', confirm: allow });
+    check('a stale Install button never prompts or swaps the app', prompts === 0 && markerOf(inst) === 'old 1.0.0');
+    await u.install({ confirm: async () => false });
+    check('declining the unfinished work prompt keeps the update ready', u.state().state === 'ready' && markerOf(inst) === 'old 1.0.0');
+    guard = 'A recording is active.';
+    await u.install({ confirm: allow });
+    check('an active recording never offers an override', !prompts && u.state().error === guard && markerOf(inst) === 'old 1.0.0');
+    guard = editWarning;
+    afterSaving = 'A recording is active.';
+    await u.install({ confirm: allow });
+    check('reject a recording that starts after confirmation', prompts === 1 && states.includes('installing') && u.state().error === afterSaving && markerOf(inst) === 'old 1.0.0');
+    guard = editWarning;
+    afterSaving = { ...editWarning, key: 'tab-2' };
+    await u.install({ confirm: allow });
+    check('new unsaved work requires its own confirmation', prompts === 2 && /Open work changed/.test(u.state().error) && markerOf(inst) === 'old 1.0.0');
 
     if (P === 'linux') {
       // A swap that fails half-way puts everything back.
@@ -308,10 +332,10 @@ const settle = async (u) => {
       check('Linux: and the staged copy is kept for the next try', fs.existsSync(path.join(upd, '1.1.0', APPDIR, EXE)));
       check('Linux: and no half-made folder is left beside the install', !fs.existsSync(`${inst}.incoming`) && !fs.existsSync(`${inst}.old`));
 
-      const again = make({ installDir: inst, updatesDir: upd });
+      const again = make({ installDir: inst, updatesDir: upd, canInterrupt: () => editWarning });
       await again.check(); await settle(again);
       check('after the failed swap, still no second download', hits['/archive'] === 1, hits['/archive']);
-      await again.install();
+      await again.install({ version: '1.1.0', confirm: allow });
       check('Linux: after confirmation the staged copy takes the install folder\'s place', markerOf(inst) === 'new 1.1.0', markerOf(inst));
       check('Linux: the old folder is kept beside it until the next launch', fs.existsSync(`${inst}.old`) && markerOf(`${inst}.old`) === 'old 1.0.0');
       running = '1.1.0';
@@ -336,9 +360,9 @@ const settle = async (u) => {
       // Windows: Cue waits for the worker to start, then lets it wait for Cue.
       const calls = [];
       const launchFn = (cmd, args, opts) => { calls.push({ cmd, args, opts }); };
-      const w = make({ installDir: inst, updatesDir: upd, launchFn });
+      const w = make({ installDir: inst, updatesDir: upd, launchFn, canInterrupt: () => editWarning });
       await w.check(); await settle(w);
-      await w.install();
+      await w.install({ version: '1.1.0', confirm: allow });
       const c = calls[0] || { args: [], opts: {} };
       const launch = Buffer.from(c.args.at(-1) || '', 'base64').toString('utf16le');
       const payload = /-EncodedCommand ([A-Za-z0-9+/=]+)'/.exec(launch)?.[1] || '';
