@@ -63,6 +63,8 @@ npm test             # in-app test against real sites
 npm run dist:mac     # signed Cue.app in build/
 ```
 
+Choose the installer for your processor. Cue supports Apple silicon and Intel on macOS 13+, and x64 and ARM64 on Windows and Linux. The Windows ARM64 build is for Windows 11. If you already run an x64 build under emulation, install the ARM64 download once to switch architectures.
+
 Windows and Linux builds come from GitHub Actions and are not code-signed yet. The Linux build may
 need `--no-sandbox`. For Google sign-in with a device passkey, open the site in Google Chrome from its tab menu. Authentication methods depend on the device and account. The cache cap is per login rather than per site, and
 Chrome extensions that rely on Chrome's own toolbar may not work.

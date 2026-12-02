@@ -254,6 +254,15 @@ and Cue says on screen when an agent reaches into a tab he did not hand it.
    (version, date, notes, sha256, size, the rolling `downloads/Cue.dmg` url; `size` must be exact, the app checks it) and
    `gh release upload downloads cue-update.json --repo jasonzacmusic/labs-downloads --clobber`.
    The Windows/Linux feed (`cue-feed.json`) is written and signed by CI on the tag; nothing to do by hand.
+   It lists x64 and ARM64 separately. On macOS, keep the original arm64 feed and download filenames
+   (`cue-update.json`, `Cue.dmg`) for existing users. Build Intel with `CUE_ARCH=x64 npm run dist:mac`,
+   notarize separately, and publish `Cue-Intel.dmg` and `cue-update-intel.json`. Give each feed the
+   immutable versioned URL, size and hash for its own installer.
+   To verify Intel before publication, build a lower-version Intel fixture with
+   `CUE_UPGRADE_FIXTURE=<older-version>` and stage both notarized DMGs on Cue's unpublished
+   `cue-intel-acceptance-v<version>` draft. Name them `Cue-Intel-Baseline.dmg` and `Cue-Intel.dmg`.
+   Dispatch the existing build workflow with `verify_intel=true`. The baseline points at the test's
+   loopback feed and is never a customer download. Publish only the candidate tested by that job.
 7. Check the registry really changed: `release.version` in `product-registry/registry.yaml`. The Windows and
    Linux links should be the fixed `releases/latest/download/Cue-win-x64.zip` and `Cue-linux-x64.tar.gz`.
 8. Prove it from outside: the Labs page, the three download links and the feed, each with a
