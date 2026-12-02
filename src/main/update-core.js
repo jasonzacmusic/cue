@@ -78,6 +78,33 @@ function verifyFeed(feed, publicKeyB64 = FEED_PUBLIC_KEY) {
 
 const platformKey = (platform, arch) => `${platform}-${arch}`;
 
+// Read the signed Mach-O header directly. Calling lipo on a customer's Mac
+// can open a developer-tools installer. This also accepts universal bundles.
+function supportsMacArchitecture(appPath, key) {
+  const cpu = { 'darwin-x64': 0x01000007, 'darwin-arm64': 0x0100000c }[key];
+  if (!cpu) return false;
+  let fd;
+  try {
+    fd = fs.openSync(path.join(appPath, 'Contents', 'MacOS', 'Cue'), 'r');
+    const header = Buffer.alloc(8);
+    if (fs.readSync(fd, header, 0, header.length, 0) !== header.length) return false;
+    const magic = header.readUInt32BE();
+    if (magic === 0xcffaedfe) return header.readUInt32LE(4) === cpu;
+    if (magic === 0xfeedfacf) return header.readUInt32BE(4) === cpu;
+    if (magic !== 0xcafebabe && magic !== 0xcafebabf) return false;
+    const slices = header.readUInt32BE(4);
+    if (slices > 32) return false;
+    const stride = magic === 0xcafebabe ? 20 : 32;
+    const field = Buffer.alloc(4);
+    for (let i = 0; i < slices; i++) {
+      if (fs.readSync(fd, field, 0, 4, 8 + i * stride) !== 4) return false;
+      if (field.readUInt32BE() === cpu) return true;
+    }
+    return false;
+  } catch { return false; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
 // This machine's entry in the feed, or null when there is none (a client with
 // no entry does nothing at all) or it is not well formed.
 function pickEntry(feed, key) {
@@ -393,7 +420,7 @@ function quietRefusal({ ready, auto, idle = 0, idleState = 'active', onAir, busy
 module.exports = {
   quietRefusal,
   PLACEHOLDER_KEY, FEED_PUBLIC_KEY, Plain,
-  newer, canonical, signFeed, verifyFeed, publicKeyFrom, platformKey, pickEntry,
+  newer, canonical, signFeed, verifyFeed, publicKeyFrom, platformKey, supportsMacArchitecture, pickEntry,
   perUserHome, canWrite, relocateTarget, installTarget,
   downloadTo, sha256Of, run, tarPath, exeName, findAppDir, extract,
   swapLinux, clearOld, WIN_SWAP, writeWinSwap, startWindowsSwap, powershellPath, readResult,

@@ -1,5 +1,5 @@
 // Writes and signs cue-feed.json for the Windows and Linux builds. Run by CI
-// (.github/workflows/build.yml, job "release") after both builds are in dist/.
+// (.github/workflows/build.yml, job "release") after all builds are in dist/.
 // Usage: CUE_FEED_KEY="<PEM>" node scripts/feed-write.js <version> <dist-dir> [notes]
 //
 // The feed lists each platform's VERSIONED archive on this tag's release, so a
@@ -28,7 +28,11 @@ const [baseTag, build, ...extra] = tag.split('+');
 if (baseTag !== `v${version}` || extra.length || (build !== undefined && !/^desktop\.[1-9][0-9]*$/.test(build))) {
   die('The release tag must match the application version.');
 }
-const files = { 'win32-x64': `Cue-${version}-win-x64.zip`, 'linux-x64': `Cue-${version}-linux-x64.tar.gz` };
+const files = {};
+for (const arch of ['x64', 'arm64']) {
+  files[`win32-${arch}`] = `Cue-${version}-win-${arch}.zip`;
+  files[`linux-${arch}`] = `Cue-${version}-linux-${arch}.tar.gz`;
+}
 const platforms = {};
 for (const [key, name] of Object.entries(files)) {
   const file = path.join(dist, name);

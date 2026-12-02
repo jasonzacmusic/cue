@@ -1,4 +1,4 @@
-// Builds Cue.app for macOS (Apple Silicon), signed with the Developer ID so Gatekeeper trusts it.
+// Builds Cue.app for macOS (Apple silicon or Intel), signed with the Developer ID so Gatekeeper trusts it.
 // Usage: node scripts/build-mac.js            -> build/Cue-darwin-arm64/Cue.app
 // Notarizing happens after, with ~/.claude/skills/nsm-mac-app/scripts/nsm-notarize.sh --no-resign
 const { packager } = require('@electron/packager');
@@ -6,8 +6,10 @@ const { sign } = require('@electron/osx-sign');
 const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses');
 const path = require('path');
 const fs = require('fs');
+const os = require('node:os');
 const { execSync, execFileSync } = require('child_process');
 
+const fixture = require('./upgrade-fixture');
 const root = path.join(__dirname, '..');
 const pkg = require(path.join(root, 'package.json'));
 
@@ -16,6 +18,12 @@ const pkg = require(path.join(root, 'package.json'));
 // pulled the zip into the cache; use that rather than downloading it again,
 // because the internet here is paid by the gigabyte.
 const arch = process.env.CUE_ARCH || 'arm64';
+if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Cue architecture: ${arch}`);
+const usesVMP = process.platform === 'darwin' && !process.env.CUE_NO_VMP;
+const enginePath = 'Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework';
+const engineTemp = usesVMP ? fs.mkdtempSync(path.join(os.tmpdir(), 'cue-engine-')) : null;
+const pristine = engineTemp && path.join(engineTemp, 'Electron Framework');
+if (engineTemp) process.on('exit', () => fs.rmSync(engineTemp, { recursive: true, force: true }));
 const electronVersion = fs.readFileSync(path.join(root, 'node_modules', 'electron', 'dist', 'version'), 'utf8').trim();
 const zipName = `electron-v${electronVersion}-darwin-${arch}.zip`;
 const cacheRoot = path.join(process.env.HOME || '', 'Library', 'Caches', 'electron');
@@ -32,7 +40,7 @@ packager({
   ...(electronZipDir ? { electronZipDir } : {
     download: { mirrorOptions: { mirror: 'https://github.com/castlabs/electron-releases/releases/download/', customDir: `v${electronVersion}` } },
   }),
-  out: path.join(root, 'build'),
+  out: path.join(root, 'build', fixture.version ? 'upgrade-fixture' : ''),
   overwrite: true,
   platform: 'darwin',
   arch,
@@ -40,12 +48,20 @@ packager({
   executableName: 'Cue',
   appBundleId: 'com.jasonzac.cue',
   appCategoryType: 'public.app-category.productivity',
-  appVersion: pkg.version,
-  buildVersion: pkg.version,
+  appVersion: fixture.version || pkg.version,
+  buildVersion: fixture.version || pkg.version,
   appCopyright: 'Nathaniel School of Music. Free and open source (GPL-3.0).',
   icon: path.join(root, 'assets', 'icon.icns'),
   asar: { unpackDir: 'bin' },
-  afterCopy: [async ({ buildPath }) => {
+  afterExtract: usesVMP ? [async ({ buildPath }) => {
+    const engine = path.join(buildPath, 'Electron.app', enginePath);
+    const expected = arch === 'x64' ? 'x86_64' : 'arm64';
+    if (execFileSync('/usr/bin/lipo', ['-archs', engine], { encoding: 'utf8' }).trim() !== expected) {
+      throw new Error(`The downloaded Electron engine is not ${expected}`);
+    }
+    fs.copyFileSync(engine, pristine);
+  }] : undefined,
+  afterCopy: [...(fixture.version ? [fixture.prepare] : []), async ({ buildPath }) => {
     // The fuses stop another program using Cue's camera and microphone rights by
     // running Cue as a plain script host. Flipping them rewrites castLabs' engine
     // file, and castLabs will only put their Widevine signature on an engine they
@@ -98,13 +114,9 @@ packager({
   // skips that tamper check when the number was never written, which is also what
   // happens whenever anyone packages a Mac app from a PC. Apple's own signature,
   // further down, still covers the whole app.
-  if (process.platform === 'darwin' && !process.env.CUE_NO_VMP) {
-    const pristine = path.join(root, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Electron Framework');
-    if (!fs.existsSync(pristine)) { console.error(`Cannot find castLabs' untouched engine at ${pristine}.`); process.exit(1); }
+  if (usesVMP) {
     fs.copyFileSync(pristine, fwBin);
-    const same = execSync(`shasum -a 256 "${pristine}" "${fwBin}" | awk '{print $1}' | uniq | wc -l`).toString().trim();
-    if (same !== '1') { console.error('The engine in the app does not match castLabs\' original.'); process.exit(1); }
-    console.log("Restored castLabs' engine byte for byte, ready for their signature.");
+    console.log("Restored castLabs' engine from the requested architecture.");
   }
   // Netflix refuses a Widevine player that castLabs has not signed. Everything
   // else - every other site, and all of Cue - works without it, so a build may

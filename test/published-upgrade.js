@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const core = require('../src/main/update-core');
@@ -20,41 +21,89 @@ async function waitFor(check, label, timeout = 180000) {
 async function main() {
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
   const target = require('../package.json').version;
-  const repo = 'https://github.com/jasonzacmusic/cue/releases';
-  const get = async (url) => {
-    const response = await fetch(url);
-    assert.equal(response.status, 200, url);
-    return response;
-  };
-  const feed = await (await get(repo + '/latest/download/cue-feed.json')).json();
-  assert.ok(core.verifyFeed(feed, core.FEED_PUBLIC_KEY));
-  assert.equal(feed.version, target);
-  const tags = execFileSync('git', ['tag', '--list', 'v*', '--sort=-version:refname'], { encoding: 'utf8' }).trim().split(/\s+/);
-  const previous = tags.find((tag) => /^v\d+\.\d+\.\d+$/.test(tag) && core.newer(target, tag.slice(1)));
-  assert.ok(previous);
-  const old = await (await get(repo + '/download/' + previous + '/cue-feed.json')).json();
-  assert.ok(core.verifyFeed(old, core.FEED_PUBLIC_KEY));
-  assert.equal(old.version, previous.slice(1));
+  if (process.env.CUE_EXPECT_ARCH) assert.equal(process.arch, process.env.CUE_EXPECT_ARCH);
   const platform = process.platform;
   const key = core.platformKey(platform, process.arch);
-  const entry = core.pickEntry(old, key);
-  const bytes = Buffer.from(await (await get(entry.url)).arrayBuffer());
-  assert.equal(bytes.length, entry.size);
-  assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), entry.sha256);
   const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'cue-upgrade-'));
-  const archive = path.join(dir, platform === 'win32' ? 'old.zip' : 'old.tar.gz');
-  fs.writeFileSync(archive, bytes);
-  const unpacked = await core.extract(archive, path.join(dir, 'old'), platform);
   const profile = path.join(dir, 'profile');
   const env = { ...process.env, CUE_USER_DATA: profile, CUE_QUIET: '1', XDG_DATA_HOME: path.join(dir, 'data'), LOCALAPPDATA: path.join(dir, 'local') };
-  const live = core.perUserHome(platform, env);
-  fs.mkdirSync(path.dirname(live), { recursive: true });
-  fs.renameSync(unpacked, live);
+  delete env.CUE_FEED_KEY;
+  const mac = platform === 'darwin';
+  const live = mac ? path.join(dir, 'Cue.app') : core.perUserHome(platform, env);
+  const candidate = process.env.CUE_UPDATE_CANDIDATE;
+  const baseline = process.env.CUE_UPDATE_BASELINE;
+  let oldVersion;
+  if (candidate && baseline) {
+    // The separately packaged predecessor points at this loopback server. The
+    // candidate is the exact production archive and uses the production feed.
+    oldVersion = process.env.CUE_UPGRADE_BASELINE_VERSION || '0.7.23';
+    const bundle = { url: 'http://127.0.0.1:18132/archive',
+      size: fs.statSync(candidate).size, sha256: await core.sha256Of(candidate) };
+    let offer = { app: 'Cue', version: target, notes: 'Native update acceptance', ...bundle };
+    if (!mac) {
+      offer = core.signFeed({ app: 'Cue', version: target, date: '2026-12-02', notes: offer.notes,
+        platforms: { [key]: bundle } }, process.env.CUE_FEED_KEY);
+      assert.ok(core.verifyFeed(offer, core.FEED_PUBLIC_KEY));
+    }
+    const server = http.createServer((req, res) => {
+      if (req.url.split('?')[0] === '/feed') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(offer));
+      } else if (req.url === '/archive') {
+        res.setHeader('Content-Length', bundle.size);
+        fs.createReadStream(candidate).pipe(res);
+      } else { res.writeHead(404).end(); }
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(18132, '127.0.0.1', resolve); });
+    server.unref();
+    fs.mkdirSync(path.dirname(live), { recursive: true });
+    if (mac) {
+      const mount = path.join(dir, 'mounted');
+      fs.mkdirSync(mount);
+      execFileSync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, baseline]);
+      try { execFileSync('ditto', [path.join(mount, 'Cue.app'), live]); }
+      finally { execFileSync('hdiutil', ['detach', mount]); }
+      execFileSync('codesign', ['--verify', '--deep', '--strict', live]);
+      assert.ok(core.supportsMacArchitecture(live, key));
+    } else fs.cpSync(baseline, live, { recursive: true, verbatimSymlinks: true });
+  } else {
+    const repo = 'https://github.com/jasonzacmusic/cue/releases';
+    const get = async (url) => {
+      const response = await fetch(url);
+      assert.equal(response.status, 200, url);
+      return response;
+    };
+    const feed = await (await get(repo + '/latest/download/cue-feed.json')).json();
+    assert.ok(core.verifyFeed(feed, core.FEED_PUBLIC_KEY));
+    assert.equal(feed.version, target);
+    assert.ok(core.pickEntry(feed, key), key);
+    const tags = execFileSync('git', ['tag', '--list', 'v*', '--sort=-version:refname'], { encoding: 'utf8' }).trim().split(/\s+/);
+    const previous = tags.find((tag) => /^v\d+\.\d+\.\d+$/.test(tag) && core.newer(target, tag.slice(1)));
+    assert.ok(previous);
+    const old = await (await get(repo + '/download/' + previous + '/cue-feed.json')).json();
+    assert.ok(core.verifyFeed(old, core.FEED_PUBLIC_KEY));
+    assert.equal(old.version, previous.slice(1));
+    oldVersion = old.version;
+    const entry = core.pickEntry(old, key);
+    if (!entry && key.endsWith('-arm64')) {
+      console.log(`First public ${key} release; its native upgrade was tested against the packaged predecessor before publication.`);
+      return;
+    }
+    assert.ok(entry, key);
+    const bytes = Buffer.from(await (await get(entry.url)).arrayBuffer());
+    assert.equal(bytes.length, entry.size);
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), entry.sha256);
+    const archive = path.join(dir, platform === 'win32' ? 'old.zip' : 'old.tar.gz');
+    fs.writeFileSync(archive, bytes);
+    const unpacked = await core.extract(archive, path.join(dir, 'old'), platform);
+    fs.mkdirSync(path.dirname(live), { recursive: true });
+    fs.renameSync(unpacked, live);
+  }
   fs.mkdirSync(profile);
   const marker = 'Upgrade test profile';
   const config = path.join(profile, 'cue.json');
   fs.writeFileSync(config, JSON.stringify({ welcome: 'done', toldNoSandbox: true, folders: [{ id: 'personal', name: marker }], settings: { autoUpdate: false, agentPort: false, preset: null } }));
-  const exe = path.join(live, core.exeName(platform));
+  const exe = path.join(live, mac ? 'Contents/MacOS/Cue' : core.exeName(platform));
   const args = platform === 'linux' ? ['--no-sandbox'] : [];
   args.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0');
   // Preserve startup diagnostics for both processes if the native relaunch fails.
@@ -73,6 +122,7 @@ async function main() {
       return !!shell;
     } catch { return false; }
   }, 'Cue sidebar');
+  await waitFor(() => JSON.parse(fs.readFileSync(config)).lastVersion === oldVersion, 'predecessor booted from the installed location');
   const socket = new WebSocket(shell.webSocketDebuggerUrl);
   await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
   app.unref();
@@ -102,7 +152,7 @@ async function main() {
   await waitFor(() => fs.existsSync(path.join(staged, 'ok.json')), 'download and signature checks');
   const info = JSON.parse(fs.readFileSync(path.join(staged, 'ok.json')));
   assert.equal(info.version, target);
-  const hashApp = (root) => crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'resources', 'app.asar'))).digest('hex');
+  const hashApp = (root) => crypto.createHash('sha256').update(fs.readFileSync(path.join(root, mac ? 'Contents/Resources' : 'resources', 'app.asar'))).digest('hex');
   const expected = hashApp(path.join(staged, info.dir));
   assert.notEqual(hashApp(live), expected);
   await waitFor(() => clickUpdate('Install and reopen'), 'confirmation button');
@@ -129,7 +179,11 @@ async function main() {
     throw error;
   }
   assert.ok(JSON.parse(fs.readFileSync(config)).folders.some((folder) => folder.name === marker));
-  console.log(`PASS ${platform}: ${old.version} discovered, verified and installed ${target}; new Cue opened with the original profile.`);
+  if (mac) {
+    execFileSync('codesign', ['--verify', '--deep', '--strict', live]);
+    assert.ok(core.supportsMacArchitecture(live, key));
+  }
+  console.log(`PASS ${key}: ${oldVersion} discovered, verified and installed ${target}; new Cue opened with the original profile.`);
 }
 
 main().catch((error) => { console.error(error); process.exit(1); });

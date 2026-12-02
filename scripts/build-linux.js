@@ -1,4 +1,4 @@
-// Builds Cue for Linux (x64). Not signed.
+// Builds Cue for Linux (x64 or arm64). Not signed.
 // Meant to run in CI (see .github/workflows/build.yml); packager downloads the Linux Electron itself.
 // Usage: node scripts/build-linux.js          -> build/Cue-linux-x64/Cue
 const { packager } = require('@electron/packager');
@@ -6,8 +6,11 @@ const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses');
 const path = require('path');
 const fs = require('node:fs');
 
+const fixture = require('./upgrade-fixture');
 const root = path.join(__dirname, '..');
 const pkg = require(path.join(root, 'package.json'));
+const arch = process.env.CUE_ARCH || 'x64';
+if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Cue architecture: ${arch}`);
 
 // Cue runs castLabs' Electron (it carries Widevine for protected video), so the engine comes from
 // their releases, not Electron's: Electron's own site has no "+wvcus" build and answered 404.
@@ -17,16 +20,17 @@ packager({
   dir: root,
   electronVersion,
   download: { mirrorOptions: { mirror: 'https://github.com/castlabs/electron-releases/releases/download/', customDir: `v${electronVersion}` } },
-  out: path.join(root, 'build'),
+  out: path.join(root, 'build', fixture.version ? 'upgrade-fixture' : ''),
   overwrite: true,
   platform: 'linux',
-  arch: 'x64',
+  arch,
   name: 'Cue',
   executableName: 'Cue',
-  appVersion: pkg.version,
-  buildVersion: pkg.version,
+  appVersion: fixture.version || pkg.version,
+  buildVersion: fixture.version || pkg.version,
   appCopyright: 'Nathaniel School of Music. Free and open source (GPL-3.0).',
   asar: { unpackDir: 'bin' },
+  afterCopy: fixture.version ? [fixture.prepare] : undefined,
   prune: true,
   ignore: [/^\/build($|\/)/, /^\/dist($|\/)/, /^\/test($|\/)/, /^\/scripts($|\/)/, /^\/\.git($|\/)/, /^\/\.github($|\/)/, /\.md$/],
 }).then(async (paths) => {

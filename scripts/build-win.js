@@ -1,12 +1,15 @@
-// Builds Cue for Windows (x64). Not code-signed: Windows SmartScreen will warn on first run.
+// Builds Cue for Windows (x64 or arm64). Not code-signed: Windows SmartScreen will warn on first run.
 // Meant to run in CI (see .github/workflows/build.yml); packager downloads the Windows Electron itself.
 // Usage: node scripts/build-win.js            -> build/Cue-win32-x64/Cue.exe
 const { packager } = require('@electron/packager');
 const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses');
 const path = require('path');
 
+const fixture = require('./upgrade-fixture');
 const root = path.join(__dirname, '..');
 const pkg = require(path.join(root, 'package.json'));
+const arch = process.env.CUE_ARCH || 'x64';
+if (!['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported Cue architecture: ${arch}`);
 
 // Cue runs castLabs' Electron (it carries Widevine for protected video), so the engine comes from
 // their releases, not Electron's: Electron's own site has no "+wvcus" build and answered 404.
@@ -16,17 +19,18 @@ packager({
   dir: root,
   electronVersion,
   download: { mirrorOptions: { mirror: 'https://github.com/castlabs/electron-releases/releases/download/', customDir: `v${electronVersion}` } },
-  out: path.join(root, 'build'),
+  out: path.join(root, 'build', fixture.version ? 'upgrade-fixture' : ''),
   overwrite: true,
   platform: 'win32',
-  arch: 'x64',
+  arch,
   name: 'Cue',
   executableName: 'Cue',
-  appVersion: pkg.version,
-  buildVersion: pkg.version,
+  appVersion: fixture.version || pkg.version,
+  buildVersion: fixture.version || pkg.version,
   appCopyright: 'Nathaniel School of Music. Free and open source (GPL-3.0).',
   icon: path.join(root, 'assets', 'icon.ico'),
   asar: { unpackDir: 'bin' },
+  afterCopy: fixture.version ? [fixture.prepare] : undefined,
   prune: true,
   ignore: [/^\/build($|\/)/, /^\/dist($|\/)/, /^\/test($|\/)/, /^\/scripts($|\/)/, /^\/\.git($|\/)/, /^\/\.github($|\/)/, /\.md$/],
   win32metadata: {

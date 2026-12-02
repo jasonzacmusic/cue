@@ -9,6 +9,7 @@ const { ensureEntries } = require('./settle');
 
 const { newer, Plain } = core;
 const FEED = 'https://github.com/jasonzacmusic/labs-downloads/releases/download/downloads/cue-update.json';
+const INTEL_FEED = 'https://github.com/jasonzacmusic/labs-downloads/releases/download/downloads/cue-update-intel.json';
 const CROSS_FEED = 'https://github.com/jasonzacmusic/cue/releases/latest/download/cue-feed.json';
 // Only Cue, signed by us. Being signed by some other developer, or notarized by Apple, isn't enough.
 const OURS = 'identifier "com.jasonzac.cue" and anchor apple generic and certificate leaf[subject.OU] = "R3UNCZH45H"';
@@ -80,7 +81,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
   const PLATFORM = platform || process.platform;
   const MAC = PLATFORM === 'darwin';
   const KEY = core.platformKey(PLATFORM, arch || process.arch);
-  const FEED_URL = feedUrl || (MAC ? FEED : CROSS_FEED);
+  const FEED_URL = feedUrl || (MAC ? (KEY === 'darwin-x64' ? INTEL_FEED : FEED) : CROSS_FEED);
   const PUBLIC_KEY = publicKey || core.FEED_PUBLIC_KEY;
   const UPDATES = updatesDir || defaultUpdatesDir();
   const RESULT = path.join(UPDATES, 'swap-result.json');
@@ -136,7 +137,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
       const mark = JSON.parse(fs.readFileSync(path.join(UPDATES, version, 'ok.json'), 'utf8'));
       const dest = path.join(UPDATES, version, mark.dir);
       if (mark.version !== version || !fs.existsSync(dest)) return '';
-      if (MAC && versionAt(dest) !== version) return '';
+      if (MAC && (versionAt(dest) !== version || !core.supportsMacArchitecture(dest, KEY))) return '';
       return dest;
     } catch { return ''; }
   }
@@ -236,6 +237,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
           ]).catch(() => {
             throw new Plain('The downloaded copy is not signed properly, so it was thrown away.');
           });
+          if (!core.supportsMacArchitecture(dest, KEY)) throw new Plain('This update was built for a different Mac processor.');
           version = versionAt(dest); // what the app itself says, not what the update file claimed
           if (!version || !newer(version, than)) throw new Plain('The download is not newer than this Cue, so it was thrown away.');
         } finally {

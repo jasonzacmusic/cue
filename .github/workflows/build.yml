@@ -32,15 +32,29 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            arch: x64
             label: win-x64
             script: dist:win
             app_dir: build/Cue-win32-x64
             exe: build/Cue-win32-x64/Cue.exe
+          - os: windows-11-arm
+            arch: arm64
+            label: win-arm64
+            script: dist:win
+            app_dir: build/Cue-win32-arm64
+            exe: build/Cue-win32-arm64/Cue.exe
           - os: ubuntu-latest
+            arch: x64
             label: linux-x64
             script: dist:linux
             app_dir: build/Cue-linux-x64
             exe: build/Cue-linux-x64/Cue
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            label: linux-arm64
+            script: dist:linux
+            app_dir: build/Cue-linux-arm64
+            exe: build/Cue-linux-arm64/Cue
     defaults:
       run:
         shell: bash
@@ -54,6 +68,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          architecture: ${{ matrix.arch }}
 
       - name: Read version and check the tag matches it
         id: ver
@@ -76,6 +91,8 @@ jobs:
         run: npm ci
 
       - name: Build
+        env:
+          CUE_ARCH: ${{ matrix.arch }}
         run: npm run ${{ matrix.script }}
 
       - name: Install Xvfb (Linux)
@@ -167,17 +184,46 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          APP_DIR: ${{ matrix.app_dir }}
+          LABEL: ${{ matrix.label }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "build/Cue-win32-x64" -DestinationPath "dist/Cue-$env:VERSION-win-x64.zip"
+          Compress-Archive -Path "$env:APP_DIR" -DestinationPath "dist/Cue-$env:VERSION-$env:LABEL.zip"
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          APP_DIR: ${{ matrix.app_dir }}
+          LABEL: ${{ matrix.label }}
         run: |
           mkdir -p dist
-          tar -czf "dist/Cue-${VERSION}-linux-x64.tar.gz" -C build Cue-linux-x64
+          tar -czf "dist/Cue-${VERSION}-${LABEL}.tar.gz" -C build "$(basename "$APP_DIR")"
+
+      - name: Build the older native test installation
+        if: matrix.arch == 'arm64'
+        env:
+          CUE_ARCH: ${{ matrix.arch }}
+          CUE_UPGRADE_FIXTURE: '0.7.23'
+        run: npm run ${{ matrix.script }}
+
+      - name: Install and update the native Windows ARM app
+        if: matrix.label == 'win-arm64'
+        env:
+          CUE_EXPECT_ARCH: arm64
+          CUE_UPDATE_BASELINE: build/upgrade-fixture/Cue-win32-arm64
+          CUE_UPDATE_CANDIDATE: dist/Cue-${{ steps.ver.outputs.version }}-win-arm64.zip
+          CUE_FEED_KEY: ${{ secrets.CUE_FEED_KEY }}
+        run: node test/published-upgrade.js
+
+      - name: Install and update the native Linux ARM app
+        if: matrix.label == 'linux-arm64'
+        env:
+          CUE_EXPECT_ARCH: arm64
+          CUE_UPDATE_BASELINE: build/upgrade-fixture/Cue-linux-arm64
+          CUE_UPDATE_CANDIDATE: dist/Cue-${{ steps.ver.outputs.version }}-linux-arm64.tar.gz
+          CUE_FEED_KEY: ${{ secrets.CUE_FEED_KEY }}
+        run: dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 -noreset' node test/published-upgrade.js
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -236,6 +282,8 @@ jobs:
           # Fixed names, so the Labs page can link releases/latest/download/<name> for ever.
           cp "dist/Cue-${VERSION}-win-x64.zip" dist/Cue-win-x64.zip
           cp "dist/Cue-${VERSION}-linux-x64.tar.gz" dist/Cue-linux-x64.tar.gz
+          cp "dist/Cue-${VERSION}-win-arm64.zip" dist/Cue-win-arm64.zip
+          cp "dist/Cue-${VERSION}-linux-arm64.tar.gz" dist/Cue-linux-arm64.tar.gz
           cat dist/cue-feed.json
 
       - name: Attach files to the release
@@ -262,7 +310,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04, ubuntu-latest]
+        os: [windows-latest, ubuntu-24.04, ubuntu-latest, windows-11-arm, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -271,6 +319,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+          architecture: ${{ contains(matrix.os, 'arm') && 'arm64' || 'x64' }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
       - if: runner.os == 'Linux'
@@ -278,3 +327,40 @@ jobs:
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 -noreset' node test/published-upgrade.js
       - if: runner.os == 'Windows'
         run: node test/published-upgrade.js
+
+  verify-intel:
+    name: Verify signed Intel Mac installer and update
+    if: github.event_name == 'workflow_dispatch' && !inputs.check_published_update
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          architecture: x64
+      - name: Find the signed installers in the private release draft
+        id: intel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="cue-intel-acceptance-v$(node -p "require('./package.json').version")"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true; then
+            mkdir -p intel
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.dmg' --dir intel
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'No Intel test draft was staged for this run.'
+          fi
+      - name: Verify Apple notarization and perform the native in-app update
+        if: steps.intel.outputs.ready == 'true'
+        env:
+          CUE_EXPECT_ARCH: x64
+          CUE_UPDATE_BASELINE: intel/Cue-Intel-Baseline.dmg
+          CUE_UPDATE_CANDIDATE: intel/Cue-Intel.dmg
+        run: |
+          xcrun stapler validate "$CUE_UPDATE_BASELINE"
+          xcrun stapler validate "$CUE_UPDATE_CANDIDATE"
+          node test/published-upgrade.js
