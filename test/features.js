@@ -619,7 +619,8 @@ module.exports = async function run(c) {
   await zoomTab.view.webContents.executeJavaScript(`location.href='zoommtg://zoom.us/join?confno=1'`, true);
   const asked = await until(() => zoomTab.log.find((l) => l.level === 'external'), 5000);
   check('Zoom and mail links reach their own app', !!asked, zoomTab.log.slice(-3));
-  await zoomTab.view.webContents.executeJavaScript(`(()=>{const i=document.createElement('input');document.body.append(i);i.dispatchEvent(new Event('input',{bubbles:true}));})()`, true);
+  await zoomTab.view.webContents.executeJavaScript(`(()=>{const i=document.createElement('input');document.body.append(i);i.focus();})()`, true);
+  await zoomTab.view.webContents.insertText('Unfinished draft');
   const typedIn = await until(() => zoomTab.dirty, 3000);
   check('sleep: a half-typed page is kept awake', !!typedIn);
   c.closeTab(zoomTab.id);
