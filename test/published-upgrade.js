@@ -165,8 +165,22 @@ async function main() {
   };
   await waitFor(async () => await clickUpdate('Install and reopen') || installed(), 'confirmation button');
   socket.close();
-  await waitFor(installed, 'verified package to replace old installation');
-  await waitFor(() => app.exitCode !== null || app.signalCode, 'old process to exit');
+  try {
+    await waitFor(() => {
+      const result = core.readResult(path.join(profile, 'updates', 'swap-result.json'));
+      if (result?.ok === false) throw new Error('Windows update worker: ' + result.why);
+      return installed();
+    }, 'verified package to replace old installation', 125000);
+    await waitFor(() => app.exitCode !== null || app.signalCode, 'old process to exit');
+  } catch (error) {
+    console.error('Predecessor PID and exit:', app.pid, app.exitCode, app.signalCode);
+    for (const file of ['agent-log.jsonl', 'problems.log']) {
+      const source = path.join(profile, file);
+      if (fs.existsSync(source)) console.error(fs.readFileSync(source, 'utf8').split('\n').slice(-12).join('\n'));
+    }
+    console.error(fs.readFileSync(logFile, 'utf8').split('\n').slice(-25).join('\n'));
+    throw error;
+  }
   try {
     await waitFor(() => {
       try { return JSON.parse(fs.readFileSync(config)).lastVersion === target; } catch { return false; }
