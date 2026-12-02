@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
 const core = require('../src/main/update-core');
 
 async function waitFor(check, label, timeout = 180000) {
@@ -71,7 +72,7 @@ async function main() {
     const get = async (url) => {
       const response = await fetch(url);
       assert.equal(response.status, 200, url);
-      return response;
+      return Promise.race([response, delay(2500, false, { ref: false })]);
     };
     const feed = await (await get(repo + '/latest/download/cue-feed.json')).json();
     assert.ok(core.verifyFeed(feed, core.FEED_PUBLIC_KEY));
@@ -123,11 +124,13 @@ async function main() {
     } catch { return false; }
   }, 'Cue sidebar');
   await waitFor(() => JSON.parse(fs.readFileSync(config)).lastVersion === oldVersion, 'predecessor booted from the installed location');
+  console.log(`Installed and launched predecessor ${oldVersion} on ${key}`);
   const socket = new WebSocket(shell.webSocketDebuggerUrl);
   await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
   app.unref();
   let seq = 0;
   async function clickUpdate(label) {
+    if (socket.readyState !== WebSocket.OPEN) return false;
     const expression = `(() => {
       const bar = document.querySelector('#updatebar');
       if (!bar || bar.hidden) return false;
@@ -146,20 +149,23 @@ async function main() {
       socket.addEventListener('message', reply);
     });
     socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, userGesture: true } }));
-    return response;
+    return Promise.race([response, delay(2500, false, { ref: false })]);
   }
-  await waitFor(() => clickUpdate('Update'), 'previous Cue to offer the live release');
+  await waitFor(() => clickUpdate('Update'), 'previous Cue to offer the target release');
+  console.log('Accepted download in the predecessor.');
   await waitFor(() => fs.existsSync(path.join(staged, 'ok.json')), 'download and signature checks');
   const info = JSON.parse(fs.readFileSync(path.join(staged, 'ok.json')));
   assert.equal(info.version, target);
   const hashApp = (root) => crypto.createHash('sha256').update(fs.readFileSync(path.join(root, mac ? 'Contents/Resources' : 'resources', 'app.asar'))).digest('hex');
   const expected = hashApp(path.join(staged, info.dir));
   assert.notEqual(hashApp(live), expected);
-  await waitFor(() => clickUpdate('Install and reopen'), 'confirmation button');
-  socket.close();
-  await waitFor(() => {
+  console.log('Package is verified and waiting for explicit confirmation.');
+  const installed = () => {
     try { return hashApp(live) === expected; } catch { return false; }
-  }, 'verified package to replace old installation');
+  };
+  await waitFor(async () => await clickUpdate('Install and reopen') || installed(), 'confirmation button');
+  socket.close();
+  await waitFor(installed, 'verified package to replace old installation');
   await waitFor(() => app.exitCode !== null || app.signalCode, 'old process to exit');
   try {
     await waitFor(() => {
