@@ -383,16 +383,35 @@ function startWindowsSwap({ script, waitPid, live, staged, result, version = '',
   ];
   if (relaunch) command.push('-Relaunch', literal(relaunch));
   if (failAfterAside) command.push('-FailAfterAside');
-  const encoded = Buffer.from(command.join(' ') + '; exit $LASTEXITCODE', 'utf16le').toString('base64');
-  // The worker waits for Cue to exit. Start it directly with no inherited
-  // pipes, and let Cue exit once Windows has actually created the process.
-  // A synchronous PowerShell parent can wait on the worker's handles on ARM.
+  const encode = (text) => Buffer.from(text, 'utf16le').toString('base64');
+  const executable = powershellPath(env);
+  const workerArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
+    encode(command.join(' ') + '; exit $LASTEXITCODE');
+  // Start-Process gives the installer its own Windows process. Give its
+  // parent file-backed output instead of pipes a descendant can keep open.
+  const log = path.join(path.dirname(script), 'swap-launch.log');
+  const invocation = [
+    'Start-Process', '-FilePath', literal(executable), '-ArgumentList', literal(workerArgs),
+    '-WorkingDirectory', literal(path.dirname(script)), '-WindowStyle', 'Hidden', '-ErrorAction', 'Stop',
+  ].join(' ');
   return new Promise((resolve, reject) => {
-    const worker = launchFn(powershellPath(env),
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { cwd: path.dirname(script), env, detached: true, windowsHide: true, stdio: 'ignore' });
-    worker.once('error', reject);
-    worker.once('spawn', () => { worker.unref(); resolve(); });
+    const fd = fs.openSync(log, 'w');
+    let launcher;
+    try {
+      launcher = launchFn(executable,
+        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encode(invocation)],
+        { cwd: path.dirname(script), env, windowsHide: true, stdio: ['ignore', fd, fd] });
+    } finally { fs.closeSync(fd); }
+    const timer = setTimeout(() => {
+      launcher.kill();
+      reject(new Error('Windows did not start the update worker in time'));
+    }, 30_000);
+    launcher.once('error', (error) => { clearTimeout(timer); reject(error); });
+    launcher.once('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`Windows updater launcher exited with ${code}: ${fs.readFileSync(log, 'utf8').trim()}`));
+    });
   });
 }
 

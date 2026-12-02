@@ -174,7 +174,7 @@ async function main() {
     await waitFor(() => app.exitCode !== null || app.signalCode, 'old process to exit');
   } catch (error) {
     console.error('Predecessor PID and exit:', app.pid, app.exitCode, app.signalCode);
-    for (const file of ['agent-log.jsonl', 'problems.log']) {
+    for (const file of ['agent-log.jsonl', 'problems.log', 'updates/swap-launch.log']) {
       const source = path.join(profile, file);
       if (fs.existsSync(source)) console.error(fs.readFileSync(source, 'utf8').split('\n').slice(-12).join('\n'));
     }
