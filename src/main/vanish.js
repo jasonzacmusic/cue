@@ -46,6 +46,43 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
   const tabs = [];
   const byId = (id) => tabs.find((t) => t.id === id);
 
+  // A Vanish window has no cookies, so to Google every search here comes from a stranger, and a
+  // stranger arriving through a VPN gets "Sign in to continue - verify you're a human" instead of
+  // results. Signing in is exactly what Vanish is not for. So when Google puts that wall up, the
+  // same words go to Startpage, which shows Google's own results without asking who you are.
+  // Checked once per search, so a page that really is about signing in is never looped.
+  const GOOGLE_SEARCH = /^https:\/\/(www\.)?google\.[a-z.]+\/(search|sorry\/)/i;
+  const queryOf = (url) => {
+    try {
+      const u = new URL(url);
+      // The wall page has a "q" of its own (a ticket, not his words): his search is inside "continue".
+      if (/^\/sorry\//.test(u.pathname)) {
+        const back = u.searchParams.get('continue');
+        return back ? new URL(back).searchParams.get('q') || '' : '';
+      }
+      return u.searchParams.get('q') || '';
+    } catch { return ''; }
+  };
+  const WALL_JS = `(() => {
+    const t = document.body ? document.body.innerText : '';
+    // Google sometimes shows a few results with the wall underneath them; that still stops him.
+    if (/sign in to verify you.?re a human/i.test(t)) return true;
+    if (document.querySelector('#rso, #search h3')) return false;
+    return /sign in to continue|verify you.?re a human|unusual traffic|not a robot/i.test(t.slice(0, 4000));
+  })()`;
+  async function pastWall(t, wc) {
+    const url = wc.getURL();
+    if (!GOOGLE_SEARCH.test(url)) return;
+    const q = queryOf(url);
+    if (!q || t.walled === q) return;
+    const walled = /\/sorry\//i.test(url) || await wc.executeJavaScript(WALL_JS, true).catch(() => false);
+    if (!walled || wc.isDestroyed()) return;
+    t.walled = q;
+    const to = `https://www.startpage.com/sp/search?query=${encodeURIComponent(q)}`;
+    t.url = to;
+    wc.loadURL(to).catch(() => {});
+  }
+
   function state() {
     const bar = liveContents(ui);
     if (!bar) return;
@@ -261,7 +298,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     wc.on('page-favicon-updated', (_e, f) => { t.favicon = f[0] || null; state(); });
     wc.on('did-navigate', () => { t.favicon = null; sync(); sayProtected(wc.getURL()); }); wc.on('did-navigate-in-page', sync);
     wc.on('did-start-loading', () => { t.loading = true; state(); });
-    wc.on('did-stop-loading', () => { t.loading = false; sync(); });
+    wc.on('did-stop-loading', () => { t.loading = false; sync(); pastWall(t, wc); });
     wc.on('did-finish-load', () => { if (t.zoom) wc.setZoomLevel(t.zoom); }); // a new page keeps the tab's size
     wc.on('enter-html-full-screen', () => { full = true; fillScreen(true); });
     wc.on('leave-html-full-screen', () => { full = false; fillScreen(false); });
