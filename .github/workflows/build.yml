@@ -13,6 +13,10 @@ on:
         description: Test the current published update using the preceding release
         type: boolean
         default: false
+      verify_intel:
+        description: Verify the signed Intel packages staged in the unpublished acceptance draft
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,7 +27,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ !inputs.check_published_update }}
+    if: ${{ !inputs.check_published_update && !inputs.verify_intel }}
     name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -330,7 +334,10 @@ jobs:
 
   verify-intel:
     name: Verify signed Intel Mac installer and update
-    if: github.event_name == 'workflow_dispatch' && !inputs.check_published_update
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_intel
+    # GitHub grants access to unpublished release assets only to callers with push access.
+    permissions:
+      contents: write
     runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
@@ -347,15 +354,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="cue-intel-acceptance-v$(node -p "require('./package.json').version")"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true; then
-            mkdir -p intel
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.dmg' --dir intel
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'No Intel test draft was staged for this run.'
-          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true
+          mkdir -p intel
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.dmg' --dir intel
       - name: Verify Apple notarization and perform the native in-app update
-        if: steps.intel.outputs.ready == 'true'
         env:
           CUE_EXPECT_ARCH: x64
           CUE_UPDATE_BASELINE: intel/Cue-Intel-Baseline.dmg
