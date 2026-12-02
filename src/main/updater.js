@@ -352,11 +352,11 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
     return true;
   }
 
-  function winSwap(where, relaunch) {
+  async function winSwap(where, relaunch) {
     bump('swaps', state.latest);
     try {
       const script = core.writeWinSwap(UPDATES);
-      core.startWindowsSwap({
+      await core.startWindowsSwap({
         script, waitPid: process.pid, live: where.live, staged, result: RESULT, version: state.latest || '',
         relaunch: relaunch ? where.exe : '', failAfterAside, launchFn,
       });
@@ -397,7 +397,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
         push({ state: 'ready', error: typeof current === 'string' ? current : 'Open work changed. Choose Install and reopen again when ready.' });
         return state;
       }
-      return installReady();
+      return await installReady();
     } catch (e) {
       say(e);
       push({ state: 'error', error: SAY.install });
@@ -405,7 +405,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
     } finally { installing = false; }
   }
 
-  function installReady() {
+  async function installReady() {
     const where = target({ allowRelocate: true });
     if (where.blocked) { push({ state: 'idle', blocked: where.blocked === 'readonly' ? 'readonly' : '', error: '' }); return state; }
     let live = where.live;
@@ -431,7 +431,7 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
       if (where.relocate) {
         try { fs.mkdirSync(live, { recursive: true }); ensureEntries({ platform: 'win32', home: live, env: env || process.env, homedir, shell }); } catch (e) { say(e); }
       }
-      if (!winSwap(where, true)) { push({ state: 'error', error: SAY.install }); return state; }
+      if (!await winSwap(where, true)) { push({ state: 'error', error: SAY.install }); return state; }
       app.exit(0);
       return state;
     }

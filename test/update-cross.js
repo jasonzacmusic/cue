@@ -359,19 +359,23 @@ const settle = async (u) => {
     } else {
       // Windows: Cue waits for the worker to start, then lets it wait for Cue.
       const calls = [];
-      const launchFn = (cmd, args, opts) => { calls.push({ cmd, args, opts }); };
+      const launchFn = (cmd, args, opts) => {
+        calls.push({ cmd, args, opts });
+        const worker = new EventEmitter();
+        worker.unref = () => { worker.unreferenced = true; };
+        process.nextTick(() => worker.emit('spawn'));
+        return worker;
+      };
       const w = make({ installDir: inst, updatesDir: upd, launchFn, canInterrupt: () => editWarning });
       await w.check(); await settle(w);
       await w.install({ version: '1.1.0', confirm: allow });
       const c = calls[0] || { args: [], opts: {} };
-      const launch = Buffer.from(c.args.at(-1) || '', 'base64').toString('utf16le');
-      const payload = /-EncodedCommand ([A-Za-z0-9+/=]+)'/.exec(launch)?.[1] || '';
-      const command = Buffer.from(payload, 'base64').toString('utf16le');
-      check('Windows: the hidden worker is launched independently', calls.length === 1 &&
-        c.opts.windowsHide === true && launch.includes('Start-Process') && launch.includes('-WindowStyle Hidden'));
+      const command = Buffer.from(c.args.at(-1) || '', 'base64').toString('utf16le');
+      check('Windows: the hidden worker is launched directly without attached pipes', calls.length === 1 &&
+        c.opts.windowsHide === true && c.opts.detached === true && c.opts.stdio === 'ignore');
       check('Windows: it is told to wait for this process', command.includes(`-WaitPid '${process.pid}'`));
       check('Windows: the script runs from the update directory, outside the app being replaced',
-        launch.includes(`-WorkingDirectory '${upd}'`) && fs.existsSync(path.join(upd, 'win-swap.ps1')));
+        c.opts.cwd === upd && fs.existsSync(path.join(upd, 'win-swap.ps1')));
     }
   }
 
@@ -472,7 +476,7 @@ const settle = async (u) => {
       // The dummy "Cue": a process that lives for two seconds.
       const dummy = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], { stdio: 'ignore' });
       const started = Date.now();
-      core.startWindowsSwap({ script, waitPid: dummy.pid, live, staged, result, version: '1.1.0', failAfterAside: fail, timeoutSec: 30 });
+      await core.startWindowsSwap({ script, waitPid: dummy.pid, live, staged, result, version: '1.1.0', failAfterAside: fail, timeoutSec: 30 });
       for (let i = 0; i < 80 && !fs.existsSync(result); i += 1) await sleep(250);
       return { live, staged, result: core.readResult(result), waited: Date.now() - started };
     };

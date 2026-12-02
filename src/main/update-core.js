@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile, execFileSync } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
 
 // Paste the public key printed by `node scripts/feed-keygen.js` here. While
 // this placeholder is in place, Windows and Linux refuse every feed (and
@@ -372,7 +372,7 @@ function writeWinSwap(dir) {
   return out;
 }
 
-function startWindowsSwap({ script, waitPid, live, staged, result, version = '', relaunch = '', failAfterAside = false, timeoutSec = 90, launchFn = execFileSync, env = process.env } = {}) {
+function startWindowsSwap({ script, waitPid, live, staged, result, version = '', relaunch = '', failAfterAside = false, timeoutSec = 90, launchFn = spawn, env = process.env } = {}) {
   // Pass the invocation as one PowerShell command. Script parameters like
   // -Version then belong to the script, never to powershell.exe itself.
   const literal = (value) => "'" + String(value).replace(/['\u2018-\u201b]/g, "$&$&") + "'";
@@ -383,18 +383,16 @@ function startWindowsSwap({ script, waitPid, live, staged, result, version = '',
   ];
   if (relaunch) command.push('-Relaunch', literal(relaunch));
   if (failAfterAside) command.push('-FailAfterAside');
-  const encode = (text) => Buffer.from(text, 'utf16le').toString('base64');
-  const workerArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
-    encode(command.join(' ') + '; exit $LASTEXITCODE');
-  const executable = powershellPath(env);
-  // Let Windows launch the independent worker. Wait for the launch to
-  // succeed, but let the worker wait for Cue to exit before swapping files.
-  const launch = [
-    'Start-Process', '-FilePath', literal(executable), '-ArgumentList', literal(workerArgs),
-    '-WorkingDirectory', literal(path.dirname(script)), '-WindowStyle', 'Hidden', '-ErrorAction', 'Stop',
-  ].join(' ');
-  launchFn(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encode(launch)], {
-    windowsHide: true, timeout: 10_000, stdio: 'pipe',
+  const encoded = Buffer.from(command.join(' ') + '; exit $LASTEXITCODE', 'utf16le').toString('base64');
+  // The worker waits for Cue to exit. Start it directly with no inherited
+  // pipes, and let Cue exit once Windows has actually created the process.
+  // A synchronous PowerShell parent can wait on the worker's handles on ARM.
+  return new Promise((resolve, reject) => {
+    const worker = launchFn(powershellPath(env),
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      { cwd: path.dirname(script), env, detached: true, windowsHide: true, stdio: 'ignore' });
+    worker.once('error', reject);
+    worker.once('spawn', () => { worker.unref(); resolve(); });
   });
 }
 
