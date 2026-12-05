@@ -80,6 +80,12 @@ function walkFind(dir, token) {
   return hits;
 }
 
+const fillsDisplay = win => {
+  const bounds = win.getBounds();
+  const display = require('electron').screen.getDisplayMatching(bounds).bounds;
+  return ['x', 'y', 'width', 'height'].every(key => bounds[key] === display[key]);
+};
+
 module.exports = async function run(c) {
   // The owner's world, stated: since 0.7 a fresh profile is a stranger's, with one folder and no
   // School (sessionFor('school') throws). test/first-run.js covers the stranger.
@@ -182,14 +188,14 @@ module.exports = async function run(c) {
     getComputedStyle(document.body).cursor !== 'none'`);
   check('Vanish fullscreen keeps the cursor visible over a player that hides it', await checkCursor(vPlay));
   const vb1 = vPlay.view.getBounds(); const [vfw, vfh] = vw.getContentSize();
-  check('vanish: a video fills the whole screen without leaving this desktop', c.vanish.isFull() && vw.isSimpleFullScreen() && !vw.isFullScreen() && vb1.y === 0 && vb1.height === vfh && vb1.width === vfw, [vb1, vfw, vfh]);
+  check('vanish: a video fills the whole screen without leaving this desktop', c.vanish.isFull() && fillsDisplay(vw) && !vw.isFullScreen() && vb1.y === 0 && vb1.height === vfh && vb1.width === vfw, [vb1, vfw, vfh]);
   vPlay.view.webContents.executeJavaScript(`document.exitFullscreen()`, true).catch(() => {}); await sleep(2500);
-  check('vanish: leaving full screen brings the tabs back', !c.vanish.isFull() && !vw.isSimpleFullScreen() && vPlay.view.getBounds().y > 0);
+  check('vanish: leaving full screen brings the tabs back', !c.vanish.isFull() && !fillsDisplay(vw) && vPlay.view.getBounds().y > 0);
   check('vanish: Cue\'s main window stays out of it', !c.win().isFullScreen());
   await vPlay.view.webContents.executeJavaScript(`document.documentElement.requestFullscreen()`, true).catch(() => {}); await sleep(1200);
   const inFull = c.vanish.isFull();
   vPlay.view.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); await sleep(1500);
-  check('vanish: Escape leaves full screen', inFull && !c.vanish.isFull() && !vw.isSimpleFullScreen() && vPlay.view.getBounds().y > 0, { inFull, still: c.vanish.isFull() });
+  check('vanish: Escape leaves full screen', inFull && !c.vanish.isFull() && !fillsDisplay(vw) && vPlay.view.getBounds().y > 0, { inFull, still: c.vanish.isFull() });
   c.vanish.closeTab(vPlay.id); await sleep(300);
   c.vanish.closeTab(v2.id); await sleep(300);
   const pSes = c.sessionFor('personal'); const sSes = c.sessionFor('school');

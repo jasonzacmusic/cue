@@ -15,6 +15,7 @@ const BAR = 86; // tab strip + address bar
 function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveInput, guardUrl, protect, prefs, drm, logo, onClosed, sounding, pageMute }) {
   let win = null; let ui = null; let activeId = null; let nextId = -1; let full = false; // full: a video has taken over the window
   let winFull = false; // he asked for full screen himself (the key, or "Open Vanish in full screen")
+  let windowedBounds = null;
   const pref = (k) => (prefs() || {})[k];
   // One place for a notice that belongs to Vanish: a line in its own toolbar, never the main window.
   const say = (text) => liveContents(ui)?.send('vanish:note', String(text));
@@ -112,16 +113,25 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
   function fillScreen(on) {
     if (!win || (process.platform === 'darwin' && win.isFullScreen())) { layout(); return; } // the green button got there first
     const want = on || winFull;
-    if (process.platform === 'darwin') {
-      if (win.isSimpleFullScreen() !== want) {
-        // AppKit changes the native window style. Reattach the views once across that
-        // boundary so Chromium registers pointer tracking against the current content view.
-        const views = [...win.contentView.children];
-        for (const view of views) win.contentView.removeChildView(view);
-        try { win.setSimpleFullScreen(want); }
-        finally { for (const view of views) win.contentView.addChildView(view); }
-      }
-    } else if (win.isFullScreen() !== want) win.setFullScreen(want);
+    if (process.platform !== 'darwin') {
+      if (win.isFullScreen() !== want) win.setFullScreen(want);
+    } else if (want && !windowedBounds) {
+      // Keep the same native window and tracking area on this desktop. Changing its
+      // AppKit style mask for simple fullscreen drops real mouse moves over video.
+      windowedBounds = win.getBounds();
+      win.setWindowButtonVisibility(false);
+      if (win.isFocused()) win.setAlwaysOnTop(true, 'pop-up-menu');
+      win.setBounds(screen.getDisplayMatching(windowedBounds).bounds);
+    } else if (!want && windowedBounds) {
+      const restore = windowedBounds;
+      windowedBounds = null;
+      win.setAlwaysOnTop(false);
+      win.setWindowButtonVisibility(true);
+      const area = screen.getDisplayMatching(restore).workArea;
+      const visible = restore.x < area.x + area.width && restore.x + restore.width > area.x
+        && restore.y < area.y + area.height && restore.y + restore.height > area.y;
+      win.setBounds(visible ? restore : area);
+    }
     layout();
     if (on) { win.focus(); liveContents(byId(activeId)?.view)?.focus(); }
   }
@@ -136,13 +146,6 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     const again = () => {
       if (liveContents(t.view) !== wc || t.id !== activeId || !win || win.isDestroyed()) return;
       layout();
-      // AppKit rebuilds tracking areas when simple fullscreen changes the window style.
-      // Reapply the final content rectangle after that transition, in both directions.
-      const bounds = t.view.getBounds();
-      if (bounds.width > 1) {
-        t.view.setBounds({ ...bounds, width: bounds.width - 1 });
-        t.view.setBounds(bounds);
-      }
       refreshPointer(win, t.view);
     };
     setTimeout(again, 120);
@@ -398,7 +401,9 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     win.on('resize', layout);
     // "Pause Vanish when I switch to another window": everything playing in here pauses when
     // this window loses the front. Off by default; nothing restarts by itself.
+    win.on('focus', () => { if (windowedBounds) win.setAlwaysOnTop(true, 'pop-up-menu'); });
     win.on('blur', () => {
+      if (windowedBounds) win.setAlwaysOnTop(false);
       if (!pref('vanishPauseOnBlur')) return;
       for (const t of tabs) if (t.playing) liveContents(t.view)?.send('cue:media', 'pause');
     });
@@ -412,7 +417,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     });
     win.on('closed', () => {
       const bar = liveContents(ui);
-      win = null; ui = null; activeId = null; full = false; winFull = false; finding = '';
+      win = null; ui = null; windowedBounds = null; activeId = null; full = false; winFull = false; finding = '';
       bar?.close();
       tabs.splice(0).forEach((t) => liveContents(t.view)?.close());
       for (const p of [...popups]) { try { p.destroy(); } catch {} }

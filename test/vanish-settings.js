@@ -58,6 +58,12 @@ function findItem(menu, test) {
   return null;
 }
 
+const fillsDisplay = win => {
+  const bounds = win.getBounds();
+  const display = require('electron').screen.getDisplayMatching(bounds).bounds;
+  return ['x', 'y', 'width', 'height'].every(key => bounds[key] === display[key]);
+};
+
 module.exports = async function run(c) {
   // The main window's keys checked here include the Live menu and his Spaces: the owner's world.
   if (!process.env.CUE_SEEDED) require('./world').asOwner(c);
@@ -251,12 +257,12 @@ module.exports = async function run(c) {
   // full screen
   const vw = vk.window();
   vkey('F', [MOD, 'alt']); await sleep(500);
-  const fullOn = vk.isWinFull() && vw.isSimpleFullScreen();
+  const fullOn = vk.isWinFull() && fillsDisplay(vw);
   const keepsBar = active().view.getBounds().y > 0;
   vkey('Escape'); await sleep(500);
-  check('vanish key: Cmd+Alt+F fills the screen (tabs still showing), Escape leaves', fullOn && keepsBar && !vk.isWinFull() && !vw.isSimpleFullScreen(), { fullOn, keepsBar });
+  check('vanish key: Cmd+Alt+F fills the screen (tabs still showing), Escape leaves', fullOn && keepsBar && !vk.isWinFull() && !fillsDisplay(vw), { fullOn, keepsBar });
   vkey('F', [MOD, 'alt']); await sleep(300); vkey('F', [MOD, 'alt']); await sleep(300);
-  check('vanish key: Cmd+Alt+F again leaves full screen', !vw.isSimpleFullScreen());
+  check('vanish key: Cmd+Alt+F again leaves full screen', !fillsDisplay(vw));
   // capture and pause-on-blur settings
   c.setSetting('vanishHideFromCapture', false); await sleep(100);
   const shown = !vw.isContentProtected();
@@ -311,7 +317,7 @@ module.exports = async function run(c) {
   // ---- "Open Vanish in full screen"
   c.setSetting('vanishFullScreen', true);
   const vf = c.openTab({ url: `${base}/note?vf`, identity: 'vanish' }); await loaded(vf); await sleep(400);
-  check('vanish setting: opens in full screen', vk.window().isSimpleFullScreen() && vk.isWinFull());
+  check('vanish setting: opens in full screen', fillsDisplay(vk.window()) && vk.isWinFull());
   c.setSetting('vanishFullScreen', false);
   vk.closeTab(vf.id); await until(() => !vk.window(), 4000); await until(() => !vk.wiping(), 8000);
 

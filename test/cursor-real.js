@@ -95,7 +95,10 @@ d=ImageChops.difference(a.crop(c),b.crop(c)).histogram(); print(sum(d[61:]))`]).
     await sleep(2500); win.focus(); wc.focus();
     await round('Vanish window');
     await wc.executeJavaScript('document.documentElement.requestFullscreen()', true);
-    await sleep(2200); await round('Vanish full screen');
+    await sleep(2200);
+    const expected = screen.getDisplayMatching(win.getBounds()).bounds;
+    check('Vanish fullscreen covers the current display', ['x','y','width','height'].every(k => win.getBounds()[k] === expected[k]), win.getBounds());
+    await round('Vanish full screen');
     await wc.executeJavaScript('document.exitFullscreen()', true);
     await sleep(2200); await round('Vanish after full screen');
     c.vanish.close();
