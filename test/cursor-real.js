@@ -69,7 +69,11 @@ d=ImageChops.difference(a.crop(c),b.crop(c)).histogram(); print(sum(d[61:]))`]).
       const q = { x: p.x + 42, y: p.y + 30 };
       const local = await wc.executeJavaScript('!!window.moves'); const heard = local ? (await wc.executeJavaScript('window.moves()')) - before : 1;
       const shows = pointerShows(q, `${tag}-moved`);
-      check(`${tag}: the page hears the mouse move`, heard > 0, { heard });
+      const detail = heard ? { heard } : { heard, target: q, actual: screen.getCursorScreenPoint(),
+        win: win.getBounds(), content: win.getContentBounds(), view: t.view.getBounds(),
+        focused: win.isFocused(), pageFocused: wc.isFocused(), visible: t.view.getVisible(),
+        simple: win.isSimpleFullScreen(), native: win.isFullScreen() };
+      check(`${tag}: the page hears the mouse move`, heard > 0, detail);
       console.log(tag, { hiddenWhenStill });
       check(`${tag}: the pointer comes back when the mouse moves`, shows);
     };

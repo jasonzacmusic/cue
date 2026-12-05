@@ -125,8 +125,15 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     const wc = liveContents(t?.view);
     if (!wc) return;
     const again = () => {
-      if (liveContents(t.view) !== wc || t.id !== activeId || !win?.isFocused()) return;
+      if (liveContents(t.view) !== wc || t.id !== activeId || !win || win.isDestroyed()) return;
       layout();
+      // AppKit rebuilds tracking areas when simple fullscreen changes the window style.
+      // Reapply the final content rectangle after that transition, in both directions.
+      const bounds = t.view.getBounds();
+      if (bounds.width > 1) {
+        t.view.setBounds({ ...bounds, width: bounds.width - 1 });
+        t.view.setBounds(bounds);
+      }
       refreshPointer(win, t.view);
     };
     setTimeout(again, 120);
@@ -258,7 +265,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     wc.on('did-start-loading', () => { t.loading = true; state(); });
     wc.on('did-stop-loading', () => { t.loading = false; sync(); });
     wc.on('did-finish-load', () => { if (t.zoom) wc.setZoomLevel(t.zoom); }); // a new page keeps the tab's size
-    wc.on('enter-html-full-screen', () => { full = true; fillScreen(true); });
+    wc.on('enter-html-full-screen', () => { full = true; fillScreen(true); settle(t); });
     wc.on('leave-html-full-screen', () => { full = false; fillScreen(false); settle(t); });
     wc.on('media-started-playing', () => {
       t.playing = true;

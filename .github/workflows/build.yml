@@ -13,6 +13,10 @@ on:
         description: Test the current published update using the preceding release
         type: boolean
         default: false
+      verify_pointer:
+        description: Exercise the native macOS cursor on an isolated display
+        type: boolean
+        default: false
       verify_intel:
         description: Verify the signed Intel packages staged in the unpublished acceptance draft
         type: boolean
@@ -22,12 +26,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.verify_intel && 'intel' || 'desktop' }}
+  group: build-${{ github.ref }}-${{ inputs.verify_pointer && 'pointer' || inputs.verify_intel && 'intel' || 'desktop' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: ${{ !inputs.check_published_update && !inputs.verify_intel }}
+    if: ${{ !inputs.check_published_update && !inputs.verify_intel && !inputs.verify_pointer }}
     name: Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -379,6 +383,19 @@ jobs:
           xcrun stapler validate "$CUE_UPDATE_CANDIDATE"
           node test/published-upgrade.js
 
+  verify-pointer:
+    name: Verify visible macOS video pointer
+    if: github.event_name == 'workflow_dispatch' && (inputs.verify_pointer || inputs.verify_intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          architecture: x64
       - name: Verify the native pointer over normal and Vanish video on the runner display
         env:
           CUE_TEST: cursor-real
