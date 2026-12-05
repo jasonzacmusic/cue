@@ -38,7 +38,7 @@ const { makeWhatsApp, resolveWho, possessive, WA_HOST } = require('./whatsapp');
 const { makeGmail } = require('./gmail');
 const attachKit = require('./attach');
 const presets = require('./presets');
-const { liveContents } = require('./view-contents');
+const { liveContents, refreshPointer } = require('./view-contents');
 
 app.setName('Cue');
 if (process.env.CUE_USER_DATA) app.setPath('userData', process.env.CUE_USER_DATA);
@@ -526,6 +526,7 @@ function sessionFor(identity) {
   const askOver = () => (isVanish && vanish && vanish.window()) || mainWin;
   const tell = (text) => { if (isVanish) { if (vanish) vanish.say(text); } else sendEvent('toast', text); };
   applyIdentity(ses); // already done where the session was created; this only makes sure
+  ses.registerPreloadScript({ type: 'frame', id: 'cue-video-pointer', filePath: path.join(ROOT, 'preload', 'video-pointer.js') });
   enableBlocker(ses);
   if (identity === 'vanish') ses.setSpellCheckerEnabled(false);
   servePages(ses, isVanish);
@@ -2643,18 +2644,12 @@ function settleAfterFullScreen(t, entering = false) {
   const wc = liveContents(t?.view);
   if (!wc) return;
   const again = () => {
-    if (liveContents(t.view) !== wc) return;
+    if (liveContents(t.view) !== wc || !hostWindow(t)?.isFocused() || !t.view.getVisible() || (t.host === 'main' && t.id !== activeId)) return;
     layout();
     if (entering && t.fullscreen) {
       try { const b = t.view.getBounds(); t.view.setBounds({ ...b, width: Math.max(1, b.width - 1) }); t.view.setBounds(b); } catch {}
     }
-    try { t.view.webContents.focus(); } catch {}
-    try {
-      const b = t.view.getBounds();
-      const x = Math.round(b.width / 2); const y = Math.round(b.height / 2);
-      t.view.webContents.sendInputEvent({ type: 'mouseMove', x, y });
-      t.view.webContents.sendInputEvent({ type: 'mouseMove', x: x + 1, y: y + 1 });
-    } catch {}
+    refreshPointer(hostWindow(t), t.view);
   };
   setTimeout(again, 120);
   setTimeout(again, 600);   // the Mac's full-screen animation is about half a second
@@ -6266,6 +6261,7 @@ app.whenReady().then(async () => {
     powerMonitor.on('lock-screen', () => { try { lockForSleep(); } catch (e) { logProblem('lock-screen', e); } });
     powerMonitor.on('suspend', () => { try { lockForSleep(); } catch (e) { logProblem('lock-suspend', e); } });
   } catch {}
+  await setupBlocker();
   buildMenu();
   createMain();
   // Some Linux systems (recent Ubuntu) stop Chromium's sandbox, and Cue then runs without it.
@@ -6282,7 +6278,6 @@ app.whenReady().then(async () => {
   const launchLink = process.argv.slice(1).find((x) => /^https?:\/\//.test(x)); if (launchLink) pendingUrls.push(launchLink);
   try { pendingUrls.forEach((url) => openFromApp(url, { file: /^file:/i.test(url) })); } catch (e) { logProblem('launch-url', e); }
   pendingUrls = [];
-  setupBlocker();
   startThumbs();
   // His switch, as he left it. When it is off the port still answers, so that an
   // AI tool that tries is told why in words and Cue can say so on screen - better

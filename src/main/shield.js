@@ -140,19 +140,40 @@ function createShield({ dir, fetchImpl, log }) {
   const presetHost = (url) => { const h = hostOf(url); return !!h && presetHosts.some((x) => h === x || h.endsWith(`.${x}`)); };
 
   // ------------------------------------------------------------ ads and trackers
-  async function buildEngine() {
-    const { ElectronBlocker } = require('@ghostery/adblocker-electron');
-    const age = Date.now() - (stamp().engineAt || 0);
-    // A stale engine is thrown away before building, so the build has to fetch
-    // fresh lists. Done at launch rather than live: swapping the engine under a
-    // loaded page is how you get a half-blocked page.
-    if (age > WEEK) { try { fs.rmSync(enginePath, { force: true }); } catch {} }
-    const made = !fs.existsSync(enginePath);
-    const b = await ElectronBlocker.fromPrebuiltFull(fetcher, {
-      path: enginePath, read: fs.promises.readFile, write: fs.promises.writeFile,
-    });
-    if (made || age > WEEK) putStamp({ engineAt: Date.now() });
-    return b;
+  const { ElectronBlocker } = require('@ghostery/adblocker-electron');
+  const bundledList = path.join(__dirname, '../../assets/shield/easylist-easyprivacy.txt.gz');
+  let refreshJob;
+  let usingBundle = false;
+
+  async function loadEngine() {
+    try {
+      return ElectronBlocker.deserialize(await fs.promises.readFile(enginePath));
+    } catch {
+      // First launch and damaged caches both start with complete network and cosmetic rules.
+      const rules = require('node:zlib').gunzipSync(await fs.promises.readFile(bundledList));
+      usingBundle = true;
+      return ElectronBlocker.parse(rules.toString('utf8'));
+    }
+  }
+
+  function refreshAds() {
+    if (refreshJob) return refreshJob;
+    refreshJob = (async () => {
+      // Do not replace working rules with an error page or a partial download.
+      const engine = await ElectronBlocker.fromPrebuiltFull(async url => {
+        const match = url.match(/\/easylist\/(easylist|easyprivacy)\.txt$/);
+        const response = await fetcher(match ? `https://easylist.to/easylist/${match[1]}.txt` : url,
+          { signal: AbortSignal.timeout(20000) });
+        if (!response.ok) throw new Error(`Filter list returned ${response.status}`);
+        return response;
+      });
+      await fs.promises.writeFile(enginePath + '.tmp', engine.serialize());
+      await fs.promises.rename(enginePath + '.tmp', enginePath);
+      putStamp({ engineAt: Date.now() });
+      return true;
+    })().catch(e => { note({ tool: 'shield', error: e.message }); return false; })
+      .finally(() => { refreshJob = null; });
+    return refreshJob;
   }
 
   // "@@*$domain=site" is the one form that lets everything through on one site
@@ -183,6 +204,7 @@ function createShield({ dir, fetchImpl, log }) {
   }
 
   function disable(ses) {
+    sessions.delete(ses);
     if (!blocker || !blocker.isBlockingEnabled(ses)) return;
     try { blocker.disableBlockingInSession(ses); } catch (e) { note({ tool: 'shield', error: e.message }); }
   }
@@ -266,7 +288,8 @@ function createShield({ dir, fetchImpl, log }) {
     if (onCount) onChange = onCount;
     loadDangerCache();
     try {
-      blocker = await buildEngine();
+      for (const ses of list) sessions.add(ses);
+      blocker = await loadEngine();
       applyExceptions();
       // Hiding boxes on a page is the part most likely to break a site, so it
       // is skipped on YouTube and the school's sites, and on anywhere you have
@@ -281,7 +304,8 @@ function createShield({ dir, fetchImpl, log }) {
         counts.set(id, (counts.get(id) || 0) + 1);
         onChange(id, counts.get(id));
       });
-      for (const ses of list) enable(ses);
+      for (const ses of sessions) enable(ses);
+      if (usingBundle || Date.now() - (stamp().engineAt || 0) > WEEK) refreshAds();
       feedDangerToEngine();
     } catch (e) { note({ tool: 'shield', error: e.message }); }
     const dangerAge = Date.now() - (stamp().dangerAt || 0);
@@ -312,23 +336,14 @@ function createShield({ dir, fetchImpl, log }) {
       on: !!blocker,
       // A prebuilt engine does not keep the names of the lists it was built
       // from, so the honest measure of what is loaded is how big it is.
-      listsMB: (() => { try { return Math.round(fs.statSync(enginePath).size / 104857.6) / 10; } catch { return 0; } })(),
+      listsMB: (() => { try { return Math.round(fs.statSync(usingBundle ? bundledList : enginePath).size / 104857.6) / 10; } catch { return 0; } })(),
       dangerous: danger.size,
       listsAt: stamp().engineAt || 0,
       dangerAt: stamp().dangerAt || 0,
       allowed: [...allowed],
     }),
     refreshDanger: () => fetchDanger(),
-    // "Check for new threats now" used to fetch only the list of dangerous
-    // sites; the ad and tracker rules were left until their weekly rebuild, so
-    // the button did half of what it said. This throws the old rules away and
-    // fetches them again. The engine under a page that is already open is not
-    // swapped mid-sentence - the new rules are in from the next time Cue opens.
-    refreshAds: async () => {
-      try { fs.rmSync(enginePath, { force: true }); } catch {}
-      try { putStamp({ engineAt: 0 }); await buildEngine(); return true; }
-      catch (e) { note({ tool: 'shield', error: `ad lists: ${e.message}` }); return false; }
-    },
+    refreshAds,
     hostOf,
   };
 }

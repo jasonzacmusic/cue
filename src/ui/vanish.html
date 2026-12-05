@@ -14,7 +14,8 @@
   button, input { -webkit-app-region: no-drag; font: inherit; color: inherit; }
   .mark { width: 16px; height: 16px; border-radius: 50%; border: 1.5px dashed var(--dim); flex: none; }
   .nav { width: 28px; height: 28px; border: 0; background: none; border-radius: 7px; display: grid; place-items: center; color: var(--dim); cursor: pointer; }
-  .nav:hover:not(:disabled) { background: var(--face); color: var(--ink); }
+  .nav:focus-visible, .tab button:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .nav:hover:not(:disabled) { background: var(--line); color: var(--ink); }
   .nav:disabled { opacity: .3; cursor: default; }
   .nav svg { width: 15px; height: 15px; }
   #url { flex: 1; min-width: 80px; height: 30px; border: 1px solid var(--line); border-radius: 15px; background: #0B0B0D; padding: 0 14px; outline: 0; user-select: text; }
@@ -50,14 +51,14 @@
 <body>
 <div id="strip">
   <div id="tabs" role="tablist" aria-label="Vanish tabs"></div>
-  <button id="new" class="nav" aria-label="New Vanish tab" title="New Vanish tab (⌘T)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
+  <button id="new" class="nav" aria-label="New Vanish tab" title="New Vanish tab"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
 </div>
 <div id="bar">
   <span class="mark" title="Vanish: nothing here is saved"></span>
   <button id="back" class="nav" aria-label="Back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg></button>
   <button id="fwd" class="nav" aria-label="Forward"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg></button>
   <button id="reload" class="nav" aria-label="Reload"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.5L13 6V2.5"/></svg></button>
-  <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="Search or type an address. Nothing here is saved." aria-label="Address">
+  <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="Search Google or enter an address" aria-label="Address">
   <div id="find" role="search">
     <input id="findText" type="text" spellcheck="false" autocomplete="off" placeholder="Find on this page" aria-label="Find on this page">
     <span id="findCount" aria-live="polite"></span>

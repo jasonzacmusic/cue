@@ -119,6 +119,18 @@ jobs:
           CUE_USER_DATA: ${{ runner.temp }}/cue-lifecycle
         run: xvfb-run -a npx --no-install electron . --no-sandbox --disable-gpu
 
+      - name: Verify private search, offline ad rules and windowed video cursor
+        env:
+          CUE_TEST: vanish-wall
+          CUE_QUIET: '1'
+          CUE_USER_DATA: ${{ runner.temp }}/cue-private-video
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a npx --no-install electron . --no-sandbox --disable-gpu
+          else
+            npx --no-install electron .
+          fi
+
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         env:
