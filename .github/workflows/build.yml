@@ -378,3 +378,18 @@ jobs:
           xcrun stapler validate "$CUE_UPDATE_BASELINE"
           xcrun stapler validate "$CUE_UPDATE_CANDIDATE"
           node test/published-upgrade.js
+
+      - name: Verify the native pointer over normal and Vanish video on the runner display
+        env:
+          CUE_TEST: cursor-real
+          CUE_REAL_SCREEN: '1'
+          CUE_CURSOR_FIXTURE_ONLY: '1'
+          CUE_QUIET: '1'
+          CUE_USER_DATA: ${{ runner.temp }}/cursor-profile
+          CUE_OUT: ${{ runner.temp }}/cursor-evidence
+        run: |
+          npm ci
+          brew install cliclick ffmpeg
+          python3 -m venv "$RUNNER_TEMP/cursor-python"
+          "$RUNNER_TEMP/cursor-python/bin/pip" install Pillow
+          PATH="$RUNNER_TEMP/cursor-python/bin:$PATH" npx --no-install electron .

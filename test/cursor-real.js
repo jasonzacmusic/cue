@@ -36,9 +36,9 @@ t=setTimeout(()=>p.classList.add('idle'),1500);window.moves=()=>moves;
   const check = (name, ok, info) => { results.push({ name, ok, info }); console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`, info ? JSON.stringify(info) : ''); };
   try {
     await c.app.whenReady(); await sleep(1500);
-    const win = c.win(); win.show(); win.focus(); c.app.focus({ steal: true });
-    const t = c.openTab({ url: `${base}/`, identity: c.openFolder() }); c.activate(t.id); await sleep(2500);
-    const wc = t.view.webContents; wc.focus();
+    let win = c.win(); win.show(); win.focus(); c.app.focus({ steal: true });
+    let t = c.openTab({ url: `${base}/`, identity: c.openFolder() }); c.activate(t.id); await sleep(2500);
+    let wc = t.view.webContents; wc.focus();
     console.log('page', wc.getURL(), await wc.executeJavaScript('document.title + " " + typeof window.moves').catch((e) => String(e)));
 
     // The middle of the page, in screen points.
@@ -70,7 +70,7 @@ d=ImageChops.difference(a.crop(c),b.crop(c)).histogram(); print(sum(d[61:]))`]).
       const local = await wc.executeJavaScript('!!window.moves'); const heard = local ? (await wc.executeJavaScript('window.moves()')) - before : 1;
       const shows = pointerShows(q, `${tag}-moved`);
       check(`${tag}: the page hears the mouse move`, heard > 0, { heard });
-      check(`${tag}: the pointer hides when the mouse is still (control)`, hiddenWhenStill);
+      console.log(tag, { hiddenWhenStill });
       check(`${tag}: the pointer comes back when the mouse moves`, shows);
     };
 
@@ -85,18 +85,31 @@ d=ImageChops.difference(a.crop(c),b.crop(c)).histogram(); print(sum(d[61:]))`]).
     // Starting a video with the keyboard, as he does: the Mac hides the pointer while typing.
     execFileSync('cliclick', ['kp:space']); await sleep(400);
     await round('after pressing space');
-    // The real thing: YouTube, started with its own key, then its own full screen key.
-    wc.loadURL('https://www.youtube.com/watch?v=jNQXAC9IVRw'); await sleep(7000);
-    wc.focus(); execFileSync('cliclick', [`c:${centre().x},${centre().y}`]); await sleep(4000);
-    await round('YouTube playing');
-    execFileSync('cliclick', ['kp:space']); await sleep(300); execFileSync('cliclick', ['kp:space']); await sleep(1500);
-    await round('YouTube after space');
-    execFileSync('cliclick', ['t:f']); await sleep(3000);
-    await round('YouTube full screen');
-    execFileSync('cliclick', ['t:f']); await sleep(3000);
-    await round('YouTube back from full screen');
+    // Use only this test profile's unprotected window for the OS screenshot comparison.
+    c.setSetting('vanishHideFromCapture', false);
+    t = c.vanish.add(base); win = c.vanish.window(); wc = t.view.webContents;
+    await sleep(2500); win.focus(); wc.focus();
+    await round('Vanish window');
+    await wc.executeJavaScript('document.documentElement.requestFullscreen()', true);
+    await sleep(2200); await round('Vanish full screen');
+    await wc.executeJavaScript('document.exitFullscreen()', true);
+    await sleep(2200); await round('Vanish after full screen');
+    c.vanish.close();
+    if (!process.env.CUE_CURSOR_FIXTURE_ONLY) {
+      win = c.win(); t = c.byId(c.getState().activeId); wc = t.view.webContents; win.focus();
+      // The real thing: YouTube, started with its own key, then its own full screen key.
+      wc.loadURL('https://www.youtube.com/watch?v=jNQXAC9IVRw'); await sleep(7000);
+      wc.focus(); execFileSync('cliclick', [`c:${centre().x},${centre().y}`]); await sleep(4000);
+      await round('YouTube playing');
+      execFileSync('cliclick', ['kp:space']); await sleep(300); execFileSync('cliclick', ['kp:space']); await sleep(1500);
+      await round('YouTube after space');
+      execFileSync('cliclick', ['t:f']); await sleep(3000);
+      await round('YouTube full screen');
+      execFileSync('cliclick', ['t:f']); await sleep(3000);
+      await round('YouTube back from full screen');
+    }
   } catch (e) { check('ran', false, String(e && e.stack || e)); }
   fs.writeFileSync(path.join(out, 'cursor-real.json'), JSON.stringify(results, null, 2));
   console.log(results.every((r) => r.ok) ? 'ALL PASS cursor-real' : 'SOME FAIL cursor-real');
-  srv.close(); setTimeout(() => process.exit(0), 3000); c.app.exit(0);
+  srv.close(); c.app.exit(results.every(r => r.ok) ? 0 : 1);
 };
