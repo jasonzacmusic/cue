@@ -112,7 +112,16 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
   function fillScreen(on) {
     if (!win || (process.platform === 'darwin' && win.isFullScreen())) { layout(); return; } // the green button got there first
     const want = on || winFull;
-    if (process.platform === 'darwin') win.setSimpleFullScreen(want); else win.setFullScreen(want);
+    if (process.platform === 'darwin') {
+      if (win.isSimpleFullScreen() !== want) {
+        // AppKit changes the native window style. Reattach the views once across that
+        // boundary so Chromium registers pointer tracking against the current content view.
+        const views = [...win.contentView.children];
+        for (const view of views) win.contentView.removeChildView(view);
+        try { win.setSimpleFullScreen(want); }
+        finally { for (const view of views) win.contentView.addChildView(view); }
+      }
+    } else if (win.isFullScreen() !== want) win.setFullScreen(want);
     layout();
     if (on) { win.focus(); liveContents(byId(activeId)?.view)?.focus(); }
   }
