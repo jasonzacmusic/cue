@@ -51,7 +51,21 @@ module.exports = async c => {
       wc.sendInputEvent({ type: 'mouseMove', x: 20, y: 25 });
       wc.sendInputEvent({ type: 'mouseMove', x: 25, y: 30 });
       await until(() => wc.executeJavaScript('getComputedStyle(document.getElementById("overlay")).cursor !== "none"'));
-      console.log('PASS bundled request blocking, cosmetic removal and windowed video cursor in ' + who);
+      await wc.executeJavaScript(`new Promise(resolve => {
+        const frame = document.createElement('iframe');
+        frame.src = 'https://embedded.example/watch';
+        frame.style.cssText = 'position:fixed;top:0;left:0;width:300px;height:180px;z-index:3;border:0';
+        frame.onload = () => resolve(true);
+        document.body.append(frame);
+      })`);
+      const embedded = wc.mainFrame.frames.find(frame => frame.url === 'https://embedded.example/watch');
+      assert(embedded);
+      await until(() => embedded.executeJavaScript('document.querySelector("video")?.readyState >= 1'));
+      // sendInputEvent is addressed to the parent WebContents. Exercise the child
+      // listener in its own cross-origin renderer, where the real player receives input.
+      await embedded.executeJavaScript('document.getElementById("overlay").dispatchEvent(new PointerEvent("pointermove",{bubbles:true,pointerType:"mouse"}))');
+      await until(() => embedded.executeJavaScript('getComputedStyle(document.getElementById("overlay")).cursor !== "none"'));
+      console.log('PASS bundled request blocking, cosmetic removal and windowed and embedded video cursors in ' + who);
     }
     console.log('PASS private Google queries and provider verification stay on Google');
   } catch (error) {

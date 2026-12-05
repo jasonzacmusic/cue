@@ -28,6 +28,7 @@ const stageRemote = require('./stage-remote');
 const importer = require('./importer');
 const extensions = require('./extensions');
 const { createVanish } = require('./vanish');
+const { protectVideoPointer } = require('./video-pointer');
 const vanishKeys = require('./vanish-keys');
 const { PICTURE_IN_PICTURE, MINI_FILL, MINI_UNFILL, protectedSite } = require('./video');
 const { openSiteInChrome, whereToOpen, refuseOpen } = require('./signin');
@@ -526,7 +527,6 @@ function sessionFor(identity) {
   const askOver = () => (isVanish && vanish && vanish.window()) || mainWin;
   const tell = (text) => { if (isVanish) { if (vanish) vanish.say(text); } else sendEvent('toast', text); };
   applyIdentity(ses); // already done where the session was created; this only makes sure
-  ses.registerPreloadScript({ type: 'frame', id: 'cue-video-pointer', filePath: path.join(ROOT, 'preload', 'video-pointer.js') });
   enableBlocker(ses);
   if (identity === 'vanish') ses.setSpellCheckerEnabled(false);
   servePages(ses, isVanish);
@@ -1818,6 +1818,7 @@ function offlineSite(u) {
 
 // The same guards for every tab, Vanish included. Vanish passes no note, so nothing is written down.
 function protectPage(wc, t, note) {
+  protectVideoPointer(wc);
   wc.on('dom-ready', () => {
     if (wc === followTarget && stripOpen) wc.send('cue:follow', true);
     wc.insertCSS(':fullscreen, :fullscreen * { cursor: auto !important } @media (display-mode: fullscreen) { html, html * { cursor: auto !important } }', { cssOrigin: 'user' }).catch(() => {});
