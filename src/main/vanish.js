@@ -380,6 +380,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     win = new BaseWindow({
       ...screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, // fills the screen you are on
       minWidth: 560, minHeight: 380, title: 'Vanish', backgroundColor: '#0B0B0D',
+      ...(process.platform === 'darwin' ? { frame: false, enableLargerThanScreen: true } : {}),
       titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', trafficLightPosition: { x: 14, y: 13 },
     });
     // Kept out of Zoom shares, OBS and screenshots unless he turns that off in Settings > Vanish.
