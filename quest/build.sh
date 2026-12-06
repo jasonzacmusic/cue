@@ -12,6 +12,7 @@
 #    (quest/sign.sh), never here, so no key ever reaches a build machine.
 #
 # Output: <work-dir>/out/Cue-quest-unsigned.apk and a .sha256 beside it.
+# CUE_AUDIT=1 makes Cue-quest-audit-unsigned.apk instead: see the audit block below.
 set -euo pipefail
 
 CUE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -76,12 +77,35 @@ open(p, 'w').write(s)
 PY
 fi
 
+NAME=Cue-quest
+if [ "${CUE_AUDIT:-}" = 1 ]; then
+  # A copy for checking what the headset keeps: a separate app (…quest.audit, so it never
+  # replaces the real Cue or its data) that `adb run-as` may read. Only the manifest says
+  # debuggable; BuildConfig.DEBUG stays false, so it logs exactly as little as the real app.
+  echo "== Audit copy"
+  NAME=Cue-quest-audit
+  python3 - <<'PY'
+p = 'app/src/main/AndroidManifest.xml'
+s = open(p).read()
+old = '        android:allowBackup="false"\n'
+assert s.count(old) == 1
+s = s.replace(old, old + '        android:debuggable="true"\n        tools:ignore="HardcodedDebugMode"\n')
+open(p, 'w').write(s)
+p = 'app/build.gradle'
+s = open(p).read()
+old = 'applicationId = "com.nathanielschool.cue.quest"'
+assert s.count(old) == 1
+s = s.replace(old, 'applicationId = "com.nathanielschool.cue.quest.audit"')
+open(p, 'w').write(s)
+PY
+fi
+
 echo "== Build"
 TASK=assembleOculusvrArm64GeckoGenericRelease
 ./gradlew --no-daemon --stacktrace "$TASK"
 APK="$(find app/build/outputs/apk -name '*oculusvr*arm64*release*.apk' | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }
 mkdir -p "$WORK/out"
-cp "$APK" "$WORK/out/Cue-quest-unsigned.apk"
-( cd "$WORK/out" && shasum -a 256 Cue-quest-unsigned.apk | tee Cue-quest-unsigned.apk.sha256 )
-echo "== Done: $WORK/out/Cue-quest-unsigned.apk"
+cp "$APK" "$WORK/out/$NAME-unsigned.apk"
+( cd "$WORK/out" && shasum -a 256 "$NAME-unsigned.apk" | tee "$NAME-unsigned.apk.sha256" )
+echo "== Done: $WORK/out/$NAME-unsigned.apk"

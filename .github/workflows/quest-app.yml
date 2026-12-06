@@ -11,6 +11,10 @@ on:
         description: Run ID of a successful "Quest engine" run to take the web engine from (blank = Wolvic's prebuilt engine, compile check only)
         type: string
         default: ''
+      audit:
+        description: Also build the audit copy (separate app id, readable over adb) for the headset trace test
+        type: boolean
+        default: false
   push:
     branches: ['codex/cue-quest']
     paths: ['quest/patches/**', 'quest/shield/**', 'quest/build.sh', '.github/workflows/quest-app.yml']
@@ -59,10 +63,16 @@ jobs:
       - name: Build
         run: quest/build.sh "$RUNNER_TEMP/quest"
 
+      - name: Build the audit copy
+        if: ${{ inputs.audit }}
+        env:
+          CUE_AUDIT: '1'
+        run: quest/build.sh "$RUNNER_TEMP/quest"
+
       - uses: actions/upload-artifact@v4
         with:
           name: cue-quest-unsigned${{ inputs.engine_run != '' && '-esr' || '-prebuilt-engine' }}
           path: |
-            ${{ runner.temp }}/quest/out/Cue-quest-unsigned.apk
-            ${{ runner.temp }}/quest/out/Cue-quest-unsigned.apk.sha256
+            ${{ runner.temp }}/quest/out/*.apk
+            ${{ runner.temp }}/quest/out/*.sha256
           retention-days: 30
