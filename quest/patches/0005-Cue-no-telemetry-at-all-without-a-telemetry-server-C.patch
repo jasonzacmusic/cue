@@ -1,0 +1,26 @@
+From 042a4850682febc90b1fa0d5299d7fb623338849 Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <noreply@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:12:55 +0530
+Subject: [PATCH 5/5] Cue: no telemetry at all without a telemetry server (Cue
+ has none)
+
+---
+ .../shared/com/igalia/wolvic/telemetry/TelemetryService.java    | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java b/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java
+index d1f4277..52e4d55 100644
+--- a/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java
++++ b/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java
+@@ -46,6 +46,8 @@ public class TelemetryService {
+     // e.g., SettingsStore.getInstance(context).setTelemetryEnabled();
+     public static void start() {
+         if (com.igalia.wolvic.vanish.Vanish.isActive()) return;
++        // Cue has no telemetry server: with no endpoint, nothing is collected or buffered on disk.
++        if (com.igalia.wolvic.BuildConfig.OTEL_ENDPOINT.isEmpty()) return;
+         started = true;
+         if (service != null) {
+             service.start();
+-- 
+2.50.1 (Apple Git-155)
+

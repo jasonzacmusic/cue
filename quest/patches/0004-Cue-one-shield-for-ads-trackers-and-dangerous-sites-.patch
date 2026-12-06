@@ -1,0 +1,265 @@
+From fa0838ffa0a34974b1e526c66f59c86e144f537c Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <noreply@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:12:23 +0530
+Subject: [PATCH 4/5] Cue: one shield for ads, trackers and dangerous sites, in
+ normal tabs and Vanish
+
+Installs Cue's shield extension (built from quest/shield in the Cue repository), allows it
+in private browsing, and makes the site's protection switch control it. Normal-tab choices
+are kept; Vanish choices live in memory and are forgotten when Vanish ends.
+---
+ .../content/TrackingProtectionStore.java      | 67 +++++++++++++--
+ .../wolvic/browser/engine/SessionStore.java   |  3 +
+ .../wolvic/browser/extensions/CueShield.kt    | 86 +++++++++++++++++++
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  1 +
+ 4 files changed, 150 insertions(+), 7 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
+index 4eaca5b..48bd3fe 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
+@@ -17,11 +17,16 @@ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.browser.api.WContentBlocking;
+ import com.igalia.wolvic.browser.api.WRuntime;
+ import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.browser.extensions.CueShield;
++import com.igalia.wolvic.utils.UrlUtils;
+ import com.igalia.wolvic.db.SitePermission;
+ import com.igalia.wolvic.ui.viewmodel.SitePermissionViewModel;
+ 
+ import java.util.ArrayList;
++import java.util.HashSet;
+ import java.util.List;
++import java.util.Locale;
++import java.util.Set;
+ import java.util.function.Function;
+ 
+ 
+@@ -102,43 +107,91 @@ public class TrackingProtectionStore implements DefaultLifecycleObserver,
+         mPrefs.unregisterOnSharedPreferenceChangeListener(this);
+     }
+ 
++    // Cue: sites with the shield switched off. Normal tabs keep the list; Vanish's list is only
++    // in memory and is dropped when Vanish ends (forgetVanish), so it leaves nothing behind.
++    private static final String CUE_ALLOWED_KEY = "cue_shield_allowed_sites";
++    private final Set<String> mVanishAllowed = new HashSet<>();
++
++    private Set<String> normalAllowed() {
++        return new HashSet<>(mPrefs.getStringSet(CUE_ALLOWED_KEY, new HashSet<>()));
++    }
++
++    @NonNull
++    public synchronized List<String> getAllowedSites() {
++        return new ArrayList<>(normalAllowed());
++    }
++
++    private static String hostOf(String url) {
++        String host = UrlUtils.getHost(url);
++        if (host == null) return "";
++        host = host.toLowerCase(Locale.ROOT);
++        return host.startsWith("www.") ? host.substring(4) : host;
++    }
++
++    private synchronized void setAllowed(String url, boolean allowed, boolean isPrivate) {
++        String host = hostOf(url);
++        if (host.isEmpty()) return;
++        if (isPrivate) {
++            if (allowed) mVanishAllowed.add(host); else mVanishAllowed.remove(host);
++        } else {
++            Set<String> set = normalAllowed();
++            if (allowed) set.add(host); else set.remove(host);
++            mPrefs.edit().putStringSet(CUE_ALLOWED_KEY, set).apply();
++        }
++        CueShield.allow(host, allowed, isPrivate);
++    }
++
++    /** Vanish ended: forget every site whose shield was switched off there. */
++    public synchronized void forgetVanish() {
++        mVanishAllowed.clear();
++        CueShield.vanishEnded();
++    }
++
+     public void contains(@NonNull Session session, Function<Boolean, Void> onResult) {
+-        onResult.apply(false);
++        String host = hostOf(session.getCurrentUri());
++        boolean excluded;
++        synchronized (this) {
++            excluded = !host.isEmpty() && (session.isPrivateMode() ? mVanishAllowed.contains(host) : normalAllowed().contains(host));
++        }
++        onResult.apply(excluded);
+     }
+ 
+     public void fetchAll(Function<List<SitePermission>, Void> onResult) {
+         final List<SitePermission> list = new ArrayList<>();
++        for (String host : getAllowedSites()) {
++            list.add(new SitePermission(host, host, SitePermission.SITE_PERMISSION_TRACKING));
++        }
+         onResult.apply(list);
+     }
+ 
+     public void add(@NonNull Session session) {
++        setAllowed(session.getCurrentUri(), true, session.isPrivateMode());
+         mListeners.forEach(listener -> listener.onExcludedTrackingProtectionChange(
+                 session.getCurrentUri(),
+                 true,
+                 session.isPrivateMode()));
+-        saveExceptions();
+     }
+ 
+     public void remove(@NonNull Session session) {
++        setAllowed(session.getCurrentUri(), false, session.isPrivateMode());
+         mListeners.forEach(listener -> listener.onExcludedTrackingProtectionChange(
+                 session.getCurrentUri(),
+                 false,
+                 session.isPrivateMode()));
+-        saveExceptions();
+     }
+ 
+     public void remove(@NonNull SitePermission permission) {
++        setAllowed(permission.url, false, false);
+         mListeners.forEach(listener -> listener.onExcludedTrackingProtectionChange(
+                 permission.url,
+                 false,
+                 false));
+-        saveExceptions();
+     }
+ 
+     public void removeAll() {
+-    }
+-
+-    private void saveExceptions() {
++        for (String host : getAllowedSites()) {
++            setAllowed(host, false, false);
++        }
+     }
+ 
+     private void setTrackingProtectionLevel(int level) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index d941f1f..2557d9d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -27,6 +27,7 @@ import com.igalia.wolvic.browser.components.RemoteImageHelper;
+ import com.igalia.wolvic.browser.components.WolvicWebExtensionRuntime;
+ import com.igalia.wolvic.browser.content.TrackingProtectionStore;
+ import com.igalia.wolvic.browser.extensions.BuiltinExtension;
++import com.igalia.wolvic.browser.extensions.CueShield;
+ import com.igalia.wolvic.db.SitePermission;
+ import com.igalia.wolvic.utils.BitmapCache;
+ import com.igalia.wolvic.utils.SystemUtils;
+@@ -140,6 +141,8 @@ public class SessionStore implements
+ 
+         // Web Extensions initialization
+         BUILTIN_WEB_EXTENSIONS.forEach(extension -> BuiltinExtension.install(mWebExtensionRuntime, extension.first, extension.second));
++        // Cue's ad, tracker and dangerous-site shield, on from the first page, in normal tabs and Vanish.
++        CueShield.install(mWebExtensionRuntime, () -> mTrackingProtectionStore.getAllowedSites());
+         mBrowserIconsHelper = new BrowserIconsHelper(context, mWebExtensionRuntime, ComponentsAdapter.get().getStore());
+ 
+         mRemoteImageHelper = new RemoteImageHelper(context, new HttpURLConnectionClient());
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+new file mode 100644
+index 0000000..69ceae9
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+@@ -0,0 +1,86 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser.extensions
++
++import android.util.Log
++import com.igalia.wolvic.utils.SystemUtils
++import mozilla.components.concept.engine.EngineSession
++import mozilla.components.concept.engine.webextension.MessageHandler
++import mozilla.components.concept.engine.webextension.Port
++import mozilla.components.concept.engine.webextension.WebExtension
++import mozilla.components.concept.engine.webextension.WebExtensionRuntime
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * Cue's shield: the same ad, tracker, malware and phishing blocking as Cue on the Mac, Windows
++ * and Linux, built from the same lists (quest/shield in the Cue repository). It runs as a
++ * built-in Gecko extension that is allowed in Vanish; this object is the native end of its
++ * message port, which tells it which sites have the shield switched off.
++ *
++ * Sites switched off in normal tabs are kept (TrackingProtectionStore saves them); sites switched
++ * off in Vanish live only in the extension's memory and are dropped when Vanish ends.
++ */
++object CueShield {
++    const val ID = "shield@cue.nathanielschool.com"
++    const val URL = "resource://android/assets/extensions/cue_shield/"
++    private const val PORT = "cueShield"
++    private val LOGTAG = SystemUtils.createLogtag(CueShield::class.java)
++
++    private var port: Port? = null
++    private var allowed: () -> Collection<String> = { emptyList() }
++    private val waiting = ArrayList<JSONObject>()
++
++    @JvmStatic
++    fun install(runtime: WebExtensionRuntime, normalAllowList: () -> Collection<String>) {
++        allowed = normalAllowList
++        runtime.installBuiltInWebExtension(ID, URL, { ext: WebExtension ->
++            ext.registerBackgroundMessageHandler(PORT, handler)
++            // Without this Gecko keeps every extension out of private tabs, and Vanish would
++            // be the one place with no ad blocking and no warning about dangerous sites.
++            runtime.setAllowedInPrivateBrowsing(ext, true, { }, { e ->
++                Log.e(LOGTAG, "The shield could not be allowed in Vanish: " + e.localizedMessage)
++            })
++        }, { e ->
++            Log.e(LOGTAG, "The shield did not install: " + e.localizedMessage)
++        })
++    }
++
++    private val handler = object : MessageHandler {
++        override fun onPortConnected(port: Port) {
++            this@CueShield.port = port
++            send(JSONObject().put("type", "init").put("allow", JSONArray(allowed())), queue = false)
++            synchronized(waiting) { waiting.forEach { port.postMessage(it) }; waiting.clear() }
++        }
++
++        override fun onPortDisconnected(port: Port) {
++            if (this@CueShield.port === port) this@CueShield.port = null
++        }
++
++        override fun onPortMessage(message: Any, port: Port) {}
++
++        override fun onMessage(message: Any, source: EngineSession?): Any? = null
++    }
++
++    /** The shield is off (allowed = true) or back on for one site, in normal tabs or in Vanish. */
++    @JvmStatic
++    fun allow(host: String, allowed: Boolean, inVanish: Boolean) {
++        send(JSONObject().put("type", "allow").put("host", host).put("allowed", allowed).put("private", inVanish))
++    }
++
++    /** Vanish ended: forget every site switched off there. */
++    @JvmStatic
++    fun vanishEnded() {
++        send(JSONObject().put("type", "vanishEnded"))
++    }
++
++    private fun send(message: JSONObject, queue: Boolean = true) {
++        val p = port
++        if (p != null) p.postMessage(message)
++        // Before the extension has started, normal-tab choices arrive with "init"; a Vanish
++        // choice made that early is held here, in memory only.
++        else if (queue && message.optString("type") != "init") synchronized(waiting) { waiting.add(message) }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 40aa934..3d6f33a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -708,6 +708,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             removeWindow(window);
+         }
+         SessionStore.get().destroyPrivateSessions();
++        SessionStore.get().getTrackingProtectionStore().forgetVanish();
+         VanishVpn.stop(mContext);
+         Vanish.setActive(false);
+         Vanish.protectWindow(mContext, false);
+-- 
+2.50.1 (Apple Git-155)
+

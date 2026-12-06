@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Builds Cue for Meta Quest from pinned sources, the same way on a Mac or in GitHub Actions.
+#
+#   quest/build.sh [work-dir]
+#
+# 1. Fetches Wolvic (Igalia's VR browser, MPL-2.0) at the commit pinned in quest/engine/engine.env.
+# 2. Applies Cue's changes from quest/patches (name, Vanish, shield, no telemetry).
+# 3. Builds Cue's shield (quest/shield) from desktop Cue's own lists and puts it in the app.
+# 4. Optional: CUE_GECKO_MAVEN=<folder or .zip> uses the web engine built by the "Quest engine"
+#    workflow (Firefox ESR + Igalia's WebXR patches) instead of Mozilla's prebuilt GeckoView.
+# 5. Builds the release APK, unsigned. Signing happens on the Mac with the Cue Quest key
+#    (quest/sign.sh), never here, so no key ever reaches a build machine.
+#
+# Output: <work-dir>/out/Cue-quest-unsigned.apk and a .sha256 beside it.
+set -euo pipefail
+
+CUE="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${1:-${CUE_QUEST_WORK:-$CUE/build/quest}}"
+mkdir -p "$WORK"
+WORK="$(cd "$WORK" && pwd)"
+# shellcheck disable=SC1090
+source <(grep -v '^#' "$CUE/quest/engine/engine.env" | grep .)
+
+echo "== Wolvic $WOLVIC_COMMIT"
+if [ ! -d "$WORK/wolvic/.git" ]; then
+  git init -q "$WORK/wolvic"
+  git -C "$WORK/wolvic" remote add origin "$WOLVIC_REPO"
+fi
+git -C "$WORK/wolvic" fetch -q --depth 1 origin "$WOLVIC_COMMIT"
+git -C "$WORK/wolvic" checkout -q -f FETCH_HEAD
+git -C "$WORK/wolvic" clean -qfdx -e local.properties
+git -C "$WORK/wolvic" submodule -q update --init --depth 1 --recursive
+
+echo "== Cue's changes"
+cd "$WORK/wolvic"
+for p in "$CUE"/quest/patches/*.patch; do
+  echo "   $(basename "$p")"
+  git -c user.name=cue -c user.email=cue@localhost am -q --3way "$p"
+done
+
+echo "== Cue's shield"
+npm ci --prefix "$CUE/quest/shield" --ignore-scripts --no-audit --no-fund
+npm run build --prefix "$CUE/quest/shield"
+rm -rf app/src/main/assets/extensions/cue_shield
+cp -R "$CUE/quest/shield/dist" app/src/main/assets/extensions/cue_shield
+
+if [ -n "${CUE_GECKO_MAVEN:-}" ]; then
+  echo "== Web engine from $CUE_GECKO_MAVEN"
+  REPO="$WORK/gecko-maven"
+  rm -rf "$REPO" && mkdir -p "$REPO"
+  if [ -f "$CUE_GECKO_MAVEN" ]; then unzip -q "$CUE_GECKO_MAVEN" -d "$REPO"; else cp -R "$CUE_GECKO_MAVEN"/. "$REPO"; fi
+  POM="$(find "$REPO" -name '*.pom' -path '*geckoview*omni*' | head -1)"
+  [ -n "$POM" ] || { echo "No GeckoView omni package in $CUE_GECKO_MAVEN"; exit 1; }
+  VERSION="$(basename "$(dirname "$POM")")"
+  ARTIFACT="$(basename "$(dirname "$(dirname "$POM")")")"
+  echo "   org.mozilla.geckoview:$ARTIFACT:$VERSION"
+  # Use only this engine: the local Maven folder first, and the one arm64 package in place of
+  # Mozilla's nightly pair (the Quest is arm64; the x86_64 flavour is never built for it).
+  python3 - "$REPO" "$ARTIFACT" "$VERSION" <<'PY'
+import sys, re
+repo, artifact, version = sys.argv[1:]
+p = 'build.gradle'
+s = open(p).read()
+s = s.replace("maven { url = 'https://maven.mozilla.org/maven2' }",
+              "maven { url = uri('file://%s') }\n        maven { url = 'https://maven.mozilla.org/maven2' }" % repo, 1)
+open(p, 'w').write(s)
+p = 'app/build.gradle'
+s = open(p).read()
+old_deps = '    geckoImplementation libs.geckoview."${branch}".x64\n    geckoImplementation libs.geckoview."${branch}".arm64\n'
+assert old_deps in s, 'GeckoView dependency lines moved'
+s = s.replace(old_deps, '    geckoImplementation "org.mozilla.geckoview:%s:%s"\n' % (artifact, version))
+old_sel = 'select(candidates.find { it.id.module.contains(candidate) })'
+assert old_sel in s, 'GeckoView capability selection moved'
+s = s.replace(old_sel, "select(candidates.find { it.id.module.contains('%s') })" % artifact)
+open(p, 'w').write(s)
+PY
+fi
+
+echo "== Build"
+TASK=assembleOculusvrArm64GeckoGenericRelease
+./gradlew --no-daemon --stacktrace "$TASK"
+APK="$(find app/build/outputs/apk -name '*oculusvr*arm64*release*.apk' | head -1)"
+[ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }
+mkdir -p "$WORK/out"
+cp "$APK" "$WORK/out/Cue-quest-unsigned.apk"
+( cd "$WORK/out" && shasum -a 256 Cue-quest-unsigned.apk | tee Cue-quest-unsigned.apk.sha256 )
+echo "== Done: $WORK/out/Cue-quest-unsigned.apk"

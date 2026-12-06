@@ -1,0 +1,1096 @@
+From 76686b70a5808d3a5eeea22ee1de8bbea23810fd Mon Sep 17 00:00:00 2001
+From: Cue for Quest <cue-quest@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 12:47:33 +0530
+Subject: [PATCH 3/5] Cue: Vanish, private browsing that leaves nothing behind
+
+Leaving Vanish or closing its last tab ends it: every private window and tab is
+closed, so Gecko drops the private cookies, storage and cache. Vanish is never
+restored after a restart, and a startup sweep removes Gecko's encrypted private
+storage and crash dumps left by a crash or kill. Private tab pictures and icons
+stay in memory. Vanish saves no logins, site permissions, bookmarks, web apps or
+send-tab, shows no history suggestions and pauses telemetry. Downloads are
+asked for with a warning and saved from the private response itself. FLAG_SECURE
+guards screenshots and previews. An optional VPN requirement checks Cue's own
+network before Vanish and ends Vanish when it changes. Netflix offers Meta Quest
+Browser with a warning that Vanish stays behind.
+---
+ app/proguard-rules.pro                        |   2 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   4 +
+ .../wolvic/browser/PermissionDelegate.java    |   4 +-
+ .../igalia/wolvic/browser/PromptDelegate.java |   6 +
+ .../igalia/wolvic/browser/SettingsStore.java  |   8 ++
+ .../browser/components/BrowserIconsHelper.kt  |   4 +-
+ .../wolvic/browser/engine/EngineProvider.kt   |   4 +-
+ .../igalia/wolvic/browser/engine/Session.java |   6 +-
+ .../wolvic/browser/engine/SessionStore.java   |   2 +
+ .../igalia/wolvic/downloads/DownloadJob.java  |   9 ++
+ .../wolvic/downloads/DownloadsManager.java    |  22 ++--
+ .../suggestions/SuggestionsProvider.java      |   6 +
+ .../wolvic/telemetry/TelemetryService.java    |   1 +
+ .../wolvic/ui/views/NavigationURLBar.java     |   3 +
+ .../ui/widgets/NavigationBarWidget.java       |  30 ++++-
+ .../igalia/wolvic/ui/widgets/TabsWidget.java  |   2 +-
+ .../wolvic/ui/widgets/WindowWidget.java       |  28 +++++
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  68 ++++++++++--
+ .../ui/widgets/menus/HamburgerMenuWidget.java |  13 +++
+ .../widgets/settings/PrivacyOptionsView.java  |   4 +
+ .../com/igalia/wolvic/utils/BitmapCache.java  |   5 +
+ .../wolvic/vanish/QuestBrowserHandoff.java    |  62 +++++++++++
+ .../com/igalia/wolvic/vanish/Vanish.java      | 103 ++++++++++++++++++
+ .../com/igalia/wolvic/vanish/VanishVpn.java   |  67 ++++++++++++
+ app/src/main/AndroidManifest.xml              |   2 +-
+ app/src/main/res/layout/options_privacy.xml   |  16 +++
+ app/src/main/res/raw/fxr_config.yaml          |  13 +++
+ app/src/main/res/values/non_L10n.xml          |   1 +
+ app/src/main/res/values/strings.xml           |  42 ++++---
+ 29 files changed, 498 insertions(+), 39 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/vanish/VanishVpn.java
+
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index 5e27c1f..df3402c 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -28,6 +28,8 @@
+     public static int v(...);
+     public static int i(...);
+     public static int d(...);
++    public static int w(...);
++    public static int e(...);
+ }
+ 
+ # --------------------------------------------------------------------
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 434c9a5..cb5d60a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -289,6 +289,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             return;
+         }
+ 
++        // Cue: before Gecko starts, remove anything a Vanish session could have left after a crash,
++        // kill or reboot.
++        com.igalia.wolvic.vanish.Vanish.sweepAtStartup(this);
++
+         mFragmentController = FragmentController.createController(new FragmentControllerCallbacks(this, new Handler(Looper.getMainLooper()), 0));
+         mFragmentController.attachHost(null);
+         mFragmentController.dispatchActivityCreated();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index 512aef0..2495fb5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -269,7 +269,8 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+ 
+             private void addPermissionExceptionIfNeeded(boolean allowed) {
+                 @SitePermission.Category int sitePermissionCategory = toSitePermission(type);
+-                if (!mPermissionWidget.isChecked() || sitePermissionCategory == SitePermission.SITE_PERMISSION_NONE)
++                if (!mPermissionWidget.isChecked() || sitePermissionCategory == SitePermission.SITE_PERMISSION_NONE
++                        || com.igalia.wolvic.vanish.Vanish.isActive())
+                     return;
+ 
+                 final String domain = UrlUtils.getHost(perm.uri);
+@@ -395,6 +396,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+     }
+     public void addPermissionException(@NonNull String uri, @SitePermission.Category int category, boolean allowed) {
+         assert category != SitePermission.SITE_PERMISSION_NONE;
++        if (com.igalia.wolvic.vanish.Vanish.isActive()) return; // Cue: Vanish remembers no site choices
+         @Nullable SitePermission site = mSitePermissions.stream()
+                 .filter((item) -> item.category == category && item.url.equals(uri))
+                 .findFirst().orElse(null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 0ec45c1..ebaf51f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -388,6 +388,9 @@ public class PromptDelegate implements
+     @Nullable
+     @Override
+     public WResult<PromptResponse> onLoginSave(@NonNull WSession session, final @NonNull AutocompleteRequest<WAutocomplete.LoginSaveOption> autocompleteRequest) {
++        if (com.igalia.wolvic.vanish.Vanish.isActive()) {
++            return WResult.fromValue(autocompleteRequest.dismiss()); // Cue: Vanish never saves passwords
++        }
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         // We always get at least one item, at the moment only one item is support.
+@@ -431,6 +434,9 @@ public class PromptDelegate implements
+     @Nullable
+     @Override
+     public WResult<PromptResponse> onLoginSelect(@NonNull WSession session, final @NonNull AutocompleteRequest<WAutocomplete.LoginSelectOption> autocompleteRequest) {
++        if (com.igalia.wolvic.vanish.Vanish.isActive()) {
++            return WResult.fromValue(autocompleteRequest.dismiss()); // Cue: saved passwords stay out of Vanish
++        }
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         if (autocompleteRequest.options().length > 0 && SettingsStore.getInstance(mContext).isAutoFillEnabled()) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 0bcc5e7..0b85b01 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -324,6 +324,14 @@ public class SettingsStore {
+         editor.apply();
+     }
+ 
++    public boolean isVanishVpnRequired() {
++        return mPrefs.getBoolean(mContext.getString(R.string.settings_key_vanish_vpn), false);
++    }
++
++    public void setVanishVpnRequired(boolean required) {
++        mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_vanish_vpn), required).apply();
++    }
++
+     public boolean isTelemetryEnabled() {
+         // The first access to shared preferences will require a disk read.
+         final StrictMode.ThreadPolicy threadPolicy = StrictMode.allowThreadDiskReads();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt b/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt
+index cd2310f..54fa415 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt
+@@ -30,7 +30,7 @@ class BrowserIconsHelper(context: Context, engine: Engine, store: BrowserStore)
+         if (UrlUtils.isAboutPage(url)) {
+             view.setImageResource(aboutPageFavicon)
+         } else {
+-            val request = IconRequest(url, size, emptyList(), null, false)
++            val request = IconRequest(url, size, emptyList(), null, com.igalia.wolvic.vanish.Vanish.isActive())
+             browserIcons.loadIntoView(view, request, null, null)
+         }
+     }
+@@ -41,7 +41,7 @@ class BrowserIconsHelper(context: Context, engine: Engine, store: BrowserStore)
+         resources: List<IconRequest.Resource> = emptyList(),
+         size: IconRequest.Size = IconRequest.Size.DEFAULT
+     ) {
+-        val request = IconRequest(url, size, resources, null, false)
++        val request = IconRequest(url, size, resources, null, com.igalia.wolvic.vanish.Vanish.isActive())
+         browserIcons.loadIntoView(view, request, null, null)
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/EngineProvider.kt b/app/src/common/shared/com/igalia/wolvic/browser/engine/EngineProvider.kt
+index 446ba68..2f1dd5e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/EngineProvider.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/EngineProvider.kt
+@@ -47,8 +47,8 @@ object EngineProvider {
+             builder.inputAutoZoomEnabled(false)
+             builder.doubleTapZoomingEnabled(false)
+             builder.forceUserScalableEnabled(false)
+-            builder.debugLogging(settingsStore.isDebugLoggingEnabled)
+-            builder.consoleOutput(settingsStore.isDebugLoggingEnabled)
++            builder.debugLogging(settingsStore.isDebugLoggingEnabled && BuildConfig.DEBUG)
++            builder.consoleOutput(settingsStore.isDebugLoggingEnabled && BuildConfig.DEBUG)
+             builder.remoteDebuggingEnabled(settingsStore.isRemoteDebuggingEnabled)
+             builder.loginAutofillEnabled(settingsStore.isAutoFillEnabled)
+             builder.configFilePath(SessionUtils.prepareConfigurationPath(context))
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 70b4cd4..5403e75 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -650,7 +650,8 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         try {
+             mState.mDisplay.capturePixelsWithAspectPreservingSize(500).then(bitmap -> {
+                 if (bitmap != null) {
+-                    BitmapCache.getInstance(mContext).addBitmap(getId(), bitmap);
++                    if (isPrivateMode()) BitmapCache.getInstance(mContext).addBitmapInMemory(getId(), bitmap);
++                    else BitmapCache.getInstance(mContext).addBitmap(getId(), bitmap);
+                     for (BitmapChangedListener listener: mBitmapChangedListeners) {
+                         listener.onBitmapChanged(Session.this, bitmap);
+                     }
+@@ -695,7 +696,8 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         try {
+             display.capturePixelsWithAspectPreservingSize(500).then(bitmap -> {
+                 if (bitmap != null) {
+-                    BitmapCache.getInstance(mContext).addBitmap(getId(), bitmap);
++                    if (isPrivateMode()) BitmapCache.getInstance(mContext).addBitmapInMemory(getId(), bitmap);
++                    else BitmapCache.getInstance(mContext).addBitmap(getId(), bitmap);
+                     for (BitmapChangedListener listener : mBitmapChangedListeners) {
+                         listener.onBitmapChanged(Session.this, bitmap);
+                     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 99cefe9..d941f1f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -28,6 +28,7 @@ import com.igalia.wolvic.browser.components.WolvicWebExtensionRuntime;
+ import com.igalia.wolvic.browser.content.TrackingProtectionStore;
+ import com.igalia.wolvic.browser.extensions.BuiltinExtension;
+ import com.igalia.wolvic.db.SitePermission;
++import com.igalia.wolvic.utils.BitmapCache;
+ import com.igalia.wolvic.utils.SystemUtils;
+ import com.igalia.wolvic.utils.UrlUtils;
+ 
+@@ -288,6 +289,7 @@ public class SessionStore implements
+             if (!session.isPrivateMode()) {
+                 return false;
+             }
++            BitmapCache.getInstance(mContext).removeBitmap(session.getId());
+             shutdownSession(session);
+             return true;
+         });
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java
+index 0e422eb..3dc742f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java
+@@ -14,6 +14,7 @@ import java.util.Map;
+ public class DownloadJob {
+ 
+     private String mUri;
++    private boolean mVanish; // Cue: started from a Vanish tab
+     private String mContentType;
+     private long mContentLength;
+     private String mFilename;
+@@ -114,6 +115,14 @@ public class DownloadJob {
+     }
+ 
+     @NonNull
++    public boolean isVanish() {
++        return mVanish;
++    }
++
++    public void setVanish(boolean vanish) {
++        mVanish = vanish;
++    }
++
+     public String getUri() {
+         return mUri;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+index b42a976..023795b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+@@ -118,6 +118,13 @@ public class DownloadsManager {
+     }
+ 
+     public void startDownload(@NonNull DownloadJob job) {
++        if (job.isVanish()) {
++            // Cue: a Vanish download is saved from the page's own response, inside the private
++            // session, off the main thread. Android's download service is never given the address,
++            // so it does not fetch it again outside Vanish or record where the file came from.
++            new Thread(() -> downloadBlobUri(job), "vanish-download").start();
++            return;
++        }
+         if (UrlUtils.isBlobUri(job.getUri())) {
+             downloadBlobUri(job);
+             return;
+@@ -164,13 +171,13 @@ public class DownloadsManager {
+ 
+     public void downloadBlobUri(DownloadJob job) {
+         if (job.getInputStream() == null) {
+-            Log.w(LOGTAG, "Failed to download Blob URI, missing input stream: " + job.getUri());
++            Log.w(LOGTAG, "Failed to download Blob URI, missing input stream");
+             return;
+         }
+ 
+         final File dir = new File(Environment.getExternalStorageDirectory() + "/" + Environment.DIRECTORY_DOWNLOADS);
+         if (dir == null) {
+-            Log.e(LOGTAG, "Error when saving " + job.getUri() + " : failed to get the Downloads directory");
++            Log.e(LOGTAG, "Error when saving: failed to get the Downloads directory");
+             return;
+         }
+ 
+@@ -203,7 +210,7 @@ public class DownloadsManager {
+                 file = new File(dir, name + '-' + currentIndex + extension);
+             } while (file.exists() || file.isDirectory());
+         }
+-        Log.i(LOGTAG, "Will save " + job.getUri() + " to " + file.getName());
++        Log.i(LOGTAG, "Will save " + file.getName());
+ 
+         long readBytes = 0L;
+         byte[] buf = new byte[8192];
+@@ -215,17 +222,16 @@ public class DownloadsManager {
+                 readBytes += n;
+             }
+         } catch (IOException e) {
+-            Log.e(LOGTAG, "Error when saving " + job.getUri() + " : " + e.getMessage());
++            Log.e(LOGTAG, "Error when saving a download");
+             return;
+         }
+-        Log.i(LOGTAG, "Saved " + job.getUri() + " to " + file.getName() + " (" + readBytes + " bytes)");
+-
+         // TODO: Deprecated addCompletedDownload(...), see https://github.com/Igalia/wolvic/issues/798
+         long downloadId = mDownloadManager.addCompletedDownload(file.getName(), file.getName(),
+                 true, UrlUtils.getMimeTypeFromUrl(file.getPath()), file.getPath(), readBytes, true,
+-                Uri.parse(job.getUri().replaceFirst("^blob:", "")), null);
++                job.isVanish() ? null : Uri.parse(job.getUri().replaceFirst("^blob:", "")), null);
+ 
+-        notifyDownloadCompleted(downloadId);
++        if (job.isVanish()) mMainHandler.post(() -> notifyDownloadCompleted(downloadId));
++        else notifyDownloadCompleted(downloadId);
+     }
+ 
+     public void removeDownload(long downloadId, boolean deleteFiles) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/search/suggestions/SuggestionsProvider.java b/app/src/common/shared/com/igalia/wolvic/search/suggestions/SuggestionsProvider.java
+index 1b34035..b3bdbd3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/search/suggestions/SuggestionsProvider.java
++++ b/app/src/common/shared/com/igalia/wolvic/search/suggestions/SuggestionsProvider.java
+@@ -81,6 +81,9 @@ public class SuggestionsProvider {
+     }
+ 
+     private CompletableFuture<List<SuggestionItem>> getBookmarkSuggestions(@NonNull List<SuggestionItem> items) {
++        if (com.igalia.wolvic.vanish.Vanish.isActive()) {
++            return CompletableFuture.completedFuture(items);
++        }
+         CompletableFuture<List<SuggestionItem>> future = new CompletableFuture<>();
+         SessionStore.get().getBookmarkStore().searchBookmarks(mFilterText, 100).thenAcceptAsync((bookmarks) -> {
+             bookmarks.stream()
+@@ -109,6 +112,9 @@ public class SuggestionsProvider {
+     }
+ 
+     private CompletableFuture<List<SuggestionItem>> getHistorySuggestions(@NonNull final List<SuggestionItem> items) {
++        if (com.igalia.wolvic.vanish.Vanish.isActive()) {
++            return CompletableFuture.completedFuture(items);
++        }
+         CompletableFuture<List<SuggestionItem>> future = new CompletableFuture<>();
+         SessionStore.get().getHistoryStore().getSuggestions(mFilterText, 100).thenAcceptAsync((history) -> {
+             history.forEach(h -> items.add(SuggestionItem.create(
+diff --git a/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java b/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java
+index 98c96a1..d1f4277 100644
+--- a/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java
++++ b/app/src/common/shared/com/igalia/wolvic/telemetry/TelemetryService.java
+@@ -45,6 +45,7 @@ public class TelemetryService {
+     // It would be called when users turn on/off the setting of telemetry.
+     // e.g., SettingsStore.getInstance(context).setTelemetryEnabled();
+     public static void start() {
++        if (com.igalia.wolvic.vanish.Vanish.isActive()) return;
+         started = true;
+         if (service != null) {
+             service.start();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+index f4b2f35..825aea2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+@@ -317,6 +317,9 @@ public class NavigationURLBar extends FrameLayout {
+     }
+ 
+     private void handleBookmarkClick() {
++        if (mSession != null && mSession.isPrivateMode()) {
++            return; // Cue: a bookmark made in Vanish would outlive it
++        }
+         if (mAudio != null) {
+             mAudio.playSound(AudioEngine.Sound.CLICK);
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+index c740e5b..0f302c8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+@@ -1021,6 +1021,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+     public void onLocationChange(@NonNull WSession session, @Nullable String url) {
+         if (getSession() != null && getSession().getWSession() == session) {
+             updateTrackingProtection();
++            if (com.igalia.wolvic.vanish.QuestBrowserHandoff.shouldOffer(url)) {
++                offerQuestBrowser(url);
++            }
+         }
+ 
+         mBinding.navigationBarNavigation.reloadButton.setEnabled(
+@@ -1346,6 +1349,12 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+                 showSendTabDialog();
+             }
+ 
++            @Override
++            public void onOpenInQuestBrowser() {
++                hideMenu();
++                offerQuestBrowser(mAttachedWindow.getSession().getCurrentUri());
++            }
++
+             @Override
+             public void onFindInPage() {
+                 hideMenu();
+@@ -1418,7 +1427,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+             }
+         });
+         boolean isSendTabEnabled = false;
+-        if (!BuildConfig.FLAVOR_backend.equals("chromium") &&
++        if (!BuildConfig.FLAVOR_backend.equals("chromium") && !mAttachedWindow.getSession().isPrivateMode() &&
+                 (URLUtil.isHttpUrl(mAttachedWindow.getSession().getCurrentUri()) ||
+                 URLUtil.isHttpsUrl(mAttachedWindow.getSession().getCurrentUri()))) {
+             isSendTabEnabled = true;
+@@ -1442,7 +1451,26 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         mSendTabDialog.show(UIWidget.REQUEST_FOCUS);
+     }
+ 
++    /** Cue: Netflix and the like play in Meta Quest Browser; ask first, and say Vanish stays behind. */
++    private void offerQuestBrowser(@Nullable String url) {
++        if (url == null || mAttachedWindow == null) return;
++        mAttachedWindow.showConfirmPrompt(
++                getContext().getString(R.string.quest_browser_handoff_title),
++                getContext().getString(R.string.quest_browser_handoff_body),
++                new String[]{
++                        getContext().getString(R.string.download_confirm_cancel),
++                        getContext().getString(R.string.quest_browser_handoff_open)},
++                (index, isChecked) -> {
++                    if (index == PromptDialogWidget.POSITIVE) {
++                        com.igalia.wolvic.vanish.QuestBrowserHandoff.open(getContext(), url);
++                    }
++                });
++    }
++
+     public void showSaveWebAppDialog() {
++        if (getSession() != null && getSession().isPrivateMode()) {
++            return; // Cue: an app saved from Vanish would outlive it
++        }
+         if (getSession() == null || getSession().getWebAppManifest() == null) {
+             Log.w(LOGTAG, "showSaveWebAppDialog: missing Session or Web app manifest");
+             return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+index 270a320..33d481a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+@@ -254,7 +254,7 @@ public class TabsWidget extends UIDialog {
+             holder.tabView.setActive(SessionStore.get().getActiveSession() == holder.tabView.getSession());
+             if (holder.tabView.getSession() != null) {
+                 String uri = holder.tabView.getSession().getCurrentUri();
+-                holder.tabView.setSendTabEnabled(URLUtil.isHttpUrl(uri) || URLUtil.isHttpsUrl(uri));
++                holder.tabView.setSendTabEnabled(!holder.tabView.getSession().isPrivateMode() && (URLUtil.isHttpUrl(uri) || URLUtil.isHttpsUrl(uri)));
+             } else {
+                 holder.tabView.setSendTabEnabled(false);
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index b8d5e55..2d16353 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1982,6 +1982,34 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     public void onExternalResponse(@NonNull WSession aSession, @NonNull WWebResponse webResponseInfo) {
+         // We don't want to trigger downloads of already downloaded files that we can't open
+         // so we let the system handle it.
++        if (!UrlUtils.isFileUri(webResponseInfo.uri()) && mSession.isPrivateMode()) {
++            // Cue: in Vanish a download is always asked for, with the warning that the file stays.
++            if (mWidgetManager.isWebXRPresenting()) {
++                closeWebResponseBodyInputStream(webResponseInfo.body());
++                return;
++            }
++            DownloadJob job = DownloadJob.fromUri(webResponseInfo.uri(), webResponseInfo.headers(), webResponseInfo.body());
++            job.setVanish(true);
++            String fileSize = job.getContentLength() > 0 ? "<br>" + Formatter.formatFileSize(getContext(), job.getContentLength()) : "";
++            mWidgetManager.getFocusedWindow().showConfirmPrompt(new PromptData.Builder()
++                    .withIconRes(R.drawable.ic_icon_downloads)
++                    .withTitle(getResources().getString(R.string.vanish_download_title))
++                    .withTitleGravity(Gravity.START)
++                    .withBody(job.getFilename() + fileSize + "<br><br>" + getResources().getString(R.string.vanish_download_body))
++                    .withBodyGravity(Gravity.START)
++                    .withBtnMsg(new String[]{
++                            getResources().getString(R.string.download_confirm_cancel),
++                            getResources().getString(R.string.vanish_download_keep)})
++                    .withCallback((index, isChecked) -> {
++                        if (index == PromptDialogWidget.POSITIVE) {
++                            mDownloadsManager.startDownload(job);
++                        } else {
++                            closeWebResponseBodyInputStream(job.getInputStream());
++                        }
++                    })
++                    .build());
++            return;
++        }
+         if (!UrlUtils.isFileUri(webResponseInfo.uri())) {
+             DownloadJob job;
+             if (UrlUtils.isBlobUri(webResponseInfo.uri())) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index f16d954..40aa934 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -3,6 +3,8 @@ package com.igalia.wolvic.ui.widgets;
+ import static com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType.FXA;
+ 
+ import android.content.Context;
++import com.igalia.wolvic.vanish.Vanish;
++import com.igalia.wolvic.vanish.VanishVpn;
+ import android.content.SharedPreferences;
+ import android.net.Uri;
+ import android.util.Log;
+@@ -204,7 +206,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+     private WindowsState createWindowsState() {
+         WindowsState state = new WindowsState();
+-        state.privateMode = mPrivateMode;
++        state.privateMode = false; // Cue: never record that Vanish was in use
+         state.focusedWindowPlacement = mFocusedWindow.isFullScreen() ?  mFocusedWindow.getWindowPlacementBeforeFullscreen() : mFocusedWindow.getWindowPlacement();
+ 
+         List<Session> sessions;
+@@ -626,7 +628,29 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         if (mPrivateMode) {
+             return;
+         }
++        // Cue: with "Require a VPN for Vanish" on, no Vanish page is created unless Cue's own
++        // network is a VPN at this moment.
++        if (SettingsStore.getInstance(mContext).isVanishVpnRequired() && !VanishVpn.cueIsOnVpn(mContext)) {
++            if (mFocusedWindow != null) {
++                mFocusedWindow.showAlert(mContext.getString(R.string.vanish_vpn_required_title),
++                        mContext.getString(R.string.vanish_vpn_required_body), null);
++            }
++            return;
++        }
+         mPrivateMode = true;
++        Vanish.setActive(true);
++        Vanish.protectWindow(mContext, true);
++        TelemetryService.stop();
++        if (SettingsStore.getInstance(mContext).isVanishVpnRequired()) {
++            VanishVpn.watch(mContext, () -> {
++                if (!mPrivateMode) return;
++                exitPrivateMode();
++                if (mFocusedWindow != null) {
++                    mFocusedWindow.showAlert(mContext.getString(R.string.vanish_vpn_lost_title),
++                            mContext.getString(R.string.vanish_vpn_lost_body), null);
++                }
++            });
++        }
+ 
+         if (mFocusedWindow != null) {
+             mRegularWindowPlacement = mFocusedWindow.getWindowPlacement();
+@@ -667,10 +691,33 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         mWidgetManager.pushWorldBrightness(this, WidgetManagerDelegate.DEFAULT_DIM_BRIGHTNESS);
+     }
+ 
++    /**
++     * Cue: leaving Vanish ends it. Every Vanish window and tab is closed, so Gecko's private
++     * context has no pages left and drops its cookies, storage and cache.
++     */
+     public void exitPrivateMode() {
+         if (!mPrivateMode) {
+             return;
+         }
++        leavePrivateView();
++        endVanish();
++    }
++
++    private void endVanish() {
++        for (WindowWidget window : new ArrayList<>(mPrivateWindows)) {
++            removeWindow(window);
++        }
++        SessionStore.get().destroyPrivateSessions();
++        VanishVpn.stop(mContext);
++        Vanish.setActive(false);
++        Vanish.protectWindow(mContext, false);
++        Vanish.afterEnd(mContext);
++        if (SettingsStore.getInstance(mContext).isTelemetryEnabled()) {
++            TelemetryService.start();
++        }
++    }
++
++    private void leavePrivateView() {
+         mPrivateMode = false;
+ 
+         if (mFocusedWindow != null) {
+@@ -837,11 +884,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 }
+             }
+ 
+-            if (mWindowsState.privateMode) {
+-                enterPrivateMode();
+-            } else {
+-                exitPrivateMode();
+-            }
++            // Cue: Vanish is never restored, whatever an older state file says.
++            exitPrivateMode();
+         }
+ 
+         if (mAddedTabUri != null) {
+@@ -1621,6 +1665,14 @@ public void selectTab(@NonNull Session aTab) {
+     }
+ 
+     private void closeTabs(List<Session> aTabs, boolean privateMode, boolean hidePanel) {
++        if (privateMode && mPrivateMode) {
++            List<Session> left = new ArrayList<>(SessionStore.get().getSessions(true));
++            left.removeAll(aTabs);
++            if (left.isEmpty()) {
++                exitPrivateMode();
++                return;
++            }
++        }
+         WindowWidget targetWindow = mFocusedWindow;
+         // Prepare available tabs to choose from
+         ArrayList<Session> available = SessionStore.get().getSortedSessions(privateMode);
+@@ -1682,7 +1734,7 @@ public void selectTab(@NonNull Session aTab) {
+ 
+         boolean fullscreen = targetWindow.getSession().isInFullScreen();
+         for (int i = aTabs.size() - 1; i >= 0; --i) {
+-            Session session = SessionStore.get().createSession(targetWindow.getSession().isPrivateMode());
++            Session session = SessionStore.get().createSession(false);
+             // Cache the provided data to avoid delays if the tabs are loaded at the same time the
+             // tabs panel is shown.
+             session.getSessionState().mTitle = aTabs.get(i).getTitle();
+@@ -1692,7 +1744,7 @@ public void selectTab(@NonNull Session aTab) {
+ 
+             TelemetryService.Tabs.openedCounter(TelemetryService.Tabs.TabSource.RECEIVED);
+ 
+-            if (i == 0 && !fullscreen) {
++            if (i == 0 && !fullscreen && !mPrivateMode) {
+                 // Set the first received tab of the list the current one.
+                 targetWindow.setSession(session, WindowWidget.DEACTIVATE_CURRENT_SESSION);
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+index c14a713..9e45f2b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+@@ -43,6 +43,7 @@ public class HamburgerMenuWidget extends UIWidget implements
+ 
+     public interface MenuDelegate {
+         void onSendTab();
++        default void onOpenInQuestBrowser() {}
+         void onResize();
+         void onFindInPage();
+         void onSwitchMode();
+@@ -257,6 +258,18 @@ public class HamburgerMenuWidget extends UIWidget implements
+                         .build());
+             }
+ 
++            mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
++                    HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT,
++                    (menuItem) -> {
++                        if (mDelegate != null) {
++                            mDelegate.onOpenInQuestBrowser();
++                        }
++                        return null;
++                    })
++                    .withTitle(getContext().getString(R.string.quest_browser_handoff_menu))
++                    .withIcon(R.drawable.ic_icon_tabs_sendtodevice)
++                    .build());
++
+             if (mSendTabEnabled) {
+                 mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
+                         HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT,
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index 63ed729..2b8ffcc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -119,6 +119,10 @@ class PrivacyOptionsView extends SettingsView {
+         mBinding.notificationsPermissionSwitch.setOnCheckedChangeListener(mNotificationsListener);
+         setNotifications(SettingsStore.getInstance(getContext()).isNotificationsEnabled(), false);
+ 
++        mBinding.vanishVpnSwitch.setValue(SettingsStore.getInstance(getContext()).isVanishVpnRequired(), false);
++        mBinding.vanishVpnSwitch.setOnCheckedChangeListener((compoundButton, value, doApply) ->
++                SettingsStore.getInstance(getContext()).setVanishVpnRequired(value));
++
+         mBinding.telemetryDataSwitch.setOnCheckedChangeListener(mTelemetryListener);
+         setTelemetry(SettingsStore.getInstance(getContext()).isTelemetryEnabled(), false);
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitmapCache.java b/app/src/common/shared/com/igalia/wolvic/utils/BitmapCache.java
+index bcfae0b..b48381d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitmapCache.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitmapCache.java
+@@ -100,6 +100,11 @@ public class BitmapCache {
+         });
+     }
+ 
++    /** Cue Vanish: a private tab's picture is kept in memory only, never written to disk. */
++    public void addBitmapInMemory(@NonNull String aKey, @NonNull Bitmap aBitmap) {
++        mMemoryCache.put(hashKey(aKey), aBitmap);
++    }
++
+     public void addBitmap(@NonNull String aKey, @NonNull Bitmap aBitmap) {
+         String finalKey = hashKey(aKey);
+         mMemoryCache.put(finalKey, aBitmap);
+diff --git a/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java b/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java
+new file mode 100644
+index 0000000..3bdf748
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java
+@@ -0,0 +1,62 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.vanish;
++
++import android.content.ActivityNotFoundException;
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++
++import androidx.annotation.Nullable;
++
++import java.util.HashSet;
++import java.util.Set;
++
++/**
++ * Netflix supports Meta Quest Browser on Quest (up to 1080p), not other browsers. Cue never works
++ * around a service's DRM; it offers to open the page in Meta Quest Browser instead, and says that
++ * Vanish's protections stay behind.
++ */
++public final class QuestBrowserHandoff {
++    public static final String QUEST_BROWSER = "com.oculus.browser";
++    private static final Set<String> sOffered = new HashSet<>();
++
++    private QuestBrowserHandoff() {}
++
++    /** Sites that need a browser the service has certified for its protected video. */
++    public static boolean needsCertifiedBrowser(@Nullable String url) {
++        if (url == null) return false;
++        String host = Uri.parse(url).getHost();
++        if (host == null) return false;
++        host = host.toLowerCase();
++        return host.equals("netflix.com") || host.endsWith(".netflix.com");
++    }
++
++    /** True the first time a site is seen in this run of Cue; Cue forgets it when it closes. */
++    public static boolean shouldOffer(@Nullable String url) {
++        if (!needsCertifiedBrowser(url)) return false;
++        String host = Uri.parse(url).getHost();
++        synchronized (sOffered) {
++            return sOffered.add(host);
++        }
++    }
++
++    public static boolean open(Context context, String url) {
++        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
++        intent.setPackage(QUEST_BROWSER);
++        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        try {
++            context.startActivity(intent);
++            return true;
++        } catch (ActivityNotFoundException e) {
++            return false;
++        }
++    }
++
++    public static void forget() {
++        synchronized (sOffered) {
++            sOffered.clear();
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java b/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+new file mode 100644
+index 0000000..e73105e
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+@@ -0,0 +1,103 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.vanish;
++
++import android.app.Activity;
++import android.content.Context;
++import android.os.Build;
++import android.view.WindowManager;
++
++import java.io.File;
++
++/**
++ * Cue's Vanish: private browsing that leaves nothing behind in Cue.
++ *
++ * Pages, cookies, site storage and cache live in Gecko's in-memory private context. This class
++ * holds the pieces Cue owns around that context: whether Vanish is on, the screen-capture guard,
++ * and the sweeps that remove anything Gecko could have left on disk after a crash or kill.
++ */
++public final class Vanish {
++    private static volatile boolean sActive;
++
++    private Vanish() {}
++
++    public static boolean isActive() {
++        return sActive;
++    }
++
++    public static void setActive(boolean active) {
++        sActive = active;
++    }
++
++    /**
++     * Runs in the main process before Gecko starts. Gecko keeps private IndexedDB and Cache API
++     * data encrypted under storage/private with a key held only in memory, and deletes it when the
++     * private session ends. A crash, kill or reboot skips that, so Cue deletes it here. Crash dumps
++     * can contain page memory, so they go too.
++     */
++    public static void sweepAtStartup(Context context) {
++        File mozilla = new File(context.getFilesDir(), "mozilla");
++        File[] profiles = mozilla.listFiles();
++        if (profiles != null) {
++            for (File profile : profiles) {
++                if (!profile.isDirectory()) continue;
++                deleteTree(new File(new File(profile, "storage"), "private"));
++            }
++        }
++        deleteCrashDumps(context);
++    }
++
++    /** After the last Vanish tab closes. Gecko clears its private context itself. */
++    public static void afterEnd(Context context) {
++        deleteCrashDumps(context);
++    }
++
++    /**
++     * Asks Horizon OS to keep Vanish out of screenshots, recordings, casting and the task
++     * preview. Whether the headset honours this for an immersive app is tested on the device.
++     */
++    public static void protectWindow(Context context, boolean on) {
++        if (!(context instanceof Activity)) return;
++        Activity activity = (Activity) context;
++        if (on) {
++            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
++        } else {
++            activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
++        }
++        if (Build.VERSION.SDK_INT >= 33) {
++            activity.setRecentsScreenshotEnabled(!on);
++        }
++    }
++
++    private static void deleteCrashDumps(Context context) {
++        File mozilla = new File(context.getFilesDir(), "mozilla");
++        deleteNamed(mozilla, "minidumps", 3);
++        deleteTree(new File(mozilla, "Crash Reports"));
++        File[] files = context.getCacheDir().listFiles();
++        if (files != null) {
++            for (File f : files) {
++                String n = f.getName();
++                if (n.endsWith(".dmp") || n.endsWith(".extra")) f.delete();
++            }
++        }
++    }
++
++    private static void deleteNamed(File dir, String name, int depth) {
++        if (dir == null || depth < 0) return;
++        File[] children = dir.listFiles();
++        if (children == null) return;
++        for (File c : children) {
++            if (!c.isDirectory()) continue;
++            if (c.getName().equals(name)) deleteTree(c);
++            else deleteNamed(c, name, depth - 1);
++        }
++    }
++
++    static void deleteTree(File f) {
++        if (f == null || !f.exists()) return;
++        File[] children = f.listFiles();
++        if (children != null) for (File c : children) deleteTree(c);
++        f.delete();
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/vanish/VanishVpn.java b/app/src/common/shared/com/igalia/wolvic/vanish/VanishVpn.java
+new file mode 100644
+index 0000000..ffc1834
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/vanish/VanishVpn.java
+@@ -0,0 +1,67 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.vanish;
++
++import android.content.Context;
++import android.net.ConnectivityManager;
++import android.net.Network;
++import android.net.NetworkCapabilities;
++import android.os.Handler;
++import android.os.Looper;
++
++import androidx.annotation.NonNull;
++
++/**
++ * "Require a VPN for Vanish". Android routes each app through its own default network, so the
++ * question asked is "is Cue's own default network a VPN?", which also covers split tunnelling
++ * that leaves Cue out. Cue checks before the first Vanish page and ends Vanish when that changes.
++ *
++ * This is not a kill switch: Android tells Cue about a lost tunnel a moment after it happens, and
++ * requests already on their way in that moment can leave without it. Only the headset's own
++ * "block connections without VPN" setting, where the VPN app offers it, closes that gap.
++ */
++public final class VanishVpn {
++    private static ConnectivityManager.NetworkCallback sCallback;
++
++    private VanishVpn() {}
++
++    public static boolean cueIsOnVpn(@NonNull Context context) {
++        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
++        if (cm == null) return false;
++        Network network = cm.getActiveNetwork();
++        if (network == null) return false;
++        NetworkCapabilities caps = cm.getNetworkCapabilities(network);
++        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
++    }
++
++    /** Calls onLost on the main thread as soon as Cue's own network stops being a VPN. */
++    public static synchronized void watch(@NonNull Context context, @NonNull Runnable onLost) {
++        stop(context);
++        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
++        if (cm == null) return;
++        Handler main = new Handler(Looper.getMainLooper());
++        sCallback = new ConnectivityManager.NetworkCallback() {
++            @Override
++            public void onLost(@NonNull Network network) {
++                main.post(onLost);
++            }
++
++            @Override
++            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
++                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) main.post(onLost);
++            }
++        };
++        cm.registerDefaultNetworkCallback(sCallback);
++    }
++
++    public static synchronized void stop(@NonNull Context context) {
++        if (sCallback == null) return;
++        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
++        try {
++            if (cm != null) cm.unregisterNetworkCallback(sCallback);
++        } catch (IllegalArgumentException ignored) {
++        }
++        sCallback = null;
++    }
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 433fbe7..d3cc7cf 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -19,7 +19,7 @@
+ 
+     <application
+         android:name="com.igalia.wolvic.VRBrowserApplication"
+-        android:allowBackup="true"
++        android:allowBackup="false"
+         android:usesCleartextTraffic="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+diff --git a/app/src/main/res/layout/options_privacy.xml b/app/src/main/res/layout/options_privacy.xml
+index d7caf07..91e44ec 100644
+--- a/app/src/main/res/layout/options_privacy.xml
++++ b/app/src/main/res/layout/options_privacy.xml
+@@ -87,6 +87,22 @@
+                     android:textSize="@dimen/text_medium_size"
+                     android:text="Description" />
+ 
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/vanishVpnSwitch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/settings_vanish_vpn" />
++
++                <TextView
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:paddingStart="20dp"
++                    android:paddingEnd="20dp"
++                    android:paddingBottom="8dp"
++                    android:textSize="12sp"
++                    android:textColor="@color/fog"
++                    android:text="@string/settings_vanish_vpn_description" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/drmContentPlaybackSwitch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/raw/fxr_config.yaml b/app/src/main/res/raw/fxr_config.yaml
+index f214e6f..6236779 100644
+--- a/app/src/main/res/raw/fxr_config.yaml
++++ b/app/src/main/res/raw/fxr_config.yaml
+@@ -30,3 +30,16 @@ prefs:
+   browser.gesture.pinch.in.shift: ''
+   apz.one_touch_pinch.enabled: false
+   media.peerconnection.ice.obfuscate_host_addresses: true
++  # Cue: privacy settings for every tab, and Vanish in particular.
++  # Private-browsing media is cached in memory, never on disk.
++  browser.privatebrowsing.forceMediaMemoryCache: true
++  # DNS goes through the headset's own resolver (and its VPN, if any); Cue picks no DNS provider.
++  network.trr.mode: 5
++  # WebRTC offers only the address the route already uses, so a VPN user's real address is not listed.
++  media.peerconnection.ice.default_address_only: true
++  media.peerconnection.ice.no_host: true
++  # Downloads are never sent to Google for a reputation check.
++  browser.safebrowsing.downloads.remote.enabled: false
++  # Tracking parameters are removed from addresses.
++  privacy.query_stripping.enabled: true
++  privacy.query_stripping.enabled.pbmode: true
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index fa900da..adc49fa 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -247,4 +247,5 @@
+     <string name="rCN_license_number" translatable="false">@string/rCN_icp_license_number</string>
+     <string name="rCN_license_link" translatable="false">https://beian.miit.gov.cn/</string>
+ 
++    <string name="settings_key_vanish_vpn" translatable="false">settings_key_vanish_vpn</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 533afc6..c0ebf79 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1437,7 +1437,7 @@
+     <string name="addons_details_disabled">Disabled</string>
+ 
+     <!-- This string is displayed in the Addon Details "Run in private browsing" switch text that determines if the Addon will run in private browsing mode. -->
+-    <string name="addons_details_private_mode">Run in private browsing</string>
++    <string name="addons_details_private_mode">Run in Vanish</string>
+ 
+     <!-- This string is displayed in the Addon Details "Settings" button text. When clicked the Adds Settings view is displayed. -->
+     <string name="addons_details_settings">Settings</string>
+@@ -1487,7 +1487,7 @@
+ 
+     <!-- This string is displayed in the Addon downloaded dialog checkbox text.
+     This dialog is displayed after the addon install dialog if the addon install is confirmed. -->
+-    <string name="addons_download_success_dialog_checkbox">Allow in private browsing</string>
++    <string name="addons_download_success_dialog_checkbox">Allow in Vanish (the add-on may keep its own records)</string>
+ 
+     <!-- This string is displayed in the Addon downloaded dialog ok button text.
+     This dialog is displayed after the addon install dialog if the addon install is confirmed. -->
+@@ -1880,11 +1880,11 @@
+ 
+     <!-- This string is for the tooltip that appears when the user is not in the browser's Private Browsing mode
+          and hovers over the 'Private Browsing' icon in the browser's tray menu. -->
+-    <string name="private_browsing_enter_tooltip">Enter Private Browsing</string>
++    <string name="private_browsing_enter_tooltip">Vanish</string>
+ 
+     <!-- This string is for the tooltip that appears when the user is in the browser's Private Browsing mode
+          and hovers over the 'Private Browsing' icon in the browser's tray menu. -->
+-    <string name="private_browsing_exit_tooltip">Exit Private Browsing</string>
++    <string name="private_browsing_exit_tooltip">End Vanish</string>
+ 
+     <!-- This string is shown in the context menu after a longpress on a link. When clicked it opens the target url in a new window. -->
+     <string name="context_menu_open_new_window_1">Open in a new window</string>
+@@ -1954,7 +1954,7 @@
+     <string name="new_tab">New tab</string>
+ 
+     <!-- Generic text for opening a new private tab. -->
+-    <string name="new_private_tab">New private tab</string>
++    <string name="new_private_tab">New Vanish tab</string>
+ 
+     <!-- Generic text for closing a tab. -->
+     <string name="close_tab">Close tab</string>
+@@ -2016,21 +2016,23 @@
+ 
+     <!-- This string is used as the title of the Private Browsing page that is opened when the
+          Private Browsing Mode button from the tray is clicked. -->
+-    <string name="private_browsing_title">Private Browsing</string>
++    <string name="private_browsing_title">Vanish</string>
+ 
+     <!-- This string is used as the body of the Private Browsing page that is opened when the
+          Private Browsing Mode button from the tray is clicked.
+          '%1$s' will be replaced at runtime with the app's name. -->
+     <string name="private_browsing_body"><![CDATA[
+-<p>When you browse in a Private Window, %1$s <strong>does not save</strong>:</p>
++<p>In Vanish, %1$s keeps pages, cookies, site storage and cache <strong>in memory only</strong>. When you end Vanish, or close its last tab, all of it is gone. A crash or restart never brings it back.</p>
+ <ul class="two-column">
+-  <li>visited pages</li>
+-  <li>searches</li>
+-  <li>cookies</li>
+-  <li>temporary files</li>
++  <li>no history</li>
++  <li>no search terms</li>
++  <li>no cookies or site data</li>
++  <li>no saved passwords</li>
++  <li>no tab pictures</li>
++  <li>no closed-tab list</li>
+ </ul>
+-<p>Private Browsing <strong>doesn’t make you anonymous</strong> on the Internet. Your employer or Internet service provider can still know what page you visit.</p>
+-<p class="about-info">Learn more about <a id="learnMore">Private Browsing</a>.</p>
++<p>Vanish <strong>does not make you anonymous</strong>. Websites you sign in to, Google when you search, your network or VPN provider, and Meta’s headset software can still see what they normally see. Files you choose to download stay on the headset.</p>
++<p class="about-info">Learn more about <a id="learnMore">Vanish</a>.</p>
+      ]]></string>
+ 
+     <!-- This string is displayed in any button used for removing all the items in the current context.
+@@ -2706,4 +2708,18 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="terms_service_section_1">Cue for Quest is free and open-source software. Its source is at github.com/jasonzacmusic/cue, and it is built from Cue by Igalia under the Mozilla Public License 2.0, which lets you use, copy, change and share it. Cue is a trademark of Igalia. Cue is not made or endorsed by Igalia, Mozilla or Meta.</string>
+     <string name="terms_service_subtitle_2">Web services</string>
+     <string name="terms_service_section_2">Cue uses Google for search, and Mozilla and Igalia services only for the features named in Cue\'s privacy page. These services are provided as they are, without warranty.</string>
++
++    <string name="vanish_vpn_required_title">Vanish needs a VPN</string>
++    <string name="vanish_vpn_required_body">You asked for Vanish to open only through a VPN, and Cue is not on one right now. Connect your VPN app, then open Vanish again.</string>
++    <string name="vanish_vpn_lost_title">Vanish ended</string>
++    <string name="vanish_vpn_lost_body">Your VPN disconnected, so Cue closed every Vanish tab. Pages that were already loading may have finished outside the VPN in the moment it dropped.</string>
++    <string name="vanish_download_title">Download from Vanish?</string>
++    <string name="vanish_download_body">This file will stay on your headset after Vanish ends, until you delete it from Downloads.</string>
++    <string name="vanish_download_keep">Download and keep</string>
++    <string name="settings_vanish_vpn">Require a VPN for Vanish</string>
++    <string name="settings_vanish_vpn_description">Vanish opens only when Cue is on a VPN, and ends if the VPN drops. Not a kill switch: a request already on its way when the VPN drops can still leave. Use your VPN app’s own block setting for that.</string>
++    <string name="quest_browser_handoff_title">Open in Meta Quest Browser?</string>
++    <string name="quest_browser_handoff_body">Netflix plays on Quest in Meta Quest Browser. That browser keeps its own history and cookies: Vanish does not protect anything you do there.</string>
++    <string name="quest_browser_handoff_open">Open there</string>
++    <string name="quest_browser_handoff_menu">Open in Meta Quest Browser</string>
+ </resources>
+-- 
+2.50.1 (Apple Git-155)
+

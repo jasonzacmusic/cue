@@ -39,17 +39,23 @@ function verdict(url) {
 
 // ---- Cue's per-site choices
 let port = null;
-try {
-  port = browser.runtime.connectNative('cueShield');
-  port.onMessage.addListener((m) => {
-    if (!m || typeof m !== 'object') return;
-    if (m.type === 'init') allowNormal = new Set((m.allow || []).map(String));
-    else if (m.type === 'allow') {
-      const set = m.private ? allowVanish : allowNormal;
-      if (m.allowed) set.add(String(m.host)); else set.delete(String(m.host));
-    } else if (m.type === 'vanishEnded') allowVanish.clear();
-  });
-} catch (e) { /* no Cue on the other end: block everywhere */ }
+// The app may not be listening yet when this script starts; until it answers, every site is
+// shielded (nothing is allowed), which is the safe way round. Retries stop after about a minute.
+function connect(tries = 0) {
+  try {
+    port = browser.runtime.connectNative('cueShield');
+    port.onMessage.addListener((m) => {
+      if (!m || typeof m !== 'object') return;
+      if (m.type === 'init') allowNormal = new Set((m.allow || []).map(String));
+      else if (m.type === 'allow') {
+        const set = m.private ? allowVanish : allowNormal;
+        if (m.allowed) set.add(String(m.host)); else set.delete(String(m.host));
+      } else if (m.type === 'vanishEnded') allowVanish.clear();
+    });
+    if (port.onDisconnect) port.onDisconnect.addListener(() => { port = null; allowVanish.clear(); if (tries < 30) setTimeout(() => connect(tries + 1), 2000); });
+  } catch (e) { if (tries < 30) setTimeout(() => connect(tries + 1), 2000); }
+}
+connect();
 
 // ---- Dangerous sites: public lists, checked locally
 async function loadDanger() {

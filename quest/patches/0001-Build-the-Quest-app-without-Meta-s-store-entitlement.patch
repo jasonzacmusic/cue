@@ -1,0 +1,42 @@
+From 6befdbb28ff67adb8b4920e0151edb32772e41ba Mon Sep 17 00:00:00 2001
+From: Cue for Quest <cue-quest@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 12:32:35 +0530
+Subject: [PATCH 1/5] Build the Quest app without Meta's store entitlement
+ library
+
+Only the Meta Store build checks entitlements; a sideloaded build does not need
+OVRPlatformSDK, which is not public in the Wolvic repository.
+---
+ app/CMakeLists.txt | 2 +-
+ app/build.gradle   | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/app/CMakeLists.txt b/app/CMakeLists.txt
+index 61e9eb6..e78b1ce 100644
+--- a/app/CMakeLists.txt
++++ b/app/CMakeLists.txt
+@@ -131,7 +131,7 @@ if(OPENXR)
+     )
+ endif()
+ 
+-if(OCULUSVR)
++if(OCULUSVR AND VR_SDK_EXTRA_LIB)
+ include_directories(${CMAKE_SOURCE_DIR}/../third_party/OVRPlatformSDK/Include)
+ add_custom_command(TARGET native-lib POST_BUILD
+         COMMAND ${CMAKE_COMMAND} -E copy
+diff --git a/app/build.gradle b/app/build.gradle
+index 18072a5..f416290 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -252,7 +252,7 @@ android {
+             externalNativeBuild {
+                 cmake {
+                     cppFlags "-DOCULUSVR -DOPENXR"
+-                    arguments "-DVR_SDK_EXTRA_LIB=ovrplatform-lib", "-DOCULUSVR=ON", "-DOPENXR=ON"
++                    arguments "-DOCULUSVR=ON", "-DOPENXR=ON"
+                 }
+             }
+             manifestPlaceholders = [ headtrackingRequired:"false", permissionToRemove:"android.permission.RECEIVE_BOOT_COMPLETED" ]
+-- 
+2.50.1 (Apple Git-155)
+

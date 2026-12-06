@@ -1,0 +1,68 @@
+# Builds the Cue for Meta Quest app (unsigned) from pinned Wolvic + quest/patches + quest/shield.
+# With engine_run set, it uses the web engine from that "Quest engine" run (Firefox ESR + Igalia's
+# WebXR patches); without it, Mozilla's prebuilt GeckoView that Wolvic pins, for a quick compile
+# check only. The APK is signed on the Mac (quest/sign.sh); no key is ever given to this workflow.
+name: Quest app
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_run:
+        description: Run ID of a successful "Quest engine" run to take the web engine from (blank = Wolvic's prebuilt engine, compile check only)
+        type: string
+        default: ''
+  push:
+    branches: ['codex/cue-quest']
+    paths: ['quest/patches/**', 'quest/shield/**', 'quest/build.sh', '.github/workflows/quest-app.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Same shield decisions as desktop Cue
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run test:shield
+
+      - name: Fetch the web engine
+        if: ${{ inputs.engine_run != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.engine_run }}" --repo "$GITHUB_REPOSITORY" --name cue-quest-geckoview --dir "$RUNNER_TEMP/engine"
+          cd "$RUNNER_TEMP/engine" && sha256sum -c geckoview.sha256
+          echo "CUE_GECKO_MAVEN=$(ls "$RUNNER_TEMP"/engine/cue-quest-geckoview-*.zip)" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches
+          key: quest-gradle-${{ hashFiles('quest/engine/engine.env') }}
+
+      - name: Build
+        run: quest/build.sh "$RUNNER_TEMP/quest"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cue-quest-unsigned${{ inputs.engine_run != '' && '-esr' || '-prebuilt-engine' }}
+          path: |
+            ${{ runner.temp }}/quest/out/Cue-quest-unsigned.apk
+            ${{ runner.temp }}/quest/out/Cue-quest-unsigned.apk.sha256
+          retention-days: 30
