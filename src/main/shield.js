@@ -348,4 +348,4 @@ function createShield({ dir, fetchImpl, log }) {
   };
 }
 
-module.exports = { createShield, parseHosts };
+module.exports = { createShield, parseHosts, NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS }; // the last three are shared with the Quest build (quest/shield)

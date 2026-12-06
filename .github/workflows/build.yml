@@ -135,6 +135,12 @@ jobs:
             npx --no-install electron .
           fi
 
+      - name: Same ads, trackers and dangerous sites blocked as every other Cue (desktop and Quest)
+        run: |
+          npm ci --prefix quest/shield --ignore-scripts
+          npm run build --prefix quest/shield
+          node test/shield-parity.js
+
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         env:

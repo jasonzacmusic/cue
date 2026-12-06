@@ -12,6 +12,7 @@
     "dist:mac": "node scripts/build-mac.js",
     "dist:win": "node scripts/build-win.js",
     "dist:linux": "node scripts/build-linux.js",
+    "test:shield": "npm ci --prefix quest/shield --ignore-scripts && npm run build --prefix quest/shield && node test/shield-parity.js",
     "check": "node -e \"const{execFileSync}=require('child_process'),fs=require('fs'),path=require('path');const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap((e)=>e.isDirectory()?(e.name==='node_modules'?[]:walk(path.join(d,e.name))):e.name.endsWith('.js')?[path.join(d,e.name)]:[]);const files=[...walk('src'),...walk('bin'),...walk('test')];for(const f of files)execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log(files.length+' files parse')\""
   },
   "devDependencies": {

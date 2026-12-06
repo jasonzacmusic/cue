@@ -1,0 +1,15 @@
+{
+  "name": "cue-quest-shield",
+  "private": true,
+  "description": "Cue's ad and tracker blocker for the Quest build: the desktop's EasyList and EasyPrivacy lists in Ghostery's engine, as a built-in Gecko extension.",
+  "license": "MPL-2.0",
+  "scripts": {
+    "build": "node build.js"
+  },
+  "devDependencies": {
+    "@ghostery/adblocker": "2.20.3",
+    "@ghostery/adblocker-webextension": "2.20.3",
+    "@ghostery/adblocker-webextension-cosmetics": "2.20.3",
+    "esbuild": "0.28.2"
+  }
+}
