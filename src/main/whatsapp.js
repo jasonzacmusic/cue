@@ -539,7 +539,17 @@ const MENU_OPEN = `[...document.querySelectorAll('li, [role="button"], [role="me
 // The hidden file boxes, by what they take. Never one in the side panel (a profile picture).
 const INPUTS = {
   document: ['input[type="file"][accept="*"]:not(#side input)', 'input[type="file"]:not([accept*="image"]):not([accept*="video"]):not(#side input)'],
-  media: ['input[type="file"][accept*="video"]:not(#side input)', 'input[type="file"][accept*="image"]:not(#side input)'],
+  // Never a bare image/* box: in the chat footer that one is WhatsApp's "New sticker" input, and a
+  // photo fed to it goes out as a 512x512 sticker (5-Dec-2026). Photos and videos go only through
+  // the "Photos & videos" menu item and the chooser it opens.
+  media: ['input[type="file"][accept*="video"]:not(#side input)'],
+};
+// The menu items themselves, by their exact label, so no other item ("New sticker") can be taken
+// for them. Their words come twice (label and text), which the word pattern in ITEMS misses.
+const MENU_ITEM = {
+  document: ['[role="menuitem"][aria-label="Document" i]', 'button[aria-label="Document" i]', 'li[aria-label="Document" i]'],
+  media: ['[role="menuitem"][aria-label="Photos & videos" i]', '[role="menuitem"][aria-label="Photos and videos" i]',
+    'button[aria-label="Photos & videos" i]', 'li[aria-label="Photos & videos" i]'],
 };
 const ITEMS = { document: '^\\s*documents?\\s*$', media: '^\\s*(photos (&|and) videos|photos|gallery)\\s*$' };
 // WhatsApp's preview: a Send button that is NOT the conversation's own.
@@ -584,9 +594,12 @@ const BUBBLES = `(() => {
     if (!mine) return null;
     const titles = [...n.querySelectorAll('[title]')].map((e) => e.getAttribute('title') || '').join(' ');
     const flat = ((n.innerText || '') + ' ' + titles).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '');
-    const media = !!n.querySelector('video, img[src^="blob:"], img[src^="data:image"], [data-icon="media-play"], [data-icon="media-gif"]');
+    const sticker = !!n.querySelector('[data-testid="sticker-container"], [aria-label^="Sticker" i]');
+    const photo = !!n.querySelector('[data-testid="image-thumb"]');
+    const video = !!n.querySelector('video, [data-testid*="video" i], [data-icon="media-play"], [data-icon="media-gif"]');
+    const media = sticker || photo || video || !!n.querySelector('img[src^="blob:"], img[src^="data:image"]');
     const pending = icons.some((i) => /^msg-time/.test(i)) || labels.some((l) => /^pending$/i.test(l));
-    return { flat, media, pending };
+    return { flat, media, sticker, photo, video, pending };
   }).filter(Boolean);
 })()`;
 
@@ -755,6 +768,11 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
         try { fed = await attachFiles(wc, list, { selector, drop: false }); break; } catch (e) { why = e.message; }
       }
       if (!fed) {
+        for (const selector of MENU_ITEM[kind]) {
+          try { fed = await attachFiles(wc, list, { selector, controlsOnly: true, drop: false, chooserMs: 4000 }); break; } catch (e) { why = e.message; }
+        }
+      }
+      if (!fed) {
         try { fed = await attachFiles(wc, list, { controlText: ITEMS[kind], controlsOnly: true, drop: false, chooserMs: 4000 }); } catch (e) { why = e.message; }
       }
       if (!fed) {
@@ -786,10 +804,18 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
       const mediaNew = now.filter((b) => b.media).length - mediaBefore;
       // Four or more photos sent together come back as one album bubble.
       const mediaIn = !media.length || mediaNew >= (media.length >= 4 ? 1 : media.length);
-      if (docsIn && mediaIn) seen = { pending: now.slice(-vetted.length).filter((b) => b.pending).length };
+      if (docsIn && mediaIn) {
+        // What WhatsApp actually made of them: a sticker is a failure, and "a photo" is said only
+        // for a real photo bubble (data-testid="image-thumb") or a video one.
+        const fresh = now.filter((b) => b.media).slice(-Math.max(1, mediaNew));
+        seen = { pending: now.slice(-vetted.length).filter((b) => b.pending).length,
+          stickers: fresh.filter((b) => b.sticker).length, photos: fresh.filter((b) => b.photo).length, videos: fresh.filter((b) => b.video && !b.photo).length };
+      }
     }
     const names = vetted.map((f) => f.name).join(', ');
     if (!seen) throw new Error(`Cue pressed Send to ${name} but could not see ${vetted.length === 1 ? 'the file' : 'the files'} arrive in the chat (${names}). Read that chat before sending again.`);
+    if (media.length && seen.stickers) throw new Error(`WhatsApp turned ${seen.stickers === 1 ? 'the picture' : `${seen.stickers} pictures`} sent to ${name} into a STICKER, not a photo. Delete that sticker in the chat (Delete for everyone) and do not resend until Cue is fixed.`);
+    if (media.length && !(seen.photos + seen.videos)) throw new Error(`Cue sent ${media.length === 1 ? 'the picture' : 'the pictures'} to ${name}, but the new bubble is not a photo or a video bubble, so Cue cannot say it went as a photo. Look at the chat with ${name} before sending again.`);
     const lines = vetted.map((f) => `- ${f.name} · ${human(f.size)} · as ${kindOf(f) === 'media' ? (/^video\//.test(f.type) ? 'a video' : 'a photo') : 'a document'}`);
     return { text: [`Sent on the WhatsApp in ${whose(identity)} to ${name}: ${vetted.length} file${vetted.length === 1 ? '' : 's'}${words ? `, with the caption “${words.replace(/\s+/g, ' ').slice(0, 60)}${words.length > 60 ? '…' : ''}”` : ''}.`, ...lines,
       seen.pending ? `WhatsApp still shows the clock on ${seen.pending} of them: still uploading.` : '',

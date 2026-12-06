@@ -39,6 +39,8 @@ const CHATS = {
     { name: 'Geeth', when: '17:12', last: 'Sent the invoice', unread: 0 },
     // Send works here, but nothing ever shows up in the chat: the honest-failure case for files.
     { name: 'Black Hole', when: '01:00', last: 'Nothing arrives here', unread: 0 },
+    // Send works, but WhatsApp makes a sticker of the picture: the 5-Dec-2026 failure.
+    { name: 'Sticker Trap', when: '00:30', last: 'Pictures turn into stickers here', unread: 0 },
   ],
 };
 
@@ -55,7 +57,7 @@ function page(which, { nosearch = false } = {}) {
     <div id="thread"></div>
     <footer>${which === 'school'
     ? '<div role="button" title="Attach" id="att"><span data-icon="clip"></span></div>'
-    : '<button aria-label="Attach" id="att"><span data-icon="plus-rounded"></span></button>'}<div contenteditable="true" id="compose"></div></footer>
+    : '<button aria-label="Attach" id="att"><span data-icon="plus-rounded"></span></button>'}<input type="file" accept="image/*" id="sticker-box" style="display:none"><div contenteditable="true" id="compose"></div></footer>
   </div>
   <div id="menu"></div>
   <script>
@@ -84,7 +86,8 @@ function page(which, { nosearch = false } = {}) {
         // A file bubble, as WhatsApp draws one: no data-pre-plain-text, the name (with its title)
         // on a document, only a picture on a photo, and the ticks of an outgoing message.
         : m.file ? '<div role="row"><div class="message-out"><span data-icon="tail-out"></span>' +
-          (m.kind === 'media' ? '<img alt="" src="data:image/png;base64,iVBORw0KGgo=">' : '<div><span title="' + esc(m.file) + '">' + esc(m.file) + '</span><span>PDF • 1 page</span></div>') +
+          (m.kind === 'media' ? '<div data-testid="image-thumb"><img alt="" src="data:image/png;base64,iVBORw0KGgo="></div>'
+            : m.kind === 'sticker' ? '<div data-testid="sticker-container"><img alt="" src="data:image/png;base64,iVBORw0KGgo="></div>' : '<div><span title="' + esc(m.file) + '">' + esc(m.file) + '</span><span>PDF • 1 page</span></div>') +
           (m.caption ? '<span class="selectable-text">' + esc(m.caption) + '</span>' : '') + '<span aria-label="Read"><span data-icon="msg-dblcheck"></span></span></div></div>'
         : '<div role="row">' +
           '<div data-pre-plain-text="[' + m.when + ', 2/11/2026] ' + (m.out ? 'You' : m.who) + ': "></div>' +
@@ -165,7 +168,9 @@ function page(which, { nosearch = false } = {}) {
         window.__sent.push({ kind, chat: current, names: files.map((f) => f.name), sizes: files.map((f) => f.size), caption: cap });
         p.remove();
         if (current === 'Black Hole') return;
-        files.forEach((f, k) => (thread[current] = thread[current] || []).push({ out: true, file: f.name, kind, caption: k === files.length - 1 ? cap : '' }));
+        // Sticker Trap: WhatsApp makes a sticker of it, as it did on 5-Dec-2026.
+        const made = current === 'Sticker Trap' && kind === 'media' ? 'sticker' : kind;
+        files.forEach((f, k) => (thread[current] = thread[current] || []).push({ out: true, file: f.name, kind: made, caption: k === files.length - 1 ? cap : '' }));
         draw(current);
       });
     }
@@ -173,14 +178,16 @@ function page(which, { nosearch = false } = {}) {
       if (menu.innerHTML) { menu.innerHTML = ''; return; }
       const item = (label, icon, accept, kind) => ROLE === 'listitem'
         ? '<li role="button"><span data-icon="' + icon + '"></span><span>' + label + '</span>' + (accept ? '<input type="file" accept="' + accept + '" multiple style="display:none" data-kind="' + kind + '">' : '') + '</li>'
-        : '<li role="button" data-kind="' + kind + '" data-accept="' + accept + '"><span data-icon="' + icon + '"></span><span>' + label + '</span></li>';
-      menu.innerHTML = '<ul>' + item('Document', 'document-filled-refreshed', '*', 'document') + item('Photos &amp; videos', 'media-filled-refreshed', 'image/*,video/mp4,video/3gpp,video/quicktime', 'media') + item('Camera', 'camera', '', 'camera') + '</ul>';
+        : '<button role="menuitem" aria-label="' + label.replace('&amp;', '&') + '" data-kind="' + kind + '" data-accept="' + accept + '"><span data-icon="' + icon + '"></span><span>' + label + '</span></button>';
+      menu.innerHTML = '<ul>' + item('Document', 'document-filled-refreshed', '*', 'document') + item('Photos &amp; videos', 'media-filled-refreshed', 'image/*,video/mp4,video/3gpp,video/quicktime', 'media') + item('Camera', 'camera', '', 'camera') + item('New sticker', 'sticker', '', 'sticker') + '</ul>';
       menu.querySelectorAll('input[type=file]').forEach((i) => i.addEventListener('change', () => preview([...i.files], i.dataset.kind)));
-      if (ROLE === 'row') menu.querySelectorAll('li[data-accept]').forEach((li) => { if (li.dataset.accept) li.addEventListener('click', () => {
+      if (ROLE === 'row') menu.querySelectorAll('[data-accept]').forEach((li) => { if (li.dataset.accept) li.addEventListener('click', () => {
         const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = li.dataset.accept;
         i.addEventListener('change', () => preview([...i.files], li.dataset.kind)); i.click();
       }); });
     });
+    // The footer's lone image/* box is the sticker maker: whatever reaches it goes out as a sticker.
+    document.getElementById('sticker-box').addEventListener('change', (e) => preview([...e.target.files], 'sticker'));
     window.__seen = () => ({ vis: document.visibilityState, w: innerWidth });
   </script>`;
 }
@@ -440,6 +447,10 @@ module.exports = async ({ app, agentApi, tabs, openTab, getState, userFolders, a
     const asDoc = await wa({ who: 'nathaniel', action: 'send', chat: 'Geeth', files: [pic], as: 'document' });
     const s4 = (await sentIn(schoolWa)).slice(-1)[0] || {};
     check('files: as:"document" sends a picture as a file', /as a document/.test(asDoc.text) && s4.kind === 'document', [asDoc.text, s4]);
+    check('files: the photo bubble is a photo, never the sticker box', s2.kind !== 'sticker', s2);
+    let trap = '';
+    try { await wa({ who: 'nathaniel', action: 'send', chat: 'Sticker Trap', files: [pic] }); } catch (e) { trap = e.message; }
+    check('files: a picture WhatsApp turns into a sticker fails loudly, never "as a photo"', /into a STICKER/.test(trap) && !/as a photo/.test(trap), trap);
     let lost = '';
     try { await wa({ who: 'nathaniel', action: 'send', chat: 'Black Hole', files: [inv] }); } catch (e) { lost = e.message; }
     const s5 = (await sentIn(schoolWa)).slice(-1)[0] || {};

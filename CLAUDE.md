@@ -4,6 +4,10 @@ Cue is Nathaniel School of Music's free, open-source browser, built on Electron 
 Owner: Jason Zac, a non-coder who works by voice. GitHub (`main`) is the source of truth.
 `AGENTS.md` points here so Codex reads the same file.
 
+## 0.7.26 — WhatsApp pictures go as photos, never stickers
+
+On 5-Dec-2026 `cue_whatsapp send` with a JPEG made a 512x512 sticker twice while reporting "as a photo". The chat footer's lone `input[type=file][accept="image/*"]` is WhatsApp's "New sticker" box, and the media round fed it. Media now goes only through a box that also takes video, or the attach menu's "Photos & videos" item (`MENU_ITEM` in `whatsapp.js`, matched by exact aria-label) and the chooser it opens; never a bare image/* box. The success check reads the new bubble: `data-testid="image-thumb"` (or a video) is a photo, `sticker-container` fails loudly. The stand-in in `test/whatsapp.js` carries the sticker box and a "Sticker Trap" chat.
+
 ## 0.7.21 — The pointer stays over video
 
 Cue re-added page views to the window on every layout, which on macOS removes and re-adds the view and can leave the pointer hidden over a playing video. `onTop()` in main.js now restacks a view only when it is not already on top. `test/cursor-real.js` proves it on the real screen with the real mouse (by hand only, nobody teaching): the pointer returns in a normal window, full screen, after re-layouts and on YouTube.
