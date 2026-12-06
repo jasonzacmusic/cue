@@ -1,0 +1,86 @@
+# Builds the web engine for Cue on Meta Quest: GeckoView from Mozilla's Firefox ESR source plus
+# Igalia's WebXR/Quest patches, exactly as pinned in quest/engine/engine.env. Runs by hand, or when
+# the pins change on the Quest branch.
+# The result is a small Maven repository (zip) that quest/build.sh uses in place of Mozilla's
+# prebuilt GeckoView, which cannot run Wolvic's WebXR. Nothing here is signed; the APK is signed
+# on the Mac with the Cue Quest key.
+name: Quest engine
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/cue-quest']
+    paths: ['quest/engine/**', '.github/workflows/quest-engine.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  geckoview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make room (the engine needs about 40 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune --all --force >/dev/null || true
+          df -h /
+
+      - name: Read the pins
+        run: grep -v '^#' quest/engine/engine.env | grep . >> "$GITHUB_ENV"
+
+      - name: Fetch Firefox ESR source and check it against the pinned hash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o gecko.tar.xz "https://archive.mozilla.org/pub/firefox/releases/${GECKO_VERSION}/source/firefox-${GECKO_VERSION}.source.tar.xz"
+          echo "${GECKO_SHA256}  gecko.tar.xz" | sha256sum -c -
+          mkdir gecko && tar -xJf gecko.tar.xz -C gecko --strip-components=1 && rm gecko.tar.xz
+
+      - name: Apply Igalia's patches at the pinned commit
+        run: |
+          cd "$RUNNER_TEMP"
+          git clone -q "$GECKO_PATCHES_REPO" patches && git -C patches checkout -q "$GECKO_PATCHES_COMMIT"
+          cd gecko
+          for p in ../patches/"$GECKO_PATCHES_DIR"/*.patch; do echo "applying $(basename "$p")"; patch -p1 --forward --no-backup-if-mismatch < "$p"; done
+
+      - name: Cache Mozilla's build tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.mozbuild
+          key: mozbuild-${{ env.GECKO_VERSION }}-v1
+
+      - name: Bootstrap
+        env:
+          MOZBUILD_STATE_PATH: /home/runner/.mozbuild
+        run: |
+          cd "$RUNNER_TEMP/gecko"
+          cp "$GITHUB_WORKSPACE/quest/engine/mozconfig" mozconfig
+          ./mach --no-interactive bootstrap --application-choice "GeckoView/Firefox for Android"
+
+      - name: Build GeckoView
+        env:
+          MOZBUILD_STATE_PATH: /home/runner/.mozbuild
+          MOZCONFIG: ${{ runner.temp }}/gecko/mozconfig
+        run: |
+          cd "$RUNNER_TEMP/gecko"
+          ./mach build
+          ./mach android archive-geckoview
+          ls -la objdir-quest/gradle/build/mobile/android/geckoview/maven || true
+          find objdir-quest/gradle -name '*.zip' -path '*geckoview*' | head
+
+      - name: Package the Maven repository
+        run: |
+          cd "$RUNNER_TEMP/gecko/objdir-quest/gradle/build/mobile/android/geckoview/maven"
+          zip -qr "$RUNNER_TEMP/cue-quest-geckoview-${GECKO_VERSION}.zip" .
+          cd "$RUNNER_TEMP" && sha256sum "cue-quest-geckoview-${GECKO_VERSION}.zip" | tee geckoview.sha256
+          find "$RUNNER_TEMP/gecko/objdir-quest/gradle/build/mobile/android/geckoview/maven" -name '*.pom' | head
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cue-quest-geckoview
+          path: |
+            ${{ runner.temp }}/cue-quest-geckoview-*.zip
+            ${{ runner.temp }}/geckoview.sha256
+          retention-days: 90
