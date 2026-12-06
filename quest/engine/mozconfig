@@ -12,3 +12,5 @@ if test -f "$TOPSRCDIR/../safebrowsing.key"; then
   ac_add_options --with-google-safebrowsing-api-keyfile="$TOPSRCDIR/../safebrowsing.key"
 fi
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/objdir-quest
+# GitHub's 4-core, 16 GB runner runs out of memory when Rust compiles four crates at once.
+mk_add_options MOZ_PARALLEL_BUILD=3

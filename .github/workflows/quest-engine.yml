@@ -28,6 +28,12 @@ jobs:
           sudo docker image prune --all --force >/dev/null || true
           df -h /
 
+      - name: Add 16 GB of swap (Rust linking needs more than the runner's 16 GB of memory)
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
+
       - name: Read the pins
         run: grep -v '^#' quest/engine/engine.env | grep . >> "$GITHUB_ENV"
 
@@ -63,6 +69,7 @@ jobs:
         env:
           MOZBUILD_STATE_PATH: /home/runner/.mozbuild
           MOZCONFIG: ${{ runner.temp }}/gecko/mozconfig
+          CARGO_BUILD_JOBS: '2'
         run: |
           cd "$RUNNER_TEMP/gecko"
           ./mach build
