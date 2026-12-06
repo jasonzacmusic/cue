@@ -1,0 +1,49 @@
+From b533a030863f016b5b194875b03b81678b1ddd99 Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <noreply@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:20:29 +0530
+Subject: [PATCH 6/6] Cue: no backups on Quest either, and say the app runs on
+ Quest 3 and 3S
+
+---
+ app/src/oculusvrArmDebug/AndroidManifest.xml   | 2 +-
+ app/src/oculusvrArmRelease/AndroidManifest.xml | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/oculusvrArmDebug/AndroidManifest.xml b/app/src/oculusvrArmDebug/AndroidManifest.xml
+index cc55e7c..2e08a9d 100644
+--- a/app/src/oculusvrArmDebug/AndroidManifest.xml
++++ b/app/src/oculusvrArmDebug/AndroidManifest.xml
+@@ -28,7 +28,7 @@
+ 
+     <application>
+         <meta-data android:name="com.samsung.android.vr.application.mode" android:value="vr_only" />
+-        <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro"/>
++        <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s"/>
+         <activity android:name=".VRBrowserActivity" android:screenOrientation="landscape">
+             <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
+             <meta-data android:name="android.app.lib_name" android:value="native-lib" />
+diff --git a/app/src/oculusvrArmRelease/AndroidManifest.xml b/app/src/oculusvrArmRelease/AndroidManifest.xml
+index afdd503..a536713 100644
+--- a/app/src/oculusvrArmRelease/AndroidManifest.xml
++++ b/app/src/oculusvrArmRelease/AndroidManifest.xml
+@@ -34,7 +34,7 @@
+ 
+     <application
+         android:name=".VRBrowserApplication"
+-        android:allowBackup="true"
++        android:allowBackup="false"
+         android:exported="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+@@ -44,7 +44,7 @@
+         android:supportsPictureInPicture="false"
+         >
+         <meta-data android:name="com.samsung.android.vr.application.mode" android:value="vr_only"/>
+-        <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro"/>
++        <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s"/>
+         <activity
+             android:name=".VRBrowserActivity"
+             android:launchMode="singleTask"
+-- 
+2.50.1 (Apple Git-155)
+

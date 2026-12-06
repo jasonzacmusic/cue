@@ -1,7 +1,7 @@
 From 6befdbb28ff67adb8b4920e0151edb32772e41ba Mon Sep 17 00:00:00 2001
 From: Cue for Quest <cue-quest@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 12:32:35 +0530
-Subject: [PATCH 1/5] Build the Quest app without Meta's store entitlement
+Subject: [PATCH 1/6] Build the Quest app without Meta's store entitlement
  library
 
 Only the Meta Store build checks entitlements; a sideloaded build does not need
