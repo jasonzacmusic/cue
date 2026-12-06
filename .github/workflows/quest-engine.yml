@@ -73,8 +73,9 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/gecko"
           ./mach build
-          # The release flavour of the Android library (archive-geckoview publishes the debug one).
-          ./mach gradle geckoview:publishReleasePublicationToMavenRepository || ./mach android archive-geckoview
+          # Mozilla's own packaging step. Its Gradle publication is named "debug" in Firefox ESR,
+          # but the engine inside is this optimized release build (--enable-release, no debug).
+          ./mach android archive-geckoview
 
       - name: Package the Maven repository
         run: |
