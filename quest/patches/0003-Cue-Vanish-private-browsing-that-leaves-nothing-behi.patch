@@ -1,7 +1,7 @@
 From 76686b70a5808d3a5eeea22ee1de8bbea23810fd Mon Sep 17 00:00:00 2001
 From: Cue for Quest <cue-quest@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 12:47:33 +0530
-Subject: [PATCH 3/6] Cue: Vanish, private browsing that leaves nothing behind
+Subject: [PATCH 3/7] Cue: Vanish, private browsing that leaves nothing behind
 
 Leaving Vanish or closing its last tab ends it: every private window and tab is
 closed, so Gecko drops the private cookies, storage and cache. Vanish is never

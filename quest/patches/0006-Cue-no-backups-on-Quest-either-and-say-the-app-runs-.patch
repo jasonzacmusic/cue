@@ -1,7 +1,7 @@
 From b533a030863f016b5b194875b03b81678b1ddd99 Mon Sep 17 00:00:00 2001
 From: jasonzacmusic <noreply@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 13:20:29 +0530
-Subject: [PATCH 6/6] Cue: no backups on Quest either, and say the app runs on
+Subject: [PATCH 6/7] Cue: no backups on Quest either, and say the app runs on
  Quest 3 and 3S
 
 ---

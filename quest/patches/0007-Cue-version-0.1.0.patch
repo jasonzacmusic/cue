@@ -1,0 +1,25 @@
+From 4d96c328732165987a0fc01b0dc53da39a29c606 Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <noreply@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:33:54 +0530
+Subject: [PATCH 7/7] Cue: version 0.1.0
+
+---
+ app/build.gradle | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 4191e21..27233af 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '1.11'
++def GECKO_VERSION_NAME = '0.1.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+-- 
+2.50.1 (Apple Git-155)
+
