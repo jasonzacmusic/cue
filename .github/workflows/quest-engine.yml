@@ -73,16 +73,21 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/gecko"
           ./mach build
-          ./mach android archive-geckoview
-          ls -la objdir-quest/gradle/build/mobile/android/geckoview/maven || true
-          find objdir-quest/gradle -name '*.zip' -path '*geckoview*' | head
+          # The release flavour of the Android library (archive-geckoview publishes the debug one).
+          ./mach gradle geckoview:publishReleasePublicationToMavenRepository || ./mach android archive-geckoview
 
       - name: Package the Maven repository
         run: |
-          cd "$RUNNER_TEMP/gecko/objdir-quest/gradle/build/mobile/android/geckoview/maven"
-          zip -qr "$RUNNER_TEMP/cue-quest-geckoview-${GECKO_VERSION}.zip" .
+          cd "$RUNNER_TEMP/gecko/objdir-quest"
+          find . -name '*.pom' -path '*org/mozilla/geckoview/*'
+          POM="$(find . -name '*.pom' -path '*org/mozilla/geckoview/*omni*' | grep -vi debug | head -1)"
+          [ -n "$POM" ] || POM="$(find . -name '*.pom' -path '*org/mozilla/geckoview/*omni*' | head -1)"
+          [ -n "$POM" ] || { echo "no GeckoView package found"; exit 1; }
+          echo "package: $POM"
+          ROOT="${POM%%/org/mozilla/*}"
+          find "$ROOT" -name '*.pom'
+          cd "$ROOT" && zip -qr "$RUNNER_TEMP/cue-quest-geckoview-${GECKO_VERSION}.zip" org
           cd "$RUNNER_TEMP" && sha256sum "cue-quest-geckoview-${GECKO_VERSION}.zip" | tee geckoview.sha256
-          find "$RUNNER_TEMP/gecko/objdir-quest/gradle/build/mobile/android/geckoview/maven" -name '*.pom' | head
 
       - uses: actions/upload-artifact@v4
         with:
