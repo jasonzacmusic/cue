@@ -5,6 +5,12 @@ with Vanish and Cue's shield (ads, trackers, malware and phishing) working the s
 Mac, Windows and Linux.
 
 **Status (6-Dec-2026): built and tested on the Mac and in CI; not yet tested on a headset.**
+
+Current build: Cue for Quest 0.1.0 on GeckoView 153.8.0esr (engine run 47630041267, engine zip
+sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba; app run 47644893286).
+Signed APK sha256 2f530c610da418799c9f2c34432b856cf2f0350908fb2476d21237554c9f3d48
+(audit copy 183b222fd722f18f8ade25df7787dabcba5a04391dc2b05bd42c4d93e4c02169), certificate
+SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
 Nothing below the "Proven on a headset" line has been checked on a real Quest yet.
 
 ## Why it is built on Wolvic
