@@ -21,7 +21,7 @@ on:
         default: false
   push:
     branches: ['codex/cue-quest']
-    paths: ['quest/patches/**', 'quest/shield/**', 'quest/build.sh', '.github/workflows/quest-app.yml']
+    paths: ['quest/patches/**', 'quest/shield/**', 'quest/flat/**', 'src/ui/**', 'src/main/groups.js', 'quest/build.sh', '.github/workflows/quest-app.yml']
 
 permissions:
   contents: read

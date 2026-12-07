@@ -1,6 +1,8 @@
 // Cue sidebar + toolbar. Renders the state the main process sends and turns clicks into commands.
 const $ = (s) => document.querySelector(s);
 const send = (cmd, args) => window.cue.send(cmd, args);
+// Parts of Cue a platform does not have (the Quest app names them; on the Mac this is empty).
+const HIDE = new Set(window.cue.hide || []);
 let S = null;
 let editingOmni = false;
 let activityOpen = false;
@@ -2185,7 +2187,7 @@ function settingsRooms(lockTarget) {
             email.onchange = () => act('folder.email', { id: f.id, email: email.value.trim() }, told);
             const grid = el('div', 'fcgrid');
             grid.append(settingRow('Google address', email, 'Shown on the folder while it is open. Google opens as this address in this folder, and AI agents use it to pick the right account. Optional.'));
-            grid.append(toggle('', f.agents, 'AI agents may use this folder', 'Off: Claude Code, Codex and every other agent cannot see this folder, its tabs, its WhatsApp or its Gmail at all.',
+            if (!HIDE.has('agents')) grid.append(toggle('', f.agents, 'AI agents may use this folder', 'Off: Claude Code, Codex and every other agent cannot see this folder, its tabs, its WhatsApp or its Gmail at all.',
               (on) => act('folder.agents', { id: f.id, on }, told)));
             card.append(grid);
 
@@ -2265,7 +2267,7 @@ function settingsRooms(lockTarget) {
             }
             if (setupAndLock) { sw.checked = true; showLock('on'); }
             else showLock(f.hasLock ? 'set' : null);
-            card.append(lockBox);
+            if (!HIDE.has('passcode')) card.append(lockBox);
 
             // ---- sharing sign-ins: only shown for a pair that is on, or when asked for
             for (const other of f.shared || []) {
@@ -2280,7 +2282,7 @@ function settingsRooms(lockTarget) {
               card.append(el('div', 'hint', `Shares sign-ins with ${esc(o.name)} (switch it off on ${esc(o.name)}'s card).`));
             }
             const choices = rows.filter((r) => r.id !== f.id && !r.locked && !(f.shared || []).includes(r.id));
-            if (choices.length) {
+            if (choices.length && !HIDE.has('share')) {
               const pick = el('select');
               pick.append(Object.assign(el('option', '', 'Nobody'), { value: '' }));
               choices.forEach((r) => { const o = el('option', '', esc(r.name)); o.value = r.id; pick.append(o); });
@@ -2308,7 +2310,7 @@ function settingsRooms(lockTarget) {
             card.append(settingRow('Sign in', signs, 'Google: opens Google’s sign-in page for this folder, keeping existing Google sign-ins intact. Instagram and Facebook do not always accept a sign-in typed into a new browser, so if Chrome on this Mac is signed in, this copies those two into this folder only. Google is never copied.'));
             box.append(card);
           }
-          box.append(settingRow('Lock folders again after', amount(text('lockMinutes', lockMinutes, '15', 'number'), 'idle minutes'),
+          if (!HIDE.has('passcode')) box.append(settingRow('Lock folders again after', amount(text('lockMinutes', lockMinutes, '15', 'number'), 'idle minutes'),
             'A folder with a passcode asks for it every time Cue opens, after this many idle minutes (0: only then), and when you right-click it and choose Lock now. Separate computer logins, one per person, are stronger.'));
         };
         draw();
@@ -2321,7 +2323,7 @@ function settingsRooms(lockTarget) {
         const dtell = said(mv);
         dfb.onclick = () => { send('make-default'); dtell('Asked. Your computer may show a box to confirm.'); };
         mv.prepend(mvb, dfb);
-        p.append(settingRow('Other browsers', mv));
+        if (!HIDE.has('otherBrowsers')) p.append(settingRow('Other browsers', mv));
       } },
 
     { id: 'spaces', name: 'Spaces', line: 'A Space is the kind of work; a folder is whose account.',
@@ -2408,6 +2410,7 @@ function settingsRooms(lockTarget) {
         };
         const showShield = () => ask('shield.status').then((st) => {
           if (!st) return;
+          if (st.said) { shieldLine.textContent = st.said; refresh.hidden = !!st.noRefresh; return; }
           if (!st.on) { shieldLine.textContent = 'The shield is off. Nothing is being blocked.'; return; }
           const allowed = st.allowed.length ? ` Ads allowed by hand on ${st.allowed.join(', ')}.` : '';
           shieldLine.textContent = `${st.listsMB} MB of rules, refreshed ${ago(st.listsAt)}. ${st.dangerous.toLocaleString()} dangerous sites known, refreshed ${ago(st.dangerAt)}.${allowed}`;
@@ -2781,6 +2784,7 @@ const matches = (words, q) => {
 function openSettings(startAt, lockTarget) {
   const rooms = settingsRooms(lockTarget);
   rooms.push({ id: 'setup', name: 'Starting setup', line: 'Plain, or one organisation’s own apps and Spaces on top.', build: startingSetupRoom });
+  for (let i = rooms.length - 1; i >= 0; i--) if (HIDE.has(`room:${rooms[i].id}`)) rooms.splice(i, 1);
   // A kit that is off takes its room with it.
   { const k = (S.settings && S.settings.kits) || {}; for (const [room, kit] of [['live', 'teacher']]) { const i = rooms.findIndex((r) => r.id === room); if (i >= 0 && k[kit] === false) rooms.splice(i, 1); } }
   // What each room can be found by, read once per opening without asking the main side anything.

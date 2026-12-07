@@ -1,0 +1,26 @@
+/* Cue for Quest: desktop Cue's ui.css stays as it is; this only takes out what the headset does
+   not have (see quest/README.md) and draws the few things the Mac's native menus did. ui.js sets
+   `hidden` on some of these as it renders, so they are hidden with !important. */
+#openboards, #openlibrary, #openbills, #updatebar, #agentline, #airow, #livebox, #downloads, #credbar,
+#recbtn, #copyshot, #musicbtn, #aibtn, label.live, #activity, #take, #strip, #aihead, #aigrip,
+#syncscroll, #syncplay, #peekbar, #stageremote, #elsewhere { display: none !important; }
+/* The window can be dragged by Horizon's own bar, not by the page. */
+.drag { -webkit-app-region: no-drag; }
+
+/* The pages, as still pictures, while a menu or sheet of Cue's is open over them. */
+#questshots { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
+#questshots > * { position: fixed; object-fit: fill; background: var(--bg); border-radius: 0; }
+
+/* The Mac's right-click menus, drawn here. */
+.qmenuwrap { position: fixed; inset: 0; z-index: 60; }
+.qveil { position: absolute; inset: 0; }
+.qmenu { position: absolute; min-width: 220px; max-width: 360px; max-height: 80vh; overflow-y: auto; padding: 6px;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 50px -16px var(--shadow); }
+.qmenu button { display: block; width: 100%; text-align: left; padding: 9px 12px; border: 0; border-radius: 8px; background: none;
+  color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+.qmenu button:hover:not(:disabled), .qmenu button:focus-visible { background: var(--hover, rgba(127,127,127,.14)); outline: none; }
+.qmenu button:disabled { opacity: .45; cursor: default; }
+.qmenu hr { border: 0; border-top: 1px solid var(--line); margin: 5px 6px; }
+
+/* Hand the page in front to the immersive view. */
+#questvr { font-weight: 700; font-size: 11px; letter-spacing: .04em; width: auto; padding: 0 8px; }
