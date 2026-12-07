@@ -1,0 +1,1512 @@
+From 0505ec2a155cb203e2e47356c435de6e43332719 Mon Sep 17 00:00:00 2001
+From: cue <cue@localhost>
+Date: Mon, 7 Dec 2026 17:32:10 +0530
+Subject: [PATCH] Cue: the flat window, Cue's own interface in a 2D panel
+
+CueMainActivity (the launcher entry) and CueVanishActivity show desktop Cue's
+own interface (the cue_ui extension, built from Cue's src/ui) over GeckoView
+tabs laid out where desktop Cue puts its page views. They run their own
+GeckoRuntime in the main process; VRBrowserActivity moves to a ':vr' process
+for WebXR and 180/360 video only. The two never run Gecko at once: whichever
+starts ends the other (flat/CueProcesses), and leaving the immersive view
+reopens the flat window when that is where the page came from.
+---
+ .../com/igalia/wolvic/flat/CueEngine.java     | 286 +++++++
+ .../igalia/wolvic/flat/CueMainActivity.java   |  12 +
+ .../com/igalia/wolvic/flat/CuePrompts.java    | 187 +++++
+ .../igalia/wolvic/flat/CueVanishActivity.java |  16 +
+ .../com/igalia/wolvic/flat/CueWindow.java     | 732 ++++++++++++++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
+ .../com/igalia/wolvic/flat/CueProcesses.java  |  73 ++
+ app/src/main/AndroidManifest.xml              |  53 +-
+ app/src/oculusvrArmDebug/AndroidManifest.xml  |   1 -
+ .../oculusvrArmRelease/AndroidManifest.xml    |   2 -
+ 10 files changed, 1354 insertions(+), 14 deletions(-)
+ create mode 100644 app/src/common/gecko/com/igalia/wolvic/flat/CueEngine.java
+ create mode 100644 app/src/common/gecko/com/igalia/wolvic/flat/CueMainActivity.java
+ create mode 100644 app/src/common/gecko/com/igalia/wolvic/flat/CuePrompts.java
+ create mode 100644 app/src/common/gecko/com/igalia/wolvic/flat/CueVanishActivity.java
+ create mode 100644 app/src/common/gecko/com/igalia/wolvic/flat/CueWindow.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/flat/CueProcesses.java
+
+diff --git a/app/src/common/gecko/com/igalia/wolvic/flat/CueEngine.java b/app/src/common/gecko/com/igalia/wolvic/flat/CueEngine.java
+new file mode 100644
+index 0000000..fb5d88b
+--- /dev/null
++++ b/app/src/common/gecko/com/igalia/wolvic/flat/CueEngine.java
+@@ -0,0 +1,286 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.flat;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.content.pm.ApplicationInfo;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.vanish.Vanish;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.mozilla.geckoview.ContentBlocking;
++import org.mozilla.geckoview.GeckoResult;
++import org.mozilla.geckoview.GeckoRuntime;
++import org.mozilla.geckoview.GeckoRuntimeSettings;
++import org.mozilla.geckoview.WebExtension;
++import org.mozilla.geckoview.WebExtensionController;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * The web engine behind Cue's flat window: one GeckoRuntime for this process, Cue's own interface
++ * (the "cue_ui" built-in extension, built from desktop Cue's src/ui) and Cue's shield.
++ *
++ * The immersive view (VRBrowserActivity) runs in its own process (":vr") with its own Gecko. The
++ * two never run at the same time: handing off to the immersive view ends this process, and leaving
++ * the immersive view opens the flat window again (see CueWindow.openImmersive).
++ */
++public final class CueEngine {
++    static final String TAG = "CueFlat";
++    static final String UI_ID = "ui@cue.nathanielschool.com";
++    static final String UI_URL = "resource://android/assets/extensions/cue_ui/";
++    static final String SHIELD_ID = "shield@cue.nathanielschool.com";
++    static final String SHIELD_URL = "resource://android/assets/extensions/cue_shield/";
++    // The same list and the same place as the immersive view's shield (TrackingProtectionStore),
++    // so a site switched off in one is off in the other.
++    static final String ALLOWED_KEY = "cue_shield_allowed_sites";
++
++    /** Something in a window that wants to hear from the engine. */
++    interface Window {
++        void onUiPort(@NonNull WebExtension.Port port);
++        void onShieldMessage(@NonNull JSONObject message);
++    }
++
++    private static GeckoRuntime sRuntime;
++    private static WebExtension sUi;
++    private static final List<GeckoResult.Consumer<WebExtension>> sUiWaiting = new ArrayList<>();
++    private static final Map<String, Window> sWindows = new HashMap<>();
++    private static WebExtension.Port sShieldPort;
++    private static final List<JSONObject> sShieldQueue = new ArrayList<>();
++    private static Set<String> sVanishAllowed = new HashSet<>();
++    private static boolean sAds = true;
++    private static boolean sDanger = true;
++    private static Context sContext;
++
++    private CueEngine() {}
++
++    static boolean debuggable(Context c) {
++        return (c.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
++    }
++
++    @NonNull
++    static synchronized GeckoRuntime runtime(@NonNull Context context) {
++        if (sRuntime != null) return sRuntime;
++        Context app = context.getApplicationContext();
++        sContext = app;
++        // Only one Gecko may run for this app at a time: the immersive view's goes first.
++        CueProcesses.takeOver(app);
++        // Before Gecko starts: anything a Vanish session left behind after a crash, a forced stop
++        // or a restart of the headset goes.
++        Vanish.sweepAtStartup(app);
++        GeckoRuntimeSettings settings = new GeckoRuntimeSettings.Builder()
++                .configFilePath(writeConfig(app))
++                .consoleOutput(debuggable(app))
++                .debugLogging(debuggable(app))
++                .remoteDebuggingEnabled(false)
++                .aboutConfigEnabled(false)
++                .loginAutofillEnabled(false)
++                .inputAutoZoomEnabled(false)
++                .doubleTapZoomingEnabled(true)
++                .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
++                .contentBlocking(new ContentBlocking.Settings.Builder()
++                        .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
++                        .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
++                        .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
++                        .build())
++                .build();
++        // See RuntimeImpl: build the environment snapshot before Gecko's thread starts.
++        System.getenv();
++        sRuntime = GeckoRuntime.create(app, settings);
++        installExtensions(sRuntime);
++        return sRuntime;
++    }
++
++    /**
++     * Gecko preferences for the flat window: the immersive view's privacy settings (Vanish media in
++     * memory, the system's DNS, WebRTC on the default route only), and no WebXR here: a page that
++     * asks for VR is handed to the immersive view instead (cue_ui's xr.js).
++     */
++    private static String writeConfig(Context c) {
++        File f = new File(c.getFilesDir(), "cue-flat-geckoview-config.yaml");
++        String yaml = "prefs:\n"
++                + "  dom.vr.enabled: false\n"
++                + "  dom.vr.webxr.enabled: false\n"
++                + "  media.webspeech.synth.enabled: false\n"
++                + "  browser.privatebrowsing.forceMediaMemoryCache: true\n"
++                + "  network.trr.mode: 5\n"
++                + "  media.peerconnection.ice.obfuscate_host_addresses: true\n"
++                + "  media.peerconnection.ice.default_address_only: true\n"
++                + "  media.peerconnection.ice.no_host: true\n"
++                + "  browser.safebrowsing.downloads.remote.enabled: false\n"
++                + "  privacy.query_stripping.enabled: true\n"
++                + "  privacy.query_stripping.enabled.pbmode: true\n"
++                + "  dom.security.https_first: true\n"
++                + "  dom.security.https_first_pbm: true\n"
++                + "  toolkit.telemetry.enabled: false\n"
++                + "  datareporting.healthreport.uploadEnabled: false\n";
++        try (FileOutputStream out = new FileOutputStream(f, false)) {
++            out.write(yaml.getBytes(StandardCharsets.UTF_8));
++        } catch (Exception e) {
++            Log.e(TAG, "Could not write the engine settings: " + e);
++        }
++        return f.getAbsolutePath();
++    }
++
++    private static void installExtensions(GeckoRuntime runtime) {
++        WebExtensionController controller = runtime.getWebExtensionController();
++        controller.ensureBuiltIn(UI_URL, UI_ID).accept(ext -> {
++            if (ext == null) return;
++            setUi(ext);
++            // Its content script (xr.js) runs in Vanish tabs too.
++            controller.setAllowedInPrivateBrowsing(ext, true).accept(e2 -> { if (e2 != null) setUi(e2); },
++                    e -> Log.e(TAG, "Cue's interface could not be allowed in Vanish: " + e));
++        }, e -> Log.e(TAG, "Cue's interface did not install: " + e));
++
++        controller.ensureBuiltIn(SHIELD_URL, SHIELD_ID).accept(ext -> {
++            if (ext == null) return;
++            ext.setMessageDelegate(SHIELD_DELEGATE, "cueShield");
++            // Without this Gecko keeps every extension out of private tabs, and Vanish would be
++            // the one place with no ad blocking and no warning about dangerous sites.
++            controller.setAllowedInPrivateBrowsing(ext, true).accept(e2 -> {
++                if (e2 != null) e2.setMessageDelegate(SHIELD_DELEGATE, "cueShield");
++            }, e -> Log.e(TAG, "The shield could not be allowed in Vanish: " + e));
++        }, e -> Log.e(TAG, "The shield did not install: " + e));
++    }
++
++    private static synchronized void setUi(WebExtension ext) {
++        sUi = ext;
++        List<GeckoResult.Consumer<WebExtension>> waiting = new ArrayList<>(sUiWaiting);
++        sUiWaiting.clear();
++        for (GeckoResult.Consumer<WebExtension> c : waiting) c.accept(ext);
++    }
++
++    /** Runs when Cue's interface extension is installed (at once if it already is). */
++    static synchronized void whenUi(GeckoResult.Consumer<WebExtension> c) {
++        if (sUi != null) c.accept(sUi);
++        else sUiWaiting.add(c);
++    }
++
++    static synchronized void register(String portName, @Nullable Window w) {
++        if (w == null) sWindows.remove(portName);
++        else sWindows.put(portName, w);
++    }
++
++    /** The message delegate for one window's interface page, set on that page's own session. */
++    static WebExtension.MessageDelegate uiDelegate(final String portName) {
++        return new WebExtension.MessageDelegate() {
++            @Override
++            public void onConnect(@NonNull WebExtension.Port port) {
++                Window w;
++                synchronized (CueEngine.class) { w = sWindows.get(portName); }
++                if (w != null) w.onUiPort(port);
++                else port.disconnect();
++            }
++        };
++    }
++
++    // ---------------------------------------------------------------- the shield
++    private static final WebExtension.MessageDelegate SHIELD_DELEGATE = new WebExtension.MessageDelegate() {
++        @Override
++        public void onConnect(@NonNull WebExtension.Port port) {
++            synchronized (CueEngine.class) { sShieldPort = port; }
++            port.setDelegate(new WebExtension.PortDelegate() {
++                @Override
++                public void onPortMessage(@NonNull Object message, @NonNull WebExtension.Port p) {
++                    if (!(message instanceof JSONObject)) return;
++                    List<Window> all;
++                    synchronized (CueEngine.class) { all = new ArrayList<>(sWindows.values()); }
++                    for (Window w : all) w.onShieldMessage((JSONObject) message);
++                }
++
++                @Override
++                public void onDisconnect(@NonNull WebExtension.Port p) {
++                    synchronized (CueEngine.class) { if (sShieldPort == p) sShieldPort = null; }
++                }
++            });
++            try {
++                port.postMessage(new JSONObject().put("type", "init").put("allow", new JSONArray(allowed())));
++                port.postMessage(switchesMessage());
++                for (String h : sVanishAllowed) port.postMessage(new JSONObject().put("type", "allow").put("host", h).put("allowed", true).put("private", true));
++            } catch (Exception e) {
++                Log.e(TAG, "shield init: " + e);
++            }
++            List<JSONObject> queued;
++            synchronized (CueEngine.class) { queued = new ArrayList<>(sShieldQueue); sShieldQueue.clear(); }
++            for (JSONObject m : queued) port.postMessage(m);
++        }
++    };
++
++    private static SharedPreferences prefs() {
++        return sContext.getSharedPreferences(sContext.getPackageName() + "_preferences", Context.MODE_PRIVATE);
++    }
++
++    static synchronized Set<String> allowed() {
++        if (sContext == null) return new HashSet<>();
++        return new HashSet<>(prefs().getStringSet(ALLOWED_KEY, new HashSet<>()));
++    }
++
++    static synchronized Set<String> vanishAllowed() {
++        return new HashSet<>(sVanishAllowed);
++    }
++
++    private static void shieldSend(JSONObject m) {
++        WebExtension.Port p;
++        synchronized (CueEngine.class) {
++            p = sShieldPort;
++            if (p == null) { sShieldQueue.add(m); return; }
++        }
++        p.postMessage(m);
++    }
++
++    /** Switches the shield off (allowed = true) or back on for one site. */
++    static void allow(String host, boolean allowedHere, boolean vanish) {
++        host = host.toLowerCase(Locale.ROOT);
++        if (host.startsWith("www.")) host = host.substring(4);
++        if (host.isEmpty()) return;
++        synchronized (CueEngine.class) {
++            if (vanish) {
++                if (allowedHere) sVanishAllowed.add(host); else sVanishAllowed.remove(host);
++            } else {
++                Set<String> set = allowed();
++                if (allowedHere) set.add(host); else set.remove(host);
++                prefs().edit().putStringSet(ALLOWED_KEY, set).apply();
++            }
++        }
++        try {
++            shieldSend(new JSONObject().put("type", "allow").put("host", host).put("allowed", allowedHere).put("private", vanish));
++        } catch (Exception ignored) {}
++    }
++
++    /** Vanish ended: forget every site switched off there. */
++    static void vanishEnded() {
++        synchronized (CueEngine.class) { sVanishAllowed.clear(); }
++        try { shieldSend(new JSONObject().put("type", "vanishEnded")); } catch (Exception ignored) {}
++    }
++
++    /** Settings > Shield: ads and trackers, and the dangerous-site warning, each on or off. */
++    static void switches(boolean ads, boolean danger) {
++        synchronized (CueEngine.class) { sAds = ads; sDanger = danger; }
++        shieldSend(switchesMessage());
++    }
++
++    private static JSONObject switchesMessage() {
++        try {
++            return new JSONObject().put("type", "switches").put("ads", sAds).put("danger", sDanger);
++        } catch (Exception e) {
++            return new JSONObject();
++        }
++    }
++}
+diff --git a/app/src/common/gecko/com/igalia/wolvic/flat/CueMainActivity.java b/app/src/common/gecko/com/igalia/wolvic/flat/CueMainActivity.java
+new file mode 100644
+index 0000000..cc18dae
+--- /dev/null
++++ b/app/src/common/gecko/com/igalia/wolvic/flat/CueMainActivity.java
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.flat;
++
++/** Cue's main window on the Quest: the app's launcher entry, a flat 2D panel. */
++public class CueMainActivity extends CueWindow {
++    @Override protected boolean isVanish() { return false; }
++    @Override protected String pagePath() { return "src/ui/index.html"; }
++    @Override protected String portName() { return "cueMain"; }
++}
+diff --git a/app/src/common/gecko/com/igalia/wolvic/flat/CuePrompts.java b/app/src/common/gecko/com/igalia/wolvic/flat/CuePrompts.java
+new file mode 100644
+index 0000000..cee2525
+--- /dev/null
++++ b/app/src/common/gecko/com/igalia/wolvic/flat/CuePrompts.java
+@@ -0,0 +1,187 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.flat;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.text.InputType;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import org.mozilla.geckoview.AllowOrDeny;
++import org.mozilla.geckoview.GeckoResult;
++import org.mozilla.geckoview.GeckoSession;
++import org.mozilla.geckoview.GeckoSession.PromptDelegate;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** A page's alert(), confirm(), prompt(), sign-in box, select list and "leave page?" question. */
++final class CuePrompts implements PromptDelegate {
++    private final Activity mActivity;
++    @Nullable private final Object mTab;
++
++    CuePrompts(Activity activity, @Nullable Object tab) {
++        mActivity = activity;
++        mTab = tab;
++    }
++
++    private AlertDialog.Builder dialog(@Nullable String title, @Nullable String message) {
++        AlertDialog.Builder b = new AlertDialog.Builder(mActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert);
++        if (title != null && !title.isEmpty()) b.setTitle(title);
++        if (message != null && !message.isEmpty()) b.setMessage(message);
++        return b;
++    }
++
++    private boolean gone() {
++        return mActivity.isFinishing() || mActivity.isDestroyed();
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onAlertPrompt(@NonNull GeckoSession session, @NonNull AlertPrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.dismiss());
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        dialog(prompt.title, prompt.message)
++                .setPositiveButton(android.R.string.ok, (d, w) -> r.complete(prompt.dismiss()))
++                .setOnCancelListener(d -> r.complete(prompt.dismiss()))
++                .show();
++        return r;
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onButtonPrompt(@NonNull GeckoSession session, @NonNull ButtonPrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.dismiss());
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        dialog(prompt.title, prompt.message)
++                .setPositiveButton(android.R.string.ok, (d, w) -> r.complete(prompt.confirm(ButtonPrompt.Type.POSITIVE)))
++                .setNegativeButton(android.R.string.cancel, (d, w) -> r.complete(prompt.confirm(ButtonPrompt.Type.NEGATIVE)))
++                .setOnCancelListener(d -> r.complete(prompt.dismiss()))
++                .show();
++        return r;
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onTextPrompt(@NonNull GeckoSession session, @NonNull TextPrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.dismiss());
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        EditText input = new EditText(mActivity);
++        input.setSingleLine(true);
++        if (prompt.defaultValue != null) input.setText(prompt.defaultValue);
++        dialog(prompt.title, prompt.message)
++                .setView(input)
++                .setPositiveButton(android.R.string.ok, (d, w) -> r.complete(prompt.confirm(input.getText().toString())))
++                .setNegativeButton(android.R.string.cancel, (d, w) -> r.complete(prompt.dismiss()))
++                .setOnCancelListener(d -> r.complete(prompt.dismiss()))
++                .show();
++        return r;
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onAuthPrompt(@NonNull GeckoSession session, @NonNull AuthPrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.dismiss());
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        LinearLayout box = new LinearLayout(mActivity);
++        box.setOrientation(LinearLayout.VERTICAL);
++        int pad = Math.round(16 * mActivity.getResources().getDisplayMetrics().density);
++        box.setPadding(pad, 0, pad, 0);
++        EditText user = new EditText(mActivity);
++        user.setHint("User name");
++        user.setSingleLine(true);
++        if (prompt.authOptions.username != null) user.setText(prompt.authOptions.username);
++        EditText pass = new EditText(mActivity);
++        pass.setHint("Password");
++        pass.setSingleLine(true);
++        pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        boolean onlyPassword = (prompt.authOptions.flags & AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0;
++        if (!onlyPassword) box.addView(user);
++        box.addView(pass);
++        dialog(prompt.title, prompt.message)
++                .setView(box)
++                .setPositiveButton("Sign in", (d, w) -> r.complete(onlyPassword
++                        ? prompt.confirm(pass.getText().toString())
++                        : prompt.confirm(user.getText().toString(), pass.getText().toString())))
++                .setNegativeButton(android.R.string.cancel, (d, w) -> r.complete(prompt.dismiss()))
++                .setOnCancelListener(d -> r.complete(prompt.dismiss()))
++                .show();
++        return r;
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onChoicePrompt(@NonNull GeckoSession session, @NonNull ChoicePrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.dismiss());
++        final List<ChoicePrompt.Choice> flat = new ArrayList<>();
++        flatten(prompt.choices, flat);
++        final String[] labels = new String[flat.size()];
++        final boolean[] checked = new boolean[flat.size()];
++        for (int i = 0; i < flat.size(); i++) {
++            labels[i] = flat.get(i).label;
++            checked[i] = flat.get(i).selected;
++        }
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        AlertDialog.Builder b = dialog(prompt.title, null);
++        if (prompt.type == ChoicePrompt.Type.MULTIPLE) {
++            b.setMultiChoiceItems(labels, checked, (d, which, on) -> checked[which] = on)
++                    .setPositiveButton(android.R.string.ok, (d, w) -> {
++                        List<String> ids = new ArrayList<>();
++                        for (int i = 0; i < flat.size(); i++) if (checked[i]) ids.add(flat.get(i).id);
++                        r.complete(prompt.confirm(ids.toArray(new String[0])));
++                    })
++                    .setNegativeButton(android.R.string.cancel, (d, w) -> r.complete(prompt.dismiss()));
++        } else {
++            b.setItems(labels, (d, which) -> r.complete(prompt.confirm(flat.get(which).id)));
++        }
++        b.setOnCancelListener(d -> r.complete(prompt.dismiss())).show();
++        return r;
++    }
++
++    private static void flatten(ChoicePrompt.Choice[] choices, List<ChoicePrompt.Choice> out) {
++        if (choices == null) return;
++        for (ChoicePrompt.Choice c : choices) {
++            if (c.items != null) flatten(c.items, out);
++            else if (!c.separator && !c.disabled) out.add(c);
++        }
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onBeforeUnloadPrompt(@NonNull GeckoSession session, @NonNull BeforeUnloadPrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW));
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        dialog("Leave this page?", "Changes you made may not be saved.")
++                .setPositiveButton("Leave", (d, w) -> r.complete(prompt.confirm(AllowOrDeny.ALLOW)))
++                .setNegativeButton("Stay", (d, w) -> r.complete(prompt.confirm(AllowOrDeny.DENY)))
++                .setOnCancelListener(d -> r.complete(prompt.confirm(AllowOrDeny.DENY)))
++                .show();
++        return r;
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onRepostConfirmPrompt(@NonNull GeckoSession session, @NonNull RepostConfirmPrompt prompt) {
++        if (gone()) return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY));
++        GeckoResult<PromptResponse> r = new GeckoResult<>();
++        dialog("Send the form again?", "This page asks to send what you typed again.")
++                .setPositiveButton("Send again", (d, w) -> r.complete(prompt.confirm(AllowOrDeny.ALLOW)))
++                .setNegativeButton(android.R.string.cancel, (d, w) -> r.complete(prompt.confirm(AllowOrDeny.DENY)))
++                .setOnCancelListener(d -> r.complete(prompt.confirm(AllowOrDeny.DENY)))
++                .show();
++        return r;
++    }
++
++    @Nullable
++    @Override
++    public GeckoResult<PromptResponse> onPopupPrompt(@NonNull GeckoSession session, @NonNull PopupPrompt prompt) {
++        // Pop-ups a page opens without a click are blocked, as in desktop Cue.
++        return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY));
++    }
++}
+diff --git a/app/src/common/gecko/com/igalia/wolvic/flat/CueVanishActivity.java b/app/src/common/gecko/com/igalia/wolvic/flat/CueVanishActivity.java
+new file mode 100644
+index 0000000..e9b63ee
+--- /dev/null
++++ b/app/src/common/gecko/com/igalia/wolvic/flat/CueVanishActivity.java
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.flat;
++
++/**
++ * The Vanish window: desktop Cue's vanish.html in its own panel. Every tab is private (GeckoView
++ * private mode: nothing written to disk), the window is kept out of screenshots and casting, and
++ * closing it ends Vanish.
++ */
++public class CueVanishActivity extends CueWindow {
++    @Override protected boolean isVanish() { return true; }
++    @Override protected String pagePath() { return "src/ui/vanish.html"; }
++    @Override protected String portName() { return "cueVanish"; }
++}
+diff --git a/app/src/common/gecko/com/igalia/wolvic/flat/CueWindow.java b/app/src/common/gecko/com/igalia/wolvic/flat/CueWindow.java
+new file mode 100644
+index 0000000..a31e98e
+--- /dev/null
++++ b/app/src/common/gecko/com/igalia/wolvic/flat/CueWindow.java
+@@ -0,0 +1,732 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.flat;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.ContentValues;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Bitmap;
++import android.graphics.Color;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Environment;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.MediaStore;
++import android.util.Base64;
++import android.util.Log;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.WindowManager;
++import android.webkit.MimeTypeMap;
++import android.widget.FrameLayout;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.vanish.Vanish;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.mozilla.geckoview.AllowOrDeny;
++import org.mozilla.geckoview.GeckoResult;
++import org.mozilla.geckoview.GeckoRuntime;
++import org.mozilla.geckoview.GeckoSession;
++import org.mozilla.geckoview.GeckoSessionSettings;
++import org.mozilla.geckoview.GeckoView;
++import org.mozilla.geckoview.MediaSession;
++import org.mozilla.geckoview.WebExtension;
++import org.mozilla.geckoview.WebResponse;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * A Cue window on the Quest: Cue's own interface (desktop Cue's src/ui, loaded from the cue_ui
++ * built-in extension) fills the window, and each tab is a GeckoView laid over it exactly where
++ * desktop Cue puts its page views. The interface page talks to this class over one native port,
++ * in place of Electron's ipcRenderer (see quest/flat/ui/host.js in the Cue repository).
++ *
++ * CueMainActivity is the main window; CueVanishActivity is the Vanish window, whose tabs are all
++ * private and which ends Vanish when it closes.
++ */
++public abstract class CueWindow extends Activity implements CueEngine.Window {
++    static final String TAG = CueEngine.TAG;
++    private static final int NATIVE_IDS = 1_000_000;
++
++    protected abstract boolean isVanish();
++    protected abstract String pagePath();
++    protected abstract String portName();
++
++    final Handler mHandler = new Handler(Looper.getMainLooper());
++    GeckoRuntime mRuntime;
++    FrameLayout mRoot;
++    FrameLayout mTabsLayer;
++    GeckoView mUiView;
++    GeckoSession mUiSession;
++    WebExtension.Port mPort;
++    final List<JSONObject> mOutbox = new ArrayList<>();
++    final Map<Integer, Tab> mTabs = new HashMap<>();
++    int mNextId = NATIVE_IDS;
++    JSONArray mPanes = new JSONArray();
++    float mDpr = 1f;
++    boolean mOverlay;
++    int mActiveId = -1;
++    Tab mFullscreen;
++    boolean mMasterMuted;
++
++    // ---------------------------------------------------------------- lifecycle
++    @Override
++    protected void onCreate(@Nullable Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        if (isVanish()) {
++            // Keep Vanish out of screenshots, recordings, casting and the task preview.
++            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
++            if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
++        }
++        mRuntime = CueEngine.runtime(this);
++        mRoot = new FrameLayout(this);
++        mRoot.setBackgroundColor(isVanish() ? Color.rgb(11, 11, 13) : Color.rgb(227, 230, 233));
++        mUiView = new GeckoView(this);
++        mUiView.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
++        mRoot.addView(mUiView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        mTabsLayer = new FrameLayout(this);
++        mRoot.addView(mTabsLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        setContentView(mRoot);
++        CueEngine.register(portName(), this);
++        CueEngine.whenUi(this::loadUi);
++    }
++
++    private void loadUi(WebExtension ext) {
++        if (isFinishing() || isDestroyed() || mUiSession != null) return;
++        mUiSession = new GeckoSession(new GeckoSessionSettings.Builder()
++                .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
++                .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
++                .build());
++        mUiSession.getWebExtensionController().setMessageDelegate(ext, CueEngine.uiDelegate(portName()), portName());
++        mUiSession.setPromptDelegate(new CuePrompts(this, null));
++        mUiSession.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
++            @Override
++            public GeckoResult<AllowOrDeny> onLoadRequest(@NonNull GeckoSession session, @NonNull LoadRequest request) {
++                // The interface itself never navigates away; a link in it opens as a tab.
++                if (request.uri.startsWith(ext.metaData.baseUrl) || request.uri.startsWith("about:")) return GeckoResult.allow();
++                emit(obj("t", "open", "url", request.uri));
++                return GeckoResult.deny();
++            }
++        });
++        mUiSession.open(mRuntime);
++        mUiView.setSession(mUiSession);
++        mUiSession.loadUri(ext.metaData.baseUrl + pagePath());
++    }
++
++    @Override
++    protected void onNewIntent(Intent intent) {
++        super.onNewIntent(intent);
++        String url = intentUrl(intent);
++        if (url != null) emit(obj("t", "open", "url", url));
++    }
++
++    /** The page another app handed to Cue (a link, a share), or null. */
++    @Nullable
++    static String intentUrl(@Nullable Intent intent) {
++        if (intent == null) return null;
++        String url = null;
++        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) url = intent.getData().toString();
++        else if (Intent.ACTION_SEND.equals(intent.getAction())) {
++            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
++            if (text != null) {
++                int i = text.indexOf("https://");
++                if (i < 0) i = text.indexOf("http://");
++                if (i >= 0) url = text.substring(i).split("\\s")[0];
++            }
++        }
++        if (url == null) url = intent.getStringExtra("url");
++        if (url != null && !url.startsWith("http://") && !url.startsWith("https://")) return null;
++        return url;
++    }
++
++    @Override
++    protected void onDestroy() {
++        CueEngine.register(portName(), null);
++        for (Tab t : new ArrayList<>(mTabs.values())) t.close();
++        mTabs.clear();
++        if (mUiSession != null) mUiSession.close();
++        if (isVanish()) {
++            CueEngine.vanishEnded();
++            Vanish.afterEnd(this);
++        }
++        super.onDestroy();
++    }
++
++    @Override
++    public void onBackPressed() {
++        if (mFullscreen != null) { mFullscreen.session.exitFullScreen(); return; }
++        if (mOverlay) { emit(obj("t", "key", "key", "Escape")); return; }
++        Tab a = mTabs.get(mActiveId);
++        if (a != null && a.canBack) { a.session.goBack(); return; }
++        if (isVanish()) { finish(); return; }
++        moveTaskToBack(true);
++    }
++
++    // ---------------------------------------------------------------- the port to Cue's interface
++    @Override
++    public void onUiPort(@NonNull WebExtension.Port port) {
++        mHandler.post(() -> {
++            mPort = port;
++            port.setDelegate(new WebExtension.PortDelegate() {
++                @Override
++                public void onPortMessage(@NonNull Object message, @NonNull WebExtension.Port p) {
++                    if (message instanceof JSONObject) {
++                        try { handle((JSONObject) message); }
++                        catch (Exception e) { Log.e(TAG, "Message from the interface failed: " + e, e); }
++                    }
++                }
++
++                @Override
++                public void onDisconnect(@NonNull WebExtension.Port p) {
++                    if (mPort == p) mPort = null;
++                }
++            });
++            List<JSONObject> out = new ArrayList<>(mOutbox);
++            mOutbox.clear();
++            for (JSONObject m : out) port.postMessage(m);
++        });
++    }
++
++    void emit(JSONObject m) {
++        if (mPort == null) { mOutbox.add(m); return; }
++        mPort.postMessage(m);
++    }
++
++    static JSONObject obj(Object... kv) {
++        JSONObject o = new JSONObject();
++        try {
++            for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1] == null ? JSONObject.NULL : kv[i + 1]);
++        } catch (Exception ignored) {}
++        return o;
++    }
++
++    void reply(JSONObject m, Object value) {
++        if (!m.has("rq")) return;
++        emit(obj("t", "reply", "rq", m.optInt("rq"), "value", value));
++    }
++
++    private void handle(JSONObject m) throws Exception {
++        String t = m.optString("t");
++        switch (t) {
++            case "hello": {
++                mNextId = Math.max(NATIVE_IDS, m.optInt("maxId", 0) + 1);
++                JSONObject v = new JSONObject();
++                v.put("allowed", new JSONArray(CueEngine.allowed()));
++                v.put("vanishAllowed", new JSONArray(CueEngine.vanishAllowed()));
++                v.put("debuggable", CueEngine.debuggable(this));
++                // A link handed to Cue by another app, waiting since the window opened.
++                String open = intentUrl(getIntent());
++                if (open != null) v.put("open", open);
++                setIntent(new Intent());
++                reply(m, v);
++                break;
++            }
++            case "tab": tabCommand(m); break;
++            case "layout": layout(m); break;
++            case "capture": capture(m); break;
++            case "shield":
++                if ("switches".equals(m.optString("op"))) CueEngine.switches(m.optBoolean("ads", true), m.optBoolean("danger", true));
++                else CueEngine.allow(m.optString("host"), m.optBoolean("allowed"), isVanish() || m.optBoolean("priv"));
++                break;
++            case "vr": openImmersive(m.optString("url")); break;
++            case "vanish": {
++                if ("end".equals(m.optString("op"))) { finish(); break; }
++                Intent i = new Intent(this, CueVanishActivity.class);
++                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
++                if (m.has("url")) i.putExtra("url", m.optString("url"));
++                startActivity(i);
++                break;
++            }
++            case "mastermute":
++                mMasterMuted = m.optBoolean("on");
++                for (Tab x : mTabs.values()) x.applyMute();
++                break;
++            case "copy": {
++                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
++                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Cue", m.optString("text")));
++                break;
++            }
++            case "clear": {
++                // A folder was removed: its sign-ins and site data go with it.
++                String ctx = m.optString("ctx", "");
++                if (!ctx.isEmpty()) mRuntime.getStorageController().clearDataForSessionContext(ctx);
++                break;
++            }
++            default: Log.w(TAG, "Unknown message from the interface: " + t);
++        }
++    }
++
++    // ---------------------------------------------------------------- tabs
++    final class Tab {
++        final int id;
++        final boolean priv;
++        final String ctx;
++        final GeckoSession session;
++        GeckoView view;
++        String url = "";
++        boolean canBack, canFwd, muted, playing;
++        MediaSession media;
++
++        Tab(int id, boolean priv, String ctx, boolean open) {
++            this.id = id;
++            this.priv = priv;
++            this.ctx = ctx;
++            GeckoSessionSettings.Builder b = new GeckoSessionSettings.Builder()
++                    .usePrivateMode(priv)
++                    .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
++                    .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP)
++                    .suspendMediaWhenInactive(false);
++            if (!priv && ctx != null && !ctx.isEmpty()) b.contextId(ctx);
++            session = new GeckoSession(b.build());
++            delegates();
++            if (open) session.open(mRuntime);
++        }
++
++        void ev(String name, Object... kv) {
++            JSONObject o = obj(kv);
++            try { o.put("t", "tab"); o.put("id", id); o.put("ev", name); } catch (Exception ignored) {}
++            emit(o);
++        }
++
++        void applyMute() {
++            if (media != null) media.muteAudio(muted || mMasterMuted);
++        }
++
++        GeckoView view() {
++            if (view == null) {
++                view = new GeckoView(CueWindow.this);
++                view.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW);
++                view.setSession(session);
++                view.setVisibility(View.GONE);
++                mTabsLayer.addView(view, new FrameLayout.LayoutParams(1, 1));
++            }
++            return view;
++        }
++
++        void close() {
++            if (view != null) { view.releaseSession(); mTabsLayer.removeView(view); view = null; }
++            session.close();
++        }
++
++        private void delegates() {
++            CueEngine.whenUi(ext -> session.getWebExtensionController().setMessageDelegate(ext, new WebExtension.MessageDelegate() {
++                @Nullable
++                @Override
++                public GeckoResult<Object> onMessage(@NonNull String nativeApp, @NonNull Object message, @NonNull WebExtension.MessageSender sender) {
++                    // xr.js: the page asked for VR. The interface decides (Vanish stays out of it).
++                    if (message instanceof JSONObject) ev("xr", "url", ((JSONObject) message).optString("url", url));
++                    return GeckoResult.fromValue(true);
++                }
++            }, "cueXr"));
++            session.setPromptDelegate(new CuePrompts(CueWindow.this, this));
++            session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
++                @Override
++                public void onLocationChange(@NonNull GeckoSession s, @Nullable String u, @NonNull List<GeckoSession.PermissionDelegate.ContentPermission> perms, @NonNull Boolean gesture) {
++                    url = u == null ? "" : u;
++                    ev("url", "url", url);
++                }
++
++                @Override
++                public void onCanGoBack(@NonNull GeckoSession s, boolean b) { canBack = b; ev("nav", "back", canBack, "fwd", canFwd); }
++
++                @Override
++                public void onCanGoForward(@NonNull GeckoSession s, boolean b) { canFwd = b; ev("nav", "back", canBack, "fwd", canFwd); }
++
++                @Nullable
++                @Override
++                public GeckoResult<AllowOrDeny> onLoadRequest(@NonNull GeckoSession s, @NonNull LoadRequest r) {
++                    String scheme = Uri.parse(r.uri).getScheme();
++                    scheme = scheme == null ? "" : scheme.toLowerCase(Locale.ROOT);
++                    switch (scheme) {
++                        case "http": case "https": case "about": case "data": case "blob": case "moz-extension": case "resource": case "javascript": case "file":
++                            return GeckoResult.allow();
++                        default:
++                            // mailto:, intent:, market: and the like belong to other apps.
++                            openElsewhere(r.uri);
++                            return GeckoResult.deny();
++                    }
++                }
++
++                @Nullable
++                @Override
++                public GeckoResult<GeckoSession> onNewSession(@NonNull GeckoSession s, @NonNull String uri) {
++                    // window.open and target=_blank: a new tab in the same folder, unopened as
++                    // GeckoView requires (it opens it as the page's own window).
++                    Tab child = new Tab(mNextId++, priv, ctx, false);
++                    child.url = uri;
++                    mTabs.put(child.id, child);
++                    child.ev("spawned", "opener", id, "url", uri);
++                    return GeckoResult.fromValue(child.session);
++                }
++
++                @Nullable
++                @Override
++                public GeckoResult<String> onLoadError(@NonNull GeckoSession s, @Nullable String uri, @NonNull org.mozilla.geckoview.WebRequestError error) {
++                    return null;
++                }
++            });
++            session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
++                @Override
++                public void onPageStart(@NonNull GeckoSession s, @NonNull String u) { ev("loading", "on", true); }
++
++                @Override
++                public void onPageStop(@NonNull GeckoSession s, boolean ok) { ev("loading", "on", false); }
++            });
++            session.setContentDelegate(new GeckoSession.ContentDelegate() {
++                @Override
++                public void onTitleChange(@NonNull GeckoSession s, @Nullable String title) { ev("title", "title", title == null ? "" : title); }
++
++                @Override
++                public void onCloseRequest(@NonNull GeckoSession s) { ev("close"); }
++
++                @Override
++                public void onFullScreen(@NonNull GeckoSession s, boolean on) { fullscreen(Tab.this, on); }
++
++                @Override
++                public void onCrash(@NonNull GeckoSession s) { ev("crash"); s.open(mRuntime); if (!url.isEmpty()) s.loadUri(url); }
++
++                @Override
++                public void onKill(@NonNull GeckoSession s) { ev("crash"); s.open(mRuntime); if (!url.isEmpty()) s.loadUri(url); }
++
++                @Override
++                public void onContextMenu(@NonNull GeckoSession s, int x, int y, @NonNull ContextElement e) { contextMenu(Tab.this, e); }
++
++                @Override
++                public void onExternalResponse(@NonNull GeckoSession s, @NonNull WebResponse r) { download(Tab.this, r); }
++            });
++            session.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
++                @Nullable
++                @Override
++                public GeckoResult<Integer> onContentPermissionRequest(@NonNull GeckoSession s, @NonNull ContentPermission p) {
++                    // Video may start by itself, as in desktop Cue. Location, notifications,
++                    // camera and microphone are not offered on the Quest yet.
++                    if (p.permission == PERMISSION_AUTOPLAY_AUDIBLE || p.permission == PERMISSION_AUTOPLAY_INAUDIBLE
++                            || p.permission == PERMISSION_PERSISTENT_STORAGE || p.permission == PERMISSION_STORAGE_ACCESS
++                            || p.permission == PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
++                        return GeckoResult.fromValue(ContentPermission.VALUE_ALLOW);
++                    }
++                    return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
++                }
++            });
++            session.setMediaSessionDelegate(new MediaSession.Delegate() {
++                @Override
++                public void onActivated(@NonNull GeckoSession s, @NonNull MediaSession ms) { media = ms; applyMute(); }
++
++                @Override
++                public void onDeactivated(@NonNull GeckoSession s, @NonNull MediaSession ms) {
++                    if (media == ms) media = null;
++                    if (playing) { playing = false; ev("media", "playing", false); }
++                }
++
++                @Override
++                public void onPlay(@NonNull GeckoSession s, @NonNull MediaSession ms) { media = ms; applyMute(); playing = true; ev("media", "playing", true); }
++
++                @Override
++                public void onPause(@NonNull GeckoSession s, @NonNull MediaSession ms) { playing = false; ev("media", "playing", false); }
++
++                @Override
++                public void onStop(@NonNull GeckoSession s, @NonNull MediaSession ms) { playing = false; ev("media", "playing", false); }
++            });
++        }
++    }
++
++    private void tabCommand(JSONObject m) {
++        String op = m.optString("op");
++        int id = m.optInt("id", -1);
++        Tab t = mTabs.get(id);
++        switch (op) {
++            case "create": {
++                if (t == null) {
++                    t = new Tab(id, isVanish() || m.optBoolean("priv"), m.optString("ctx", null), true);
++                    mTabs.put(id, t);
++                    if (id >= mNextId) mNextId = id + 1;
++                }
++                t.muted = m.optBoolean("muted", false);
++                String u = m.optString("url", "");
++                if (!u.isEmpty()) { t.url = u; t.session.loadUri(u); }
++                return;
++            }
++            case "load": if (t != null) { t.url = m.optString("url"); t.session.loadUri(t.url); } return;
++            case "back": if (t != null) t.session.goBack(); return;
++            case "forward": if (t != null) t.session.goForward(); return;
++            case "reload": if (t != null) t.session.reload(); return;
++            case "stop": if (t != null) t.session.stop(); return;
++            case "close":
++                if (t != null) {
++                    if (t == mFullscreen) mFullscreen = null;
++                    t.close();
++                    mTabs.remove(id);
++                }
++                if (isVanish() && mTabs.isEmpty() && m.optBoolean("last")) finish();
++                return;
++            case "sleep":
++                // A sleeping tab gives its memory back; the interface keeps its address.
++                if (t != null && id != mActiveId) { t.close(); mTabs.remove(id); }
++                return;
++            case "mute": if (t != null) { t.muted = m.optBoolean("on"); t.applyMute(); } return;
++            case "media":
++                if (t != null && t.media != null) {
++                    String c = m.optString("cmd");
++                    if ("pause".equals(c) || ("toggle".equals(c) && t.playing)) t.media.pause(); else t.media.play();
++                }
++                return;
++            case "find": {
++                if (t == null) return;
++                if (m.optBoolean("stop")) { t.session.getFinder().clear(); return; }
++                String text = m.has("text") && !m.isNull("text") ? m.optString("text") : null;
++                int flags = m.optBoolean("back") ? GeckoSession.FINDER_FIND_BACKWARDS : 0;
++                final Tab ft = t;
++                t.session.getFinder().find(text, flags).accept(r -> {
++                    if (r != null) ft.ev("find", "total", r.total, "current", r.current);
++                }, e -> ft.ev("find", "total", 0, "current", 0));
++                return;
++            }
++            case "focus": if (t != null && t.view != null) t.view.requestFocus(); return;
++            default: Log.w(TAG, "Unknown tab command " + op);
++        }
++    }
++
++    // ---------------------------------------------------------------- where the tabs are drawn
++    private void layout(JSONObject m) {
++        mPanes = m.optJSONArray("panes");
++        if (mPanes == null) mPanes = new JSONArray();
++        mDpr = (float) m.optDouble("dpr", mDpr);
++        mOverlay = m.optBoolean("overlay");
++        mActiveId = m.optInt("active", -1);
++        applyLayout();
++    }
++
++    private void applyLayout() {
++        Map<Integer, JSONObject> shown = new HashMap<>();
++        for (int i = 0; i < mPanes.length(); i++) {
++            JSONObject p = mPanes.optJSONObject(i);
++            if (p != null) shown.put(p.optInt("id"), p);
++        }
++        for (Tab t : mTabs.values()) {
++            JSONObject p = shown.get(t.id);
++            if (mFullscreen != null) {
++                if (t == mFullscreen) {
++                    GeckoView v = t.view();
++                    v.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++                    v.setVisibility(View.VISIBLE);
++                    t.session.setActive(true);
++                } else if (t.view != null) t.view.setVisibility(View.GONE);
++                continue;
++            }
++            if (p == null) {
++                if (t.view != null) t.view.setVisibility(View.GONE);
++                // Hidden tabs keep playing (suspendMediaWhenInactive is off) but stop painting.
++                if (t.view != null) t.session.setActive(false);
++                continue;
++            }
++            GeckoView v = t.view();
++            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
++                    Math.max(1, Math.round((float) p.optDouble("w") * mDpr)),
++                    Math.max(1, Math.round((float) p.optDouble("h") * mDpr)));
++            lp.leftMargin = Math.round((float) p.optDouble("x") * mDpr);
++            lp.topMargin = Math.round((float) p.optDouble("y") * mDpr);
++            v.setLayoutParams(lp);
++            v.setVisibility(View.VISIBLE);
++            t.session.setActive(true);
++        }
++        // The interface's menus and sheets sit over the page, as they do on the Mac. The page
++        // underneath is shown as a still picture (see "capture"), so the menu has something to
++        // sit on while the interface is on top.
++        if (mOverlay && mFullscreen == null) mUiView.bringToFront();
++        else mTabsLayer.bringToFront();
++        mRoot.requestLayout();
++        mRoot.invalidate();
++    }
++
++    private void fullscreen(Tab t, boolean on) {
++        mFullscreen = on ? t : (mFullscreen == t ? null : mFullscreen);
++        t.ev("fullscreen", "on", on);
++        applyLayout();
++    }
++
++    /** A still picture of the tabs on show, for the interface to draw under its menus. */
++    private void capture(JSONObject m) {
++        JSONArray ids = m.optJSONArray("ids");
++        final JSONObject out = new JSONObject();
++        final int n = ids == null ? 0 : ids.length();
++        if (n == 0) { reply(m, out); return; }
++        final int[] left = {n};
++        for (int i = 0; i < n; i++) {
++            final Tab t = mTabs.get(ids.optInt(i));
++            if (t == null || t.view == null || t.view.getVisibility() != View.VISIBLE) {
++                if (--left[0] == 0) reply(m, out);
++                continue;
++            }
++            t.view.capturePixels().accept(bmp -> {
++                try {
++                    if (bmp != null) {
++                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++                        bmp.compress(Bitmap.CompressFormat.JPEG, 72, bytes);
++                        out.put(String.valueOf(t.id), "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
++                    }
++                } catch (Exception ignored) {}
++                if (--left[0] == 0) reply(m, out);
++            }, e -> { if (--left[0] == 0) reply(m, out); });
++        }
++    }
++
++    // ---------------------------------------------------------------- the immersive view
++    /**
++     * Hands a page to the immersive view (Wolvic's VRBrowserActivity, in the ":vr" process) for
++     * WebXR and 180/360 video. That view starts its own Gecko, which ends this process first
++     * (CueProcesses.takeOver); leaving it opens this window again, tabs and all.
++     */
++    void openImmersive(String url) {
++        Intent i = new Intent();
++        i.setClassName(this, "com.igalia.wolvic.VRBrowserActivity");
++        if (url != null && !url.isEmpty()) i.setData(Uri.parse(url));
++        i.putExtra("hide_whats_new", true);
++        i.putExtra(CueProcesses.EXTRA_FROM_FLAT, true);
++        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        startActivity(i);
++    }
++
++    void openElsewhere(String uri) {
++        try {
++            Intent i = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
++            i.addCategory(Intent.CATEGORY_BROWSABLE);
++            i.setComponent(null);
++            i.setSelector(null);
++            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            startActivity(i);
++        } catch (Exception e) {
++            emit(obj("t", "toast", "text", "No app on this headset opens that link."));
++        }
++    }
++
++    // ---------------------------------------------------------------- long press on a page
++    void contextMenu(Tab t, GeckoSession.ContentDelegate.ContextElement e) {
++        final List<String> labels = new ArrayList<>();
++        final List<Runnable> runs = new ArrayList<>();
++        final String link = e.linkUri;
++        final String src = e.srcUri;
++        if (link != null && !link.isEmpty()) {
++            labels.add("Open link in new tab");
++            runs.add(() -> emit(obj("t", "open", "url", link, "from", t.id, "background", true)));
++            if (!isVanish()) {
++                labels.add("Open link in Vanish");
++                runs.add(() -> emit(obj("t", "open", "url", link, "vanish", true)));
++            }
++            labels.add("Copy link");
++            runs.add(() -> copy(link));
++        }
++        if (src != null && !src.isEmpty() && e.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE) {
++            labels.add("Open image in new tab");
++            runs.add(() -> emit(obj("t", "open", "url", src, "from", t.id, "background", true)));
++            labels.add("Copy image address");
++            runs.add(() -> copy(src));
++        }
++        if (src != null && !src.isEmpty() && e.type == GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO && !isVanish()) {
++            labels.add("Watch in the immersive view");
++            runs.add(() -> emit(obj("t", "tab", "id", t.id, "ev", "xr", "url", t.url)));
++        }
++        if (labels.isEmpty()) return;
++        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
++                .setItems(labels.toArray(new String[0]), (d, which) -> runs.get(which).run())
++                .show();
++    }
++
++    private void copy(String text) {
++        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
++        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Cue", text));
++        emit(obj("t", "toast", "text", "Copied"));
++    }
++
++    // ---------------------------------------------------------------- downloads
++    /**
++     * Saves a download to the headset's Downloads folder. In Vanish it asks first, because the
++     * file stays on the headset after Vanish ends.
++     */
++    void download(Tab t, WebResponse r) {
++        final String name = fileName(r);
++        if (r.body == null) return;
++        if (isVanish()) {
++            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
++                    .setTitle("Download " + name + "?")
++                    .setMessage("The file is saved in Downloads and stays on this headset after Vanish ends.")
++                    .setPositiveButton("Download", (d, w) -> save(r, name))
++                    .setNegativeButton("Cancel", (d, w) -> { try { r.body.close(); } catch (Exception ignored) {} })
++                    .show();
++        } else save(r, name);
++    }
++
++    private void save(WebResponse r, String name) {
++        emit(obj("t", "toast", "text", "Downloading " + name));
++        final Context app = getApplicationContext();
++        new Thread(() -> {
++            boolean ok = false;
++            try (InputStream in = r.body) {
++                ContentValues v = new ContentValues();
++                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
++                String mime = r.headers.get("Content-Type");
++                if (mime == null) mime = r.headers.get("content-type");
++                if (mime != null) v.put(MediaStore.Downloads.MIME_TYPE, mime.split(";")[0].trim());
++                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
++                Uri uri = app.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
++                if (uri != null) {
++                    try (OutputStream out = app.getContentResolver().openOutputStream(uri)) {
++                        byte[] buf = new byte[64 * 1024];
++                        int n;
++                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
++                        ok = true;
++                    }
++                }
++            } catch (Exception e) {
++                Log.e(TAG, "Download failed: " + e);
++            }
++            final boolean done = ok;
++            mHandler.post(() -> emit(obj("t", "toast", "text", done ? name + " is in Downloads" : "The download of " + name + " failed")));
++        }).start();
++    }
++
++    private static String fileName(WebResponse r) {
++        String cd = r.headers.get("Content-Disposition");
++        if (cd == null) cd = r.headers.get("content-disposition");
++        if (cd != null) {
++            java.util.regex.Matcher mm = java.util.regex.Pattern.compile("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(cd);
++            if (mm.find()) {
++                try { return Uri.decode(mm.group(1)).replaceAll("[\\\\/:]", "_"); } catch (Exception ignored) {}
++            }
++        }
++        String last = Uri.parse(r.uri).getLastPathSegment();
++        if (last == null || last.isEmpty()) last = "download";
++        if (!last.contains(".")) {
++            String type = r.headers.get("Content-Type");
++            String ext = type == null ? null : MimeTypeMap.getSingleton().getExtensionFromMimeType(type.split(";")[0].trim());
++            if (ext != null) last += "." + ext;
++        }
++        return last.replaceAll("[\\\\/:]", "_");
++    }
++
++    // ---------------------------------------------------------------- the shield
++    @Override
++    public void onShieldMessage(@NonNull JSONObject message) {
++        if (!"blocked".equals(message.optString("type"))) return;
++        // [{page, private, n}]: blocked requests per page since it loaded, from the shield.
++        mHandler.post(() -> emit(obj("t", "blocked", "list", message.optJSONArray("list"))));
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index cb5d60a..f6b7135 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -289,6 +289,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             return;
+         }
+ 
++        // Cue: the flat window runs its own Gecko on the same profile in the main process; it ends
++        // before this one starts, and comes back when this view closes if it handed us the page.
++        com.igalia.wolvic.flat.CueProcesses.noteImmersiveIntent(getIntent());
++        com.igalia.wolvic.flat.CueProcesses.takeOver(this);
++
+         // Cue: before Gecko starts, remove anything a Vanish session could have left after a crash,
+         // kill or reboot.
+         com.igalia.wolvic.vanish.Vanish.sweepAtStartup(this);
+@@ -737,6 +742,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // Always exit to work around https://github.com/MozillaReality/FirefoxReality/issues/3363
+         finish();
+         killAuxiliaryProcesses();
++        com.igalia.wolvic.flat.CueProcesses.returnToFlat(this);
+         System.exit(0);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/flat/CueProcesses.java b/app/src/common/shared/com/igalia/wolvic/flat/CueProcesses.java
+new file mode 100644
+index 0000000..ad19b04
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/flat/CueProcesses.java
+@@ -0,0 +1,73 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.flat;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.content.Intent;
++import android.os.Process;
++import android.os.SystemClock;
++import android.util.Log;
++
++import java.util.List;
++
++/**
++ * Cue for Quest has two faces: the flat window (com.igalia.wolvic.flat.CueMainActivity, Cue's own
++ * interface, in the app's main process) and the immersive view (VRBrowserActivity, Wolvic, in the
++ * ":vr" process). Each runs its own Gecko on the same profile, so they must never run at once:
++ * whichever starts ends the other first.
++ */
++public final class CueProcesses {
++    private static final String TAG = "CueFlat";
++    /** Set on the intent that hands a page to the immersive view: leaving it reopens the flat window. */
++    public static final String EXTRA_FROM_FLAT = "cue_from_flat";
++    public static final String FLAT_ACTIVITY = "com.igalia.wolvic.flat.CueMainActivity";
++
++    private static volatile boolean sReturnToFlat;
++
++    private CueProcesses() {}
++
++    /** Ends every other process of this app (the other face, and Gecko's helpers) and waits for them. */
++    public static void takeOver(Context context) {
++        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
++        if (am == null) return;
++        int me = Process.myPid();
++        long until = SystemClock.uptimeMillis() + 3000;
++        boolean killed = false;
++        while (true) {
++            List<ActivityManager.RunningAppProcessInfo> list = am.getRunningAppProcesses();
++            boolean others = false;
++            if (list != null) {
++                for (ActivityManager.RunningAppProcessInfo info : list) {
++                    if (info.pid == me || info.uid != Process.myUid()) continue;
++                    others = true;
++                    if (!killed) Log.i(TAG, "Ending " + info.processName + " before starting Gecko here");
++                    Process.killProcess(info.pid);
++                }
++            }
++            killed = true;
++            if (!others || SystemClock.uptimeMillis() > until) return;
++            SystemClock.sleep(60);
++        }
++    }
++
++    /** The immersive view was opened from the flat window. */
++    public static void noteImmersiveIntent(Intent intent) {
++        if (intent != null && intent.getBooleanExtra(EXTRA_FROM_FLAT, false)) sReturnToFlat = true;
++    }
++
++    /** Leaving the immersive view: open the flat window again if that is where it came from. */
++    public static void returnToFlat(Context context) {
++        if (!sReturnToFlat) return;
++        try {
++            Intent i = new Intent();
++            i.setClassName(context, FLAT_ACTIVITY);
++            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            context.startActivity(i);
++        } catch (Exception e) {
++            Log.e(TAG, "Could not reopen the flat window: " + e);
++        }
++    }
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index d3cc7cf..5964ec5 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -26,21 +26,57 @@
+         android:roundIcon="@mipmap/ic_launcher_round"
+         android:supportsRtl="true"
+         android:theme="@style/FxR.Dark">
++        <!-- Cue: the flat window, Cue's own interface in a 2D panel. This is what the headset opens. -->
+         <activity
+-            android:name="com.igalia.wolvic.VRBrowserActivity"
+-            android:launchMode="singleInstance"
++            android:name="com.igalia.wolvic.flat.CueMainActivity"
++            android:label="@string/app_name"
++            android:launchMode="singleTask"
++            android:taskAffinity="${applicationId}.flat"
+             android:exported="true"
+-            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenSize|uiMode|locale|layoutDirection"
+-            android:windowSoftInputMode="stateAlwaysHidden">
+-            <!-- Declares Wolvic as a browser app -->
++            android:resizeableActivity="true"
++            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
++            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|locale|layoutDirection"
++            android:windowSoftInputMode="adjustResize">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++            </intent-filter>
++            <!-- Declares Cue as a browser app -->
+             <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <category android:name="android.intent.category.DEFAULT" />
+-
+                 <data android:scheme="https" />
+                 <data android:scheme="http" />
+             </intent-filter>
++            <intent-filter>
++                <action android:name="android.intent.action.SEND" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <data android:mimeType="text/plain"/>
++            </intent-filter>
++        </activity>
++        <!-- Cue: the Vanish window. Private tabs only, its own panel, gone when it closes. -->
++        <activity
++            android:name="com.igalia.wolvic.flat.CueVanishActivity"
++            android:label="Vanish"
++            android:launchMode="singleTask"
++            android:taskAffinity="${applicationId}.vanish"
++            android:excludeFromRecents="true"
++            android:exported="false"
++            android:resizeableActivity="true"
++            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
++            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|locale|layoutDirection"
++            android:windowSoftInputMode="adjustResize" />
++        <!-- The immersive view (Wolvic), for WebXR and 180/360 video only. It runs in its own
++             process and Gecko; the flat window hands pages to it (see flat/CueProcesses). -->
++        <activity
++            android:name="com.igalia.wolvic.VRBrowserActivity"
++            android:process=":vr"
++            android:taskAffinity="${applicationId}.vr"
++            android:launchMode="singleInstance"
++            android:exported="true"
++            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenSize|uiMode|locale|layoutDirection"
++            android:windowSoftInputMode="stateAlwaysHidden">
+             <!-- Used for the special wolvic:// links -->
+             <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+@@ -50,11 +86,6 @@
+                     android:scheme="wolvic"
+                     android:host="com.igalia.wolvic" />
+             </intent-filter>
+-            <intent-filter>
+-                <action android:name="android.intent.action.SEND" />
+-                <category android:name="android.intent.category.DEFAULT" />
+-                <data android:mimeType="text/plain"/>
+-            </intent-filter>
+         </activity>
+         <provider
+             android:name="androidx.core.content.FileProvider"
+diff --git a/app/src/oculusvrArmDebug/AndroidManifest.xml b/app/src/oculusvrArmDebug/AndroidManifest.xml
+index 2e08a9d..27fc33f 100644
+--- a/app/src/oculusvrArmDebug/AndroidManifest.xml
++++ b/app/src/oculusvrArmDebug/AndroidManifest.xml
+@@ -27,7 +27,6 @@
+     <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
+ 
+     <application>
+-        <meta-data android:name="com.samsung.android.vr.application.mode" android:value="vr_only" />
+         <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s"/>
+         <activity android:name=".VRBrowserActivity" android:screenOrientation="landscape">
+             <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
+diff --git a/app/src/oculusvrArmRelease/AndroidManifest.xml b/app/src/oculusvrArmRelease/AndroidManifest.xml
+index a536713..c9b7ac0 100644
+--- a/app/src/oculusvrArmRelease/AndroidManifest.xml
++++ b/app/src/oculusvrArmRelease/AndroidManifest.xml
+@@ -43,7 +43,6 @@
+         android:resizeableActivity="false"
+         android:supportsPictureInPicture="false"
+         >
+-        <meta-data android:name="com.samsung.android.vr.application.mode" android:value="vr_only"/>
+         <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s"/>
+         <activity
+             android:name=".VRBrowserActivity"
+@@ -61,7 +60,6 @@
+             <meta-data android:name="android.app.lib_name" android:value="native-lib" />
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+-                <category android:name="android.intent.category.INFO" />
+                 <category android:name="com.oculus.intent.category.VR" android:value="vr_only"/>
+             </intent-filter>
+         </activity>
+-- 
+2.50.1 (Apple Git-155)
+

@@ -4,6 +4,38 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Two faces, one app
+
+- **The flat window (what opens from the Library).** Cue's *own* interface: desktop Cue's
+  `src/ui` (index.html, ui.css, ui.js, start.html, the fonts, Vanish's toolbar), copied in at build
+  time by `flat/build-ui.js`, in a 2D panel. Each tab is a GeckoView laid over that page exactly
+  where desktop Cue puts its page views, and `flat/ui/quest.js` answers `window.cue` the way
+  Electron's main process does on the Mac. Folders are Gecko contexts (each its own sign-ins;
+  Personal shares the immersive view's), Vanish is its own panel of private tabs, and the shield is
+  the same extension as below. Code: `patches/0008` (`app/src/common/gecko/.../flat/`).
+- **The immersive view (Wolvic).** Only for WebXR and 180°/360° video. A page that asks for VR,
+  the VR button in the toolbar, or "Open in the immersive view" on a tab hands the page across.
+  It runs in its own process with its own Gecko on the same profile; the two never run at once
+  (whichever starts ends the other, `flat/CueProcesses`), and leaving it reopens the flat window.
+
+Same package (`com.nathanielschool.cue.quest`) and the same signing key as before.
+
+### In the flat window, and not
+
+| In | Not on the Quest (Mac only), hidden rather than faked |
+|---|---|
+| Folders (add, rename, colour, email, remove), Spaces (all of Settings > Spaces) | WhatsApp tools, Gmail helpers, the agent port, MCP, AI side panel and "drive this tab" |
+| Tabs: new, close, pin, Just for now, groups, drag to reorder, rename, mute, duplicate, move to a folder or Space | OBS, the live class, Stage, recording, screenshots to Boards, Boards, Bills and alerts |
+| Split view (2, 3, 4 panes, drag the gutters) | Passwords (save, fill, import), Chrome/Safari import, carrying sign-ins from Chrome |
+| Address bar, search engines, history suggestions (per folder) | Folder passcodes and Touch ID, sharing sign-ins between folders |
+| Find on page, back/forward/reload, full screen, downloads to the headset's Downloads | The music bar, metronome sync, page tools (kits), the updater, Library pages (cue://) |
+| Vanish (its own panel), the shield (on/off, per-site, blocked count) | Notifications settings, number keys, Chrome extensions, storage and disk tools |
+| Hand-off to the immersive view for WebXR and 180/360 | Camera, microphone, location and notifications for pages (refused for now) |
+
+Settings shows only the rooms that work here: Tabs and sound, Keeping tabs, Vanish, Folders and
+accounts, Spaces, What you see, Shield. The handful of desktop-neutral lines in `src/ui/ui.js` that
+make this possible read `window.cue.hide`, which desktop Cue never sets.
+
 **Status (6-Dec-2026): built and tested on the Mac and in CI; not yet tested on a headset.**
 
 Current build: Cue for Quest 0.1.0 on GeckoView 153.8.0esr (engine run 47630041267, engine zip
@@ -32,7 +64,11 @@ trademark, so the app is called Cue, and Cue is not endorsed by Igalia, Mozilla 
 
 - `engine/` pins and `mozconfig` for the web engine, built by `.github/workflows/quest-engine.yml`.
 - `patches/` Cue's changes to Wolvic, one commit each: the name and icon, Google as the search
-  engine, Vanish, Cue's shield, and no telemetry. Rebasing onto a newer Wolvic = apply, fix, export.
+  engine, Vanish, Cue's shield, no telemetry, and (0008) the flat window. Rebasing onto a newer
+  Wolvic = apply, fix, export.
+- `flat/` the flat window's web side: `build-ui.js` makes the `cue_ui` extension from `src/ui`, and
+  `ui/` holds the shim (`host.js` the port to the app, `quest.js` the main window, `quest-vanish.js`
+  Vanish, `quest.css` what is hidden, `xr.js` the VR hand-off in every page).
 - `shield/` Cue's shield as a Gecko extension, built from desktop Cue's own lists
   (`assets/shield/easylist-easyprivacy.txt.gz`) and exceptions (`src/main/shield.js`).
 - `build.sh` builds the unsigned APK (CI: `.github/workflows/quest-app.yml`). `sign.sh` signs it

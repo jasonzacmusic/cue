@@ -4,8 +4,9 @@
 #   quest/build.sh [work-dir]
 #
 # 1. Fetches Wolvic (Igalia's VR browser, MPL-2.0) at the commit pinned in quest/engine/engine.env.
-# 2. Applies Cue's changes from quest/patches (name, Vanish, shield, no telemetry).
-# 3. Builds Cue's shield (quest/shield) from desktop Cue's own lists and puts it in the app.
+# 2. Applies Cue's changes from quest/patches (name, Vanish, shield, no telemetry, the flat window).
+# 3. Builds Cue's shield (quest/shield) from desktop Cue's own lists and puts it in the app, and
+#    Cue's own interface (src/ui, with quest/flat) for the flat window.
 # 4. Optional: CUE_GECKO_MAVEN=<folder or .zip> uses the web engine built by the "Quest engine"
 #    workflow (Firefox ESR + Igalia's WebXR patches) instead of Mozilla's prebuilt GeckoView.
 # 5. Builds the release APK, unsigned. Signing happens on the Mac with the Cue Quest key
@@ -44,6 +45,10 @@ npm ci --prefix "$CUE/quest/shield" --ignore-scripts --no-audit --no-fund
 npm run build --prefix "$CUE/quest/shield"
 rm -rf app/src/main/assets/extensions/cue_shield
 cp -R "$CUE/quest/shield/dist" app/src/main/assets/extensions/cue_shield
+
+echo "== Cue's own interface, for the flat window"
+# Desktop Cue's src/ui, as it is, with the small shim that stands in for Electron.
+node "$CUE/quest/flat/build-ui.js" app/src/main/assets/extensions/cue_ui
 
 if [ -n "${CUE_GECKO_MAVEN:-}" ]; then
   echo "== Web engine from $CUE_GECKO_MAVEN"
