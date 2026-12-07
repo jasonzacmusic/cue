@@ -8,6 +8,7 @@
 // changes are made to the copies, here, every build:
 //   - index.html and vanish.html load the shim (host.js, then quest.js or quest-vanish.js)
 //     before Cue's own scripts, and quest.css after ui.css;
+//   - every page gets a viewport line, so the panel is laid out at its own width;
 //   - start.html's and vanish-start.html's inline script moves to a file beside it, because an
 //     extension page may only run scripts from files;
 //   - src/main/groups.js (the sidebar's groups) is turned into quest/groups.js.
@@ -55,6 +56,13 @@ for (const f of ['host.js', 'quest.js', 'quest.css', 'quest-vanish.js', 'xr.js']
   let v = read('src/ui/vanish.html');
   v = once(v, '<script src="vanish.js"></script>', '<script src="../../quest/host.js"></script>\n<script src="../../quest/quest-vanish.js"></script>\n<script src="vanish.js"></script>', 'vanish.html');
   write('src/ui/vanish.html', v);
+}
+
+// ---- the panel is the page's own width, at the headset's scale (no 980px desktop page, no zoom)
+const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">';
+for (const page of ['index', 'vanish', 'start', 'vanish-start']) {
+  const p = `src/ui/${page}.html`;
+  write(p, once(read(p), '<meta charset="utf-8">', `<meta charset="utf-8">\n${VIEWPORT}`, `${page}.html`));
 }
 
 // ---- inline scripts into files
