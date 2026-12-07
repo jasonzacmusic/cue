@@ -78,7 +78,29 @@ PY
 fi
 
 NAME=Cue-quest
-if [ "${CUE_AUDIT:-}" = 1 ]; then
+if [ "${CUE_DIAG:-}" = 1 ]; then
+  # A diagnostic copy (…quest.diag): like the audit copy, plus the engine's and extensions'
+  # console messages in the headset log. Never for daily use or for the trace test.
+  echo "== Diagnostic copy"
+  NAME=Cue-quest-diag
+  python3 - <<'PY'
+p = 'app/src/main/AndroidManifest.xml'
+s = open(p).read()
+old = '        android:allowBackup="false"\n'
+assert s.count(old) == 1
+s = s.replace(old, old + '        android:debuggable="true"\n        tools:ignore="HardcodedDebugMode"\n')
+open(p, 'w').write(s)
+p = 'app/build.gradle'
+s = open(p).read()
+s = s.replace('applicationId = "com.nathanielschool.cue.quest"', 'applicationId = "com.nathanielschool.cue.quest.diag"')
+open(p, 'w').write(s)
+p = 'app/src/common/shared/com/igalia/wolvic/browser/engine/EngineProvider.kt'
+s = open(p).read()
+assert s.count('settingsStore.isDebugLoggingEnabled && BuildConfig.DEBUG') == 2
+s = s.replace('settingsStore.isDebugLoggingEnabled && BuildConfig.DEBUG', 'true')
+open(p, 'w').write(s)
+PY
+elif [ "${CUE_AUDIT:-}" = 1 ]; then
   # A copy for checking what the headset keeps: a separate app (…quest.audit, so it never
   # replaces the real Cue or its data) that `adb run-as` may read. Only the manifest says
   # debuggable; BuildConfig.DEBUG stays false, so it logs exactly as little as the real app.

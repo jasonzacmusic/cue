@@ -11,6 +11,10 @@ on:
         description: Run ID of a successful "Quest engine" run to take the web engine from (blank = Wolvic's prebuilt engine, compile check only)
         type: string
         default: ''
+      diag:
+        description: Also build the diagnostic copy (separate app id, engine console in the headset log)
+        type: boolean
+        default: false
       audit:
         description: Also build the audit copy (separate app id, readable over adb) for the headset trace test
         type: boolean
@@ -67,6 +71,12 @@ jobs:
         if: ${{ inputs.audit }}
         env:
           CUE_AUDIT: '1'
+        run: quest/build.sh "$RUNNER_TEMP/quest"
+
+      - name: Build the diagnostic copy
+        if: ${{ inputs.diag }}
+        env:
+          CUE_DIAG: '1'
         run: quest/build.sh "$RUNNER_TEMP/quest"
 
       - uses: actions/upload-artifact@v4

@@ -7,6 +7,7 @@ const ROOT = path.join(__dirname, 'marker-site');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webm': 'video/webm' };
 const port = Number(process.argv[2] || 8099);
 http.createServer((req, res) => {
+  if (req.url.startsWith('/report?')) { console.log('REPORT', req.url.slice(8)); res.writeHead(204); return res.end(); }
   const file = path.join(ROOT, path.normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^\/+/, '') || 'index.html');
   if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     const index = path.join(ROOT, 'index.html');

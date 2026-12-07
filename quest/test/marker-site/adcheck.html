@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>Cue ad check</title>
+<h1 id="h">Checking…</h1>
+<script>
+// Tries one ad script, one tracker and one ordinary file, then tells the Mac what loaded.
+const tries = { ad: 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js', tracker: 'https://www.google-analytics.com/analytics.js', ordinary: '/page.js?x=1' };
+const result = {};
+let left = 3;
+for (const [k, src] of Object.entries(tries)) {
+  const s = document.createElement('script'); s.src = src;
+  s.onload = () => { result[k] = 'loaded'; done(); }; s.onerror = () => { result[k] = 'blocked'; done(); };
+  document.head.append(s);
+}
+function done() { if (--left) return; document.getElementById('h').textContent = JSON.stringify(result); fetch('/report?' + new URLSearchParams(result)); }
+</script>
