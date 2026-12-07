@@ -49,7 +49,9 @@ case "${1:-}" in
     ;;
   launch)
     need_quest
-    sh_ monkey -p "${2:-com.nathanielschool.cue.quest}" -c android.intent.category.LAUNCHER 1 >/dev/null
+    # Cue is a VR app: its start screen is in com.oculus.intent.category.VR, not the phone LAUNCHER
+    # category, so `monkey -c android.intent.category.LAUNCHER` finds nothing to open on a Quest.
+    sh_ am start -W -n "${2:-com.nathanielschool.cue.quest}/com.igalia.wolvic.VRBrowserActivity" >/dev/null
     sleep 3; sh_ pidof "${2:-com.nathanielschool.cue.quest}" >/dev/null && echo "running" || { echo "did not start"; exit 1; }
     ;;
   page)

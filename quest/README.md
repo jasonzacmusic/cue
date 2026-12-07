@@ -99,7 +99,8 @@ build and the Quest app build.
 
 | Check | Normal | Vanish |
 |---|---|---|
-| Installs and opens from Library > Unknown Sources | not yet | |
+| Installs (0.1.0, sha256 2f530c61…, Quest 3, Horizon OS UP1A.231005.007.A1, API 34; 7 Dec 2026) | yes | |
+| Opens from Library > Unknown Sources | not yet | |
 | Trace test (`test/device-test.sh trace`), after closing | not yet (control) | not yet |
 | ... after a forced stop and after a restart of the headset | | not yet |
 | Second headset user sees nothing | | not yet |
