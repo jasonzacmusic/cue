@@ -1,8 +1,8 @@
-From fa0838ffa0a34974b1e526c66f59c86e144f537c Mon Sep 17 00:00:00 2001
+From 80e6e6327cb69c558c2650b6124cbfb5d198ee39 Mon Sep 17 00:00:00 2001
 From: jasonzacmusic <noreply@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 13:12:23 +0530
-Subject: [PATCH 4/7] Cue: one shield for ads, trackers and dangerous sites, in
- normal tabs and Vanish
+Subject: [PATCH 04/11] Cue: one shield for ads, trackers and dangerous sites,
+ in normal tabs and Vanish
 
 Installs Cue's shield extension (built from quest/shield in the Cue repository), allows it
 in private browsing, and makes the site's protection switch control it. Normal-tab choices

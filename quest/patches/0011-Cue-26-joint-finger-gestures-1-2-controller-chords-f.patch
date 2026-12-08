@@ -1,0 +1,977 @@
+From d28d80fb91f208f4fc9bcec464ed5fa131b42d7c Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <music@nathanielschool.com>
+Date: Tue, 8 Dec 2026 12:39:43 +0530
+Subject: [PATCH 11/11] Cue: 26-joint finger gestures, 1/2-controller chords,
+ fast VR link typing, v0.2.0
+
+---
+ app/build.gradle                              |   2 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 108 ++++
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 138 +++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  29 ++
+ app/src/main/cpp/BrowserWorld.cpp             | 464 +++++++++++++++++-
+ app/src/main/cpp/ControllerDelegate.h         |   1 +
+ app/src/main/res/layout/keyboard.xml          |  16 +
+ app/src/openxr/cpp/OpenXRInputSource.cpp      |   1 +
+ 8 files changed, 747 insertions(+), 12 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 27233af..a56d1cf 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.1.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.2.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 808ee3c..426b000 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1196,10 +1196,118 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    static final int CueGestureTabPrev = 100;
++    static final int CueGestureTabNext = 101;
++    static final int CueGestureNewTabType = 102;
++    static final int CueGestureCloseTab = 103;
++    static final int CueGestureToggleSideWings = 104;
++    static final int CueGestureParkBehind = 105;
++    static final int CueGestureMoveWinLeft = 106;
++    static final int CueGestureMoveWinRight = 107;
++    static final int CueGestureCycleWinSlot = 108;
++    static final int CueGestureCycleViewMode = 109;
++    static final int CueGestureQuickUrlFocus = 110;
++    static final int CueGestureVoiceSearch = 111;
++    static final int CueGestureRecenterFront = 112;
++    static final int CueGestureToggleVanish = 113;
++    static final int CueGestureScaleUpStep = 114;
++    static final int CueGestureScaleDownStep = 115;
++    static final int CueGestureOppositeGripOn = 116;
++    static final int CueGestureOppositeGripOff = 117;
++
+     @Keep
+     @SuppressWarnings("unused")
+     void handleGesture(final int aType) {
++        if (aType == CueGestureOppositeGripOn) {
++            mOppositeGripModifierActive = true;
++            return;
++        } else if (aType == CueGestureOppositeGripOff) {
++            mOppositeGripModifierActive = false;
++            return;
++        }
+         runOnUiThread(() -> {
++            if (aType >= 100 && mWindows != null) {
++                switch (aType) {
++                    case CueGestureTabPrev:
++                        triggerHapticFeedback(0);
++                        mWindows.selectNextTab(-1);
++                        return;
++                    case CueGestureTabNext:
++                        triggerHapticFeedback(0);
++                        mWindows.selectNextTab(1);
++                        return;
++                    case CueGestureNewTabType:
++                        triggerHapticFeedback(0);
++                        if (mWindows.getFocusedWindow() != null) {
++                            mWindows.addTab(mWindows.getFocusedWindow(), null);
++                        }
++                        if (mNavigationBar != null) {
++                            mNavigationBar.focusUrlInput("");
++                        }
++                        return;
++                    case CueGestureCloseTab:
++                        triggerHapticFeedback(0);
++                        mWindows.closeActiveTabInFocusedWindow();
++                        return;
++                    case CueGestureToggleSideWings:
++                        triggerHapticFeedback(0);
++                        mWindows.toggleSideWings();
++                        return;
++                    case CueGestureParkBehind:
++                        triggerHapticFeedback(0);
++                        mWindows.toggleParkCenterBehind();
++                        return;
++                    case CueGestureMoveWinLeft:
++                        triggerHapticFeedback(0);
++                        if (mWindows.getFocusedWindow() != null) {
++                            mWindows.onMoveLeftClicked(mWindows.getFocusedWindow().getTopBar());
++                        }
++                        return;
++                    case CueGestureMoveWinRight:
++                        triggerHapticFeedback(0);
++                        if (mWindows.getFocusedWindow() != null) {
++                            mWindows.onMoveRightClicked(mWindows.getFocusedWindow().getTopBar());
++                        }
++                        return;
++                    case CueGestureCycleWinSlot:
++                        triggerHapticFeedback(0);
++                        mWindows.cycleFocusedWindowSlot();
++                        return;
++                    case CueGestureCycleViewMode:
++                        triggerHapticFeedback(0);
++                        mWindows.cycleViewMode();
++                        return;
++                    case CueGestureQuickUrlFocus:
++                        triggerHapticFeedback(0);
++                        if (mKeyboard != null && mKeyboard.getPlacement().visible) {
++                            mKeyboard.dismiss();
++                        } else if (mNavigationBar != null) {
++                            mNavigationBar.focusUrlInput(null);
++                        }
++                        return;
++                    case CueGestureVoiceSearch:
++                        triggerHapticFeedback(0);
++                        if (mNavigationBar != null) {
++                            mNavigationBar.onVoiceSearchClicked();
++                        }
++                        return;
++                    case CueGestureRecenterFront:
++                        triggerHapticFeedback(0);
++                        recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
++                        return;
++                    case CueGestureToggleVanish:
++                        triggerHapticFeedback(0);
++                        mWindows.onPrivateBrowsingClicked();
++                        return;
++                    case CueGestureScaleUpStep:
++                        mWindows.stepFocusedWindowScale(0.06f);
++                        return;
++                    case CueGestureScaleDownStep:
++                        mWindows.stepFocusedWindowScale(-0.06f);
++                        return;
++                }
++            }
++
+             boolean consumed = false;
+             if ((aType == GestureSwipeLeft) && (mLastGesture == GestureSwipeLeft)) {
+                 Log.d(LOGTAG, "Go back!");
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 3503ac7..1f4700d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -6,15 +6,24 @@
+ package com.igalia.wolvic.ui.widgets;
+ 
+ import android.app.Activity;
++import android.content.ClipData;
++import android.content.ClipboardManager;
+ import android.content.Context;
+ import android.content.res.Configuration;
++import android.graphics.Color;
++import android.graphics.Typeface;
+ import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
+ import android.os.Handler;
+ import android.os.LocaleList;
+ import android.text.Editable;
++import android.text.TextUtils;
+ import android.text.TextWatcher;
+ import android.util.AttributeSet;
+ import android.util.Log;
++import android.util.TypedValue;
++import android.view.Gravity;
+ import android.view.InputDevice;
+ import android.view.KeyCharacterMap;
+ import android.view.KeyEvent;
+@@ -26,6 +35,7 @@ import android.view.inputmethod.ExtractedText;
+ import android.view.inputmethod.ExtractedTextRequest;
+ import android.view.inputmethod.InputConnection;
+ import android.widget.EditText;
++import android.widget.HorizontalScrollView;
+ import android.widget.ImageButton;
+ import android.widget.ImageView;
+ import android.widget.LinearLayout;
+@@ -112,6 +122,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private ImageButton mCloseKeyboardButton;
+     private ViewGroup mKeyboardMoveBar;
+     private ImageButton mKeyboardVoiceButton;
++    private HorizontalScrollView mCueQuickTypeScroll;
++    private LinearLayout mCueQuickTypeRow;
+     private boolean mIsLongPress;
+     private boolean mIsMultiTap;
+     private boolean mIsCapsLock;
+@@ -191,7 +203,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+                 (mKeyboardMoveBar.getVisibility() == VISIBLE &&
+                         ViewUtils.isInsideView(mKeyboardMoveBar, x, y)) ||
+                 (mKeyboardVoiceButton.getVisibility() == VISIBLE &&
+-                        ViewUtils.isInsideView(mKeyboardVoiceButton, x, y));
++                        ViewUtils.isInsideView(mKeyboardVoiceButton, x, y)) ||
++                (mCueQuickTypeScroll != null && mCueQuickTypeScroll.getVisibility() == VISIBLE &&
++                        ViewUtils.isInsideView(mCueQuickTypeScroll, x, y));
+     }
+ 
+     private void clearKeyboardHover() {
+@@ -363,6 +377,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mKeyboardVoiceButton = findViewById(R.id.keyboardVoiceButton);
+         mKeyboardVoiceButton.setOnClickListener(v -> handleVoiceInput());
+         mKeyboardVoiceButton.setOnHoverListener(new ControlButtonHoverListener());
++        mCueQuickTypeScroll = findViewById(R.id.cueQuickTypeScroll);
++        mCueQuickTypeRow = findViewById(R.id.cueQuickTypeRow);
++        populateCueQuickTypeBar();
+         mKeyWidth = getResources().getDimensionPixelSize(R.dimen.keyboard_key_width);
+         mKeyboardPopupTopMargin  = getResources().getDimensionPixelSize(R.dimen.keyboard_key_pressed_padding) * 2;
+ 
+@@ -555,6 +572,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mCurrentKeyboard.clear();
+         updateCandidates(ResetComposingText.No);
+         updateSpecialKeyLabels();
++        if (showKeyboard) {
++            populateCueQuickTypeBar();
++        }
+     }
+ 
+     public void dismiss() {
+@@ -623,6 +643,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     @Override
+     public void onPress(int primaryCode) {
+         Log.d(LOGTAG, "Keyboard onPress " + primaryCode);
++        mWidgetManager.triggerHapticFeedback(0);
+     }
+ 
+     @Override
+@@ -1014,7 +1035,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             // then we can avoid resize.
+             params.height = pixelHeight;
+         }
+-        params.topMargin = mCurrentKeyboard.supportsAutoCompletion() ? WidgetPlacement.pixelDimension(getContext(), R.dimen.keyboard_margin_top_without_autocompletion) : 0;
++        params.topMargin = WidgetPlacement.pixelDimension(getContext(), R.dimen.autocompletion_widget_line_height);
+         mKeyboardLayout.setLayoutParams(params);
+     }
+ 
+@@ -1350,9 +1371,122 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     private void setAutoCompletionVisible(boolean aVisible) {
+         mAutoCompletionView.setVisibility(aVisible ? View.VISIBLE : View.GONE);
++        if (mCueQuickTypeScroll != null) {
++            mCueQuickTypeScroll.setVisibility(aVisible ? View.GONE : View.VISIBLE);
++        }
+         mAutoCompleteHoverDeviceId = -1;
+     }
+ 
++    private int cueDp(float v) {
++        return Math.round(v * getResources().getDisplayMetrics().density);
++    }
++
++    private TextView makeCueChip(String label, int bgColor, int borderColor, OnClickListener onClick) {
++        TextView tv = new TextView(getContext());
++        tv.setText(label);
++        tv.setTextColor(Color.WHITE);
++        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
++        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        tv.setGravity(Gravity.CENTER);
++        tv.setSingleLine(true);
++        tv.setEllipsize(TextUtils.TruncateAt.END);
++        tv.setPadding(cueDp(11), cueDp(4), cueDp(11), cueDp(4));
++        GradientDrawable d = new GradientDrawable();
++        d.setShape(GradientDrawable.RECTANGLE);
++        d.setCornerRadius(cueDp(14));
++        d.setColor(bgColor);
++        d.setStroke(Math.max(1, cueDp(1)), borderColor);
++        tv.setBackground(d);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, cueDp(30));
++        lp.setMargins(cueDp(3), 0, cueDp(3), 0);
++        tv.setLayoutParams(lp);
++        tv.setOnHoverListener(new ControlButtonHoverListener());
++        tv.setOnClickListener(v -> {
++            if (mAudioEngine != null) mAudioEngine.playSound(AudioEngine.Sound.KEYBOARD);
++            mWidgetManager.triggerHapticFeedback(0);
++            onClick.onClick(v);
++        });
++        return tv;
++    }
++
++    private void populateCueQuickTypeBar() {
++        if (mCueQuickTypeRow == null) return;
++        mCueQuickTypeRow.removeAllViews();
++        final boolean isUrlBar = (mFocusedView instanceof EditText);
++
++        // 1. Paste & Go / Paste
++        mCueQuickTypeRow.addView(makeCueChip(
++                isUrlBar ? "📋 Paste & Go" : "📋 Paste",
++                Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"), v -> {
++                    ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
++                    if (cm == null || !cm.hasPrimaryClip()) return;
++                    ClipData clip = cm.getPrimaryClip();
++                    if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) return;
++                    String text = clip.getItemAt(0).getText().toString().trim();
++                    if (text.isEmpty()) return;
++                    if (isUrlBar && mFocusedView instanceof EditText) {
++                        ((EditText) mFocusedView).setText(text);
++                        ((EditText) mFocusedView).setSelection(text.length());
++                        handleDone();
++                    } else {
++                        handleText(text, true);
++                    }
++                }));
++
++        // 2. 1-Tap Clear
++        mCueQuickTypeRow.addView(makeCueChip(
++                "⌫ Clear", Color.parseColor("#CC334155"), Color.parseColor("#6694A3B8"), v -> {
++                    if (isUrlBar && mFocusedView instanceof EditText) {
++                        ((EditText) mFocusedView).setText("");
++                    } else if (mInputConnection != null) {
++                        postInputCommand(() -> postDisplayCommand(() -> {
++                            ExtractedText et = mInputConnection.getExtractedText(new ExtractedTextRequest(), 0);
++                            if (et != null && et.text != null) {
++                                mInputConnection.setSelection(0, et.text.length());
++                                mInputConnection.commitText("", 1);
++                            }
++                        }));
++                    }
++                }));
++
++        // 3. Fast Domain / URL / Email Chips
++        String[] snippets = new String[]{
++                ".com", ".in", ".org", "https://", "www.", "/", "@gmail.com", "@nathanielschool.com"
++        };
++        for (final String s : snippets) {
++            mCueQuickTypeRow.addView(makeCueChip(
++                    s, Color.parseColor("#D91E293B"), Color.parseColor("#5594A3B8"),
++                    v -> handleText(s, true)));
++        }
++
++        // 4. Live Open-Tab Quick-Switch Pills (when focused on URL Bar)
++        if (isUrlBar && getContext() instanceof com.igalia.wolvic.VRBrowserActivity) {
++            com.igalia.wolvic.VRBrowserActivity act = (com.igalia.wolvic.VRBrowserActivity) getContext();
++            Windows windows = act.getWindows();
++            if (windows != null) {
++                boolean priv = windows.isInPrivateMode();
++                for (final Session s : com.igalia.wolvic.browser.engine.SessionStore.get().getSessions(priv)) {
++                    String u = s.getCurrentUri();
++                    if (u == null || u.isEmpty() || com.igalia.wolvic.utils.UrlUtils.isAboutPage(u)) continue;
++                    String title = s.getCurrentTitle();
++                    if (title == null || title.trim().isEmpty()) {
++                        title = Uri.parse(u).getHost();
++                    }
++                    if (title == null || title.isEmpty()) continue;
++                    if (title.length() > 18) title = title.substring(0, 18) + "…";
++                    mCueQuickTypeRow.addView(makeCueChip(
++                            "↹ " + title,
++                            Color.parseColor("#D9065F46"), Color.parseColor("#8034D399"),
++                            v -> {
++                                dismiss();
++                                windows.activateOrFocusSession(s);
++                            }));
++                }
++            }
++        }
++    }
++
+     // Must be called in the input thread, see postInputCommand.
+     enum ComposingAction {
+         FINISH,
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 730f7c8..617a59a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1326,6 +1326,35 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         if (mDelegate != null) mDelegate.onWindowsMoved();
+     }
+ 
++    /** Cycles the focused window across Left -> Center -> Right (opening a side wing if only 1 window exists). */
++    public void cycleFocusedWindowSlot() {
++        WindowWidget focused = getFocusedWindow();
++        if (focused == null) return;
++        if (getCurrentWindows().size() <= 1) {
++            toggleRightWing();
++            return;
++        }
++        WindowPlacement p = focused.getWindowPlacement();
++        if (p == WindowPlacement.FRONT) {
++            mRightWingHidden = false;
++            moveWindowRight(focused);
++        } else if (p.isRightSide()) {
++            mLeftWingHidden = false;
++            WindowWidget left = getLeftWindow();
++            if (left != null) {
++                placeWindow(focused, WindowPlacement.LEFT);
++                placeWindow(left, p);
++                switchTopBars(focused, left);
++                updateViews();
++            } else {
++                placeWindow(focused, WindowPlacement.LEFT);
++                updateViews();
++            }
++        } else {
++            bringWindowToCenter(focused);
++        }
++    }
++
+     /** Tucks the current Center tab into the Behind/Parked shelf, or pulls the last parked tab back to Center. */
+     public void toggleParkCenterBehind() {
+         WindowWidget front = getFrontWindow();
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 1b8e8ac..a46a511 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -82,6 +82,24 @@ namespace {
+ 
+ const int GestureSwipeLeft = 0;
+ const int GestureSwipeRight = 1;
++const int CueGestureTabPrev = 100;
++const int CueGestureTabNext = 101;
++const int CueGestureNewTabType = 102;
++const int CueGestureCloseTab = 103;
++const int CueGestureToggleSideWings = 104;
++const int CueGestureParkBehind = 105;
++const int CueGestureMoveWinLeft = 106;
++const int CueGestureMoveWinRight = 107;
++const int CueGestureCycleWinSlot = 108;
++const int CueGestureCycleViewMode = 109;
++const int CueGestureQuickUrlFocus = 110;
++const int CueGestureVoiceSearch = 111;
++const int CueGestureRecenterFront = 112;
++const int CueGestureToggleVanish = 113;
++const int CueGestureScaleUpStep = 114;
++const int CueGestureScaleDownStep = 115;
++const int CueGestureOppositeGripOn = 116;
++const int CueGestureOppositeGripOff = 117;
+ 
+ const float kScrollFactor = 20.0f; // Just picked what fell right.
+ const double kHoverRate = 1.0 / 10.0;
+@@ -227,6 +245,52 @@ struct BrowserWorld::State {
+   std::optional<vrb::Quaternion> previousWindowRotation;
+   std::chrono::steady_clock::time_point lastTimeWindowDistanceComputation;
+ 
++  struct CueHandState {
++    bool middlePinching = false;
++    bool middleConsumed = false;
++    double middleStartTime = 0.0;
++    double lastMiddleTapTime = -10.0;
++    float middleMaxMove = 0.0f;
++    vrb::Vector middleStartPos;
++
++    bool ringPinching = false;
++    bool ringConsumed = false;
++    vrb::Vector ringStartPos;
++
++    bool pinkyPinching = false;
++    bool pinkyConsumed = false;
++    double pinkyStartTime = 0.0;
++
++    double cooldownUntil = 0.0;
++  };
++
++  struct CueChordState {
++    bool axHeld = false;
++    bool axHoldFired = false;
++    double axDownTime = 0.0;
++
++    bool byHeld = false;
++    bool byHoldFired = false;
++    double byDownTime = 0.0;
++
++    int stickXDir = 0;
++    double lastStickXFire = 0.0;
++    bool stickUpFired = false;
++    bool stickDownHeld = false;
++    bool stickDownCloseFired = false;
++    double stickDownStart = 0.0;
++  };
++
++  std::array<CueHandState, 4> cueHands{};
++  std::array<CueChordState, 4> cueChords{};
++  bool twoHandPinchActive = false;
++  float lastTwoHandPinchSpread = 0.0f;
++  float lastTwoHandPinchDepth = 0.0f;
++  bool twoHandGripActive = false;
++  float lastTwoHandGripSpread = 0.0f;
++  float lastTwoHandGripDepth = 0.0f;
++  bool wasOppositeGripActive = false;
++
+   State() : paused(true), glInitialized(false), modelsLoaded(false), env(nullptr), cylinderDensity(0.0f), nearClip(0.1f),
+             farClip(300.0f), activity(nullptr), windowsInitialized(false), exitImmersiveRequested(false), loaderDelay(0) {
+     context = RenderContext::Create();
+@@ -261,6 +325,7 @@ struct BrowserWorld::State {
+   void EnsureControllerFocused();
+   void ChangeControllerFocus(const Controller& aController);
+   void UpdateGazeModeState();
++  void UpdateCueInputs();
+   void UpdateControllers(bool& aRelayoutWidgets);
+   void UpdateTrackedKeyboard();
+   void SimulateBack();
+@@ -422,9 +487,390 @@ BrowserWorld::State::UpdateGazeModeState() {
+   }
+ }
+ 
++void
++BrowserWorld::State::UpdateCueInputs() {
++  if (externalVR->IsPresenting()) {
++    return;
++  }
++  const double now = context->GetTimestamp();
++  const vrb::Matrix head = device->GetHeadTransform();
++  const vrb::Vector headPos = head.GetTranslation();
++  vrb::Vector headRight = head.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f));
++  headRight.y() = 0.0f;
++  if (headRight.Magnitude() > 0.001f) {
++    headRight = headRight.Normalize();
++  }
++  vrb::Vector headFwd = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
++  headFwd.y() = 0.0f;
++  if (headFwd.Magnitude() > 0.001f) {
++    headFwd = headFwd.Normalize();
++  }
++
++  const int thumbIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::ThumbTip);
++  const int indexIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::IndexTip);
++  const int middleIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::MiddleTip);
++  const int ringIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::RingTip);
++  const int pinkyIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::LittleTip);
++
++  Controller* leftHandPinchCtrl = nullptr;
++  Controller* rightHandPinchCtrl = nullptr;
++  vrb::Vector leftHandThumbPos;
++  vrb::Vector rightHandThumbPos;
++
++  Controller* leftGripCtrl = nullptr;
++  Controller* rightGripCtrl = nullptr;
++  int activeDeviceControllers = 0;
++
++  for (Controller& c : controllers->GetControllers()) {
++    if (!c.enabled || c.index < 0 || c.index >= 4 || c.index == device->GazeModeIndex()) {
++      continue;
++    }
++    if (c.mode == ControllerMode::Hand) {
++      const int maxJoint = std::max(std::max(thumbIdx, indexIdx), std::max(middleIdx, std::max(ringIdx, pinkyIdx)));
++      if (maxJoint >= 0 && static_cast<int>(c.handJointTransforms.size()) > maxJoint && !c.handActionEnabled) {
++        const vrb::Vector thumbP = c.handJointTransforms[thumbIdx].GetTranslation();
++        const vrb::Vector indexP = c.handJointTransforms[indexIdx].GetTranslation();
++        const vrb::Vector middleP = c.handJointTransforms[middleIdx].GetTranslation();
++        if (thumbP.Magnitude() > 0.02f && middleP.Magnitude() > 0.02f) {
++          const float idxDist = (indexP - thumbP).Magnitude();
++          const float midDist = (middleP - thumbP).Magnitude();
++          if (idxDist > 0.032f && midDist < 0.026f) {
++            if (c.leftHanded) {
++              leftHandPinchCtrl = &c;
++              leftHandThumbPos = thumbP;
++            } else {
++              rightHandPinchCtrl = &c;
++              rightHandThumbPos = thumbP;
++            }
++          }
++        }
++      }
++    } else if (c.mode == ControllerMode::Device) {
++      activeDeviceControllers++;
++      if (c.buttonState & ControllerDelegate::BUTTON_SQUEEZE) {
++        if (c.leftHanded) {
++          leftGripCtrl = &c;
++        } else {
++          rightGripCtrl = &c;
++        }
++      }
++    }
++  }
++
++  // 1. Two-Hand Bare-Hand Middle-Pinch Stretch (Scale) & Push/Pull (Distance)
++  if (leftHandPinchCtrl && rightHandPinchCtrl) {
++    const float spread = (leftHandThumbPos - rightHandThumbPos).Magnitude();
++    const vrb::Vector mid = (leftHandThumbPos + rightHandThumbPos) * 0.5f;
++    const float depth = (mid - headPos).Dot(headFwd);
++    for (int i = 0; i < 4; ++i) {
++      cueHands[i].middleConsumed = true;
++    }
++    if (!twoHandPinchActive) {
++      twoHandPinchActive = true;
++      lastTwoHandPinchSpread = spread;
++      lastTwoHandPinchDepth = depth;
++    } else {
++      const float dSpread = spread - lastTwoHandPinchSpread;
++      if (dSpread >= 0.024f) {
++        VRBrowser::HandleGesture(CueGestureScaleUpStep);
++        lastTwoHandPinchSpread = spread;
++      } else if (dSpread <= -0.024f) {
++        VRBrowser::HandleGesture(CueGestureScaleDownStep);
++        lastTwoHandPinchSpread = spread;
++      }
++      const float dDepth = depth - lastTwoHandPinchDepth;
++      if (fabsf(dDepth) >= 0.014f) {
++        VRBrowser::MoveWindowDistance(dDepth);
++        lastTwoHandPinchDepth = depth;
++      }
++    }
++  } else {
++    twoHandPinchActive = false;
++  }
++
++  // 2. Two-Controller Dual-Grip Stretch (Scale) & Push/Pull (Distance)
++  if (leftGripCtrl && rightGripCtrl) {
++    leftGripCtrl->scrollDeltaX = 0.0f;
++    leftGripCtrl->scrollDeltaY = 0.0f;
++    rightGripCtrl->scrollDeltaX = 0.0f;
++    rightGripCtrl->scrollDeltaY = 0.0f;
++    const vrb::Vector lp = leftGripCtrl->transformMatrix.GetTranslation();
++    const vrb::Vector rp = rightGripCtrl->transformMatrix.GetTranslation();
++    const float spread = (lp - rp).Magnitude();
++    const vrb::Vector mid = (lp + rp) * 0.5f;
++    const float depth = (mid - headPos).Dot(headFwd);
++    if (!twoHandGripActive) {
++      twoHandGripActive = true;
++      lastTwoHandGripSpread = spread;
++      lastTwoHandGripDepth = depth;
++    } else {
++      const float dSpread = spread - lastTwoHandGripSpread;
++      if (dSpread >= 0.024f) {
++        VRBrowser::HandleGesture(CueGestureScaleUpStep);
++        lastTwoHandGripSpread = spread;
++      } else if (dSpread <= -0.024f) {
++        VRBrowser::HandleGesture(CueGestureScaleDownStep);
++        lastTwoHandGripSpread = spread;
++      }
++      const float dDepth = depth - lastTwoHandGripDepth;
++      if (fabsf(dDepth) >= 0.014f) {
++        VRBrowser::MoveWindowDistance(dDepth);
++        lastTwoHandGripDepth = depth;
++      }
++    }
++  } else {
++    twoHandGripActive = false;
++  }
++
++  // Opposite-hand Grip modifier (hold one controller's Grip while clicking with the other controller's Trigger)
++  const bool oppositeGripNow = (activeDeviceControllers >= 2) && ((leftGripCtrl != nullptr) != (rightGripCtrl != nullptr));
++  if (oppositeGripNow != wasOppositeGripActive) {
++    wasOppositeGripActive = oppositeGripNow;
++    VRBrowser::HandleGesture(oppositeGripNow ? CueGestureOppositeGripOn : CueGestureOppositeGripOff);
++  }
++
++  // 3. Per-Hand Finger Gestures & Per-Controller Chords
++  for (Controller& c : controllers->GetControllers()) {
++    if (!c.enabled || c.index < 0 || c.index >= 4 || c.index == device->GazeModeIndex()) {
++      continue;
++    }
++
++    if (c.mode == ControllerMode::Hand && !twoHandPinchActive) {
++      CueHandState& hs = cueHands[c.index];
++      const int maxJoint = std::max(std::max(thumbIdx, indexIdx), std::max(middleIdx, std::max(ringIdx, pinkyIdx)));
++      if (maxJoint < 0 || static_cast<int>(c.handJointTransforms.size()) <= maxJoint || c.handActionEnabled) {
++        hs.middlePinching = false;
++        hs.ringPinching = false;
++        hs.pinkyPinching = false;
++        continue;
++      }
++      const vrb::Vector thumbP = c.handJointTransforms[thumbIdx].GetTranslation();
++      const vrb::Vector indexP = c.handJointTransforms[indexIdx].GetTranslation();
++      const vrb::Vector middleP = c.handJointTransforms[middleIdx].GetTranslation();
++      const vrb::Vector ringP = c.handJointTransforms[ringIdx].GetTranslation();
++      const vrb::Vector pinkyP = c.handJointTransforms[pinkyIdx].GetTranslation();
++      if (thumbP.Magnitude() < 0.02f) {
++        continue;
++      }
++      const float idxDist = (indexP - thumbP).Magnitude();
++      const float midDist = (middleP - thumbP).Magnitude();
++      const float rngDist = (ringP - thumbP).Magnitude();
++      const float pnkDist = (pinkyP - thumbP).Magnitude();
++
++      if (idxDist < 0.028f) {
++        // Index pinch belongs exclusively to pointer click / drag / scroll.
++        hs.middlePinching = false;
++        hs.ringPinching = false;
++        hs.pinkyPinching = false;
++        continue;
++      }
++
++      // Middle + Thumb Pinch: Flick L/R = Prev/Next Tab, Down = Hide/Show Wings, Up = Park Behind, Double-Tap = Quick URL
++      if (!hs.middlePinching) {
++        if (midDist < 0.023f && rngDist > 0.026f && now >= hs.cooldownUntil) {
++          hs.middlePinching = true;
++          hs.middleConsumed = false;
++          hs.middleStartTime = now;
++          hs.middleMaxMove = 0.0f;
++          hs.middleStartPos = thumbP;
++        }
++      } else {
++        if (midDist > 0.034f) {
++          if (!hs.middleConsumed && (now - hs.middleStartTime) < 0.34 && hs.middleMaxMove < 0.032f) {
++            if ((now - hs.lastMiddleTapTime) < 0.48) {
++              VRBrowser::HandleGesture(CueGestureQuickUrlFocus);
++              hs.lastMiddleTapTime = -10.0;
++              hs.cooldownUntil = now + 0.38;
++            } else {
++              hs.lastMiddleTapTime = now;
++            }
++          }
++          hs.middlePinching = false;
++        } else if (!hs.middleConsumed) {
++          const vrb::Vector delta = thumbP - hs.middleStartPos;
++          const float mag = delta.Magnitude();
++          if (mag > hs.middleMaxMove) {
++            hs.middleMaxMove = mag;
++          }
++          const float dx = delta.Dot(headRight);
++          const float dy = delta.y();
++          if (fabsf(dx) >= 0.055f && fabsf(dx) > fabsf(dy)) {
++            VRBrowser::HandleGesture(dx > 0.0f ? CueGestureTabNext : CueGestureTabPrev);
++            hs.middleConsumed = true;
++            hs.cooldownUntil = now + 0.36;
++          } else if (fabsf(dy) >= 0.055f && fabsf(dy) >= fabsf(dx)) {
++            VRBrowser::HandleGesture(dy < 0.0f ? CueGestureToggleSideWings : CueGestureParkBehind);
++            hs.middleConsumed = true;
++            hs.cooldownUntil = now + 0.40;
++          }
++        }
++      }
++
++      // Ring + Thumb Pinch: Flick L/R = Move Window Left/Right, Flick Up = Cycle 5 View Modes
++      if (!hs.ringPinching) {
++        if (!hs.middlePinching && rngDist < 0.023f && midDist > 0.030f && now >= hs.cooldownUntil) {
++          hs.ringPinching = true;
++          hs.ringConsumed = false;
++          hs.ringStartPos = thumbP;
++        }
++      } else {
++        if (rngDist > 0.034f) {
++          hs.ringPinching = false;
++        } else if (!hs.ringConsumed) {
++          const vrb::Vector delta = thumbP - hs.ringStartPos;
++          const float dx = delta.Dot(headRight);
++          const float dy = delta.y();
++          if (fabsf(dx) >= 0.055f && fabsf(dx) > fabsf(dy)) {
++            VRBrowser::HandleGesture(dx < 0.0f ? CueGestureMoveWinLeft : CueGestureMoveWinRight);
++            hs.ringConsumed = true;
++            hs.cooldownUntil = now + 0.42;
++          } else if (dy >= 0.055f && dy >= fabsf(dx)) {
++            VRBrowser::HandleGesture(CueGestureCycleViewMode);
++            hs.ringConsumed = true;
++            hs.cooldownUntil = now + 0.45;
++          }
++        }
++      }
++
++      // Pinky + Thumb Pinch Held 0.55s: Toggle Vanish / Instant Boss-Cloak Exit
++      if (!hs.pinkyPinching) {
++        if (!hs.middlePinching && !hs.ringPinching && pnkDist < 0.024f && rngDist > 0.028f && now >= hs.cooldownUntil) {
++          hs.pinkyPinching = true;
++          hs.pinkyConsumed = false;
++          hs.pinkyStartTime = now;
++        }
++      } else {
++        if (pnkDist > 0.035f) {
++          hs.pinkyPinching = false;
++        } else if (!hs.pinkyConsumed && (now - hs.pinkyStartTime) >= 0.55) {
++          VRBrowser::HandleGesture(CueGestureToggleVanish);
++          hs.pinkyConsumed = true;
++          hs.cooldownUntil = now + 0.65;
++        }
++      }
++    } else if (c.mode == ControllerMode::Device && !twoHandGripActive) {
++      CueChordState& cs = cueChords[c.index];
++      const uint32_t btn = c.buttonState;
++      const uint32_t prev = c.lastButtonState;
++      const bool grip = (btn & ControllerDelegate::BUTTON_SQUEEZE) != 0;
++      const bool axNow = (btn & (ControllerDelegate::BUTTON_A | ControllerDelegate::BUTTON_X)) != 0;
++      const bool axPrev = (prev & (ControllerDelegate::BUTTON_A | ControllerDelegate::BUTTON_X)) != 0;
++      const bool byNow = (btn & (ControllerDelegate::BUTTON_B | ControllerDelegate::BUTTON_Y)) != 0;
++      const bool byPrev = (prev & (ControllerDelegate::BUTTON_B | ControllerDelegate::BUTTON_Y)) != 0;
++      const bool trigEdge = (btn & ControllerDelegate::BUTTON_TRIGGER) && !(prev & ControllerDelegate::BUTTON_TRIGGER);
++      const bool stickClickEdge = (btn & ControllerDelegate::BUTTON_THUMBSTICK) && !(prev & ControllerDelegate::BUTTON_THUMBSTICK);
++
++      if (stickClickEdge) {
++        VRBrowser::HandleGesture(CueGestureToggleSideWings);
++      }
++
++      if (grip) {
++        // Suppress page scrolling while Grip Clutch is held on this controller.
++        c.scrollDeltaX = 0.0f;
++        c.scrollDeltaY = 0.0f;
++        cs.axHeld = false;
++        cs.byHeld = false;
++
++        if (trigEdge) {
++          VRBrowser::HandleGesture(CueGestureCycleWinSlot);
++        }
++        if (axNow && !axPrev) {
++          VRBrowser::HandleGesture(CueGestureCycleViewMode);
++        }
++        if (byNow && !byPrev) {
++          VRBrowser::HandleGesture(CueGestureToggleVanish);
++        }
++
++        const float sx = (c.numAxes > device::kImmersiveAxisThumbstickX) ? c.immersiveAxes[device::kImmersiveAxisThumbstickX] : 0.0f;
++        const float sy = (c.numAxes > device::kImmersiveAxisThumbstickY) ? -c.immersiveAxes[device::kImmersiveAxisThumbstickY] : 0.0f;
++
++        if (sx <= -0.60f) {
++          if (cs.stickXDir != -1 || (now - cs.lastStickXFire) >= 0.34) {
++            VRBrowser::HandleGesture(CueGestureTabPrev);
++            cs.stickXDir = -1;
++            cs.lastStickXFire = now;
++          }
++        } else if (sx >= 0.60f) {
++          if (cs.stickXDir != 1 || (now - cs.lastStickXFire) >= 0.34) {
++            VRBrowser::HandleGesture(CueGestureTabNext);
++            cs.stickXDir = 1;
++            cs.lastStickXFire = now;
++          }
++        } else if (fabsf(sx) < 0.30f) {
++          cs.stickXDir = 0;
++        }
++
++        if (sy >= 0.65f) {
++          if (!cs.stickUpFired) {
++            VRBrowser::HandleGesture(CueGestureNewTabType);
++            cs.stickUpFired = true;
++          }
++        } else if (sy < 0.30f) {
++          cs.stickUpFired = false;
++        }
++
++        if (sy <= -0.65f) {
++          if (!cs.stickDownHeld) {
++            cs.stickDownHeld = true;
++            cs.stickDownCloseFired = false;
++            cs.stickDownStart = now;
++          } else if (!cs.stickDownCloseFired && (now - cs.stickDownStart) >= 0.55) {
++            VRBrowser::HandleGesture(CueGestureCloseTab);
++            cs.stickDownCloseFired = true;
++          }
++        } else if (sy > -0.30f) {
++          if (cs.stickDownHeld && !cs.stickDownCloseFired) {
++            VRBrowser::HandleGesture(CueGestureParkBehind);
++          }
++          cs.stickDownHeld = false;
++          cs.stickDownCloseFired = false;
++        }
++      } else {
++        cs.stickXDir = 0;
++        cs.stickUpFired = false;
++        cs.stickDownHeld = false;
++        cs.stickDownCloseFired = false;
++
++        // Without Grip: A/X Tap = Quick URL & Keyboard, Hold (0.42s) = Voice Search (when not in VR Video)
++        if (vrVideo == nullptr) {
++          if (axNow && !axPrev) {
++            cs.axHeld = true;
++            cs.axHoldFired = false;
++            cs.axDownTime = now;
++          } else if (axNow && cs.axHeld && !cs.axHoldFired && (now - cs.axDownTime) >= 0.42) {
++            VRBrowser::HandleGesture(CueGestureVoiceSearch);
++            cs.axHoldFired = true;
++          } else if (!axNow && cs.axHeld) {
++            if (!cs.axHoldFired) {
++              VRBrowser::HandleGesture(CueGestureQuickUrlFocus);
++            }
++            cs.axHeld = false;
++          }
++        }
++
++        // Without Grip: B/Y Tap = Browser Back, Hold (0.45s) = Recenter Window Straight In Front
++        if (byNow && !byPrev) {
++          cs.byHeld = true;
++          cs.byHoldFired = false;
++          cs.byDownTime = now;
++        } else if (byNow && cs.byHeld && !cs.byHoldFired && (now - cs.byDownTime) >= 0.45) {
++          VRBrowser::HandleGesture(CueGestureRecenterFront);
++          cs.byHoldFired = true;
++        } else if (!byNow && cs.byHeld) {
++          if (!cs.byHoldFired) {
++            SimulateBack();
++          }
++          cs.byHeld = false;
++        }
++      }
++    }
++  }
++}
++
+ void
+ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+   EnsureControllerFocused();
++  UpdateCueInputs();
+   int leftBatteryLevel = -1;
+   int rightBatteryLevel = -1;
+   for (Controller& controller: controllers->GetControllers()) {
+@@ -450,7 +896,9 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       controller.pointer->Load(device);
+     }
+ 
+-    if (wasGoBackButtonClicked(controller, externalVR->IsPresenting())) {
++    const bool appMenuClicked = !(controller.lastButtonState & ControllerDelegate::BUTTON_APP) &&
++                                (controller.buttonState & ControllerDelegate::BUTTON_APP);
++    if (appMenuClicked) {
+       if (controller.handActionEnabled && !controller.leftHanded) {
+           VRBrowser::HandleAppExit();
+       } else {
+@@ -458,14 +906,12 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       }
+     }
+ 
+-    const bool pressed = controller.buttonState & ControllerDelegate::BUTTON_TRIGGER ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_TOUCHPAD ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_A ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_X;
+-    const bool wasPressed = controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_TOUCHPAD ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_A ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_X;;
++    const bool squeezeNow = (controller.buttonState & ControllerDelegate::BUTTON_SQUEEZE) != 0;
++    const bool squeezeWas = (controller.lastButtonState & ControllerDelegate::BUTTON_SQUEEZE) != 0;
++    const bool pressed = ((controller.buttonState & ControllerDelegate::BUTTON_TRIGGER) && !squeezeNow) ||
++                         (controller.buttonState & ControllerDelegate::BUTTON_TOUCHPAD);
++    const bool wasPressed = ((controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER) && !squeezeWas) ||
++                            (controller.lastButtonState & ControllerDelegate::BUTTON_TOUCHPAD);
+ 
+     if (!controller.focused) {
+       const bool focusRequested = pressed && !wasPressed;
+diff --git a/app/src/main/cpp/ControllerDelegate.h b/app/src/main/cpp/ControllerDelegate.h
+index f3886c6..2adc575 100644
+--- a/app/src/main/cpp/ControllerDelegate.h
++++ b/app/src/main/cpp/ControllerDelegate.h
+@@ -47,6 +47,7 @@ public:
+     BUTTON_X         = 1u << 6u,
+     BUTTON_Y         = 1u << 7u,
+     BUTTON_OTHERS    = 1u << 8u,  // Other buttons only for the immersive mode.
++    BUTTON_THUMBSTICK = 1u << 9u, // Dedicated L3/R3 thumbstick click (distinct from capacitive thumbrest).
+   };
+ 
+   virtual void CreateController(const int32_t aControllerIndex, const int32_t aModelIndex, const std::string& aImmersiveName) = 0;
+diff --git a/app/src/main/res/layout/keyboard.xml b/app/src/main/res/layout/keyboard.xml
+index ad563e2..c792fab 100644
+--- a/app/src/main/res/layout/keyboard.xml
++++ b/app/src/main/res/layout/keyboard.xml
+@@ -138,6 +138,22 @@
+                 android:radius="4dp" />
+         </FrameLayout>
+ 
++        <HorizontalScrollView
++            android:id="@+id/cueQuickTypeScroll"
++            android:layout_width="match_parent"
++            android:layout_height="@dimen/autocompletion_widget_line_height"
++            android:layout_marginStart="38dp"
++            android:layout_marginEnd="38dp"
++            android:scrollbars="none"
++            android:visibility="visible">
++            <LinearLayout
++                android:id="@+id/cueQuickTypeRow"
++                android:layout_width="wrap_content"
++                android:layout_height="match_parent"
++                android:gravity="center_vertical"
++                android:orientation="horizontal" />
++        </HorizontalScrollView>
++
+         <com.igalia.wolvic.ui.views.AutoCompletionView
+             android:id="@+id/autoCompletionView"
+             android:layout_width="match_parent"
+diff --git a/app/src/openxr/cpp/OpenXRInputSource.cpp b/app/src/openxr/cpp/OpenXRInputSource.cpp
+index 4cab448..09a6fc8 100644
+--- a/app/src/openxr/cpp/OpenXRInputSource.cpp
++++ b/app/src/openxr/cpp/OpenXRInputSource.cpp
+@@ -369,6 +369,7 @@ ControllerDelegate::Button OpenXRInputSource::GetBrowserButton(const OpenXRButto
+     case OpenXRButtonType::Trackpad:
+       return ControllerDelegate::BUTTON_TOUCHPAD;
+     case OpenXRButtonType::Thumbstick:
++      return ControllerDelegate::BUTTON_THUMBSTICK;
+     case OpenXRButtonType::Thumbrest:
+       return ControllerDelegate::BUTTON_OTHERS;
+     case OpenXRButtonType::ButtonA:
+-- 
+2.50.1 (Apple Git-155)
+

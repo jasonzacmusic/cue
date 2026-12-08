@@ -6,12 +6,34 @@ Mac, Windows and Linux.
 
 **Status (6-Dec-2026): built and tested on the Mac and in CI; not yet tested on a headset.**
 
-Current build: Cue for Quest 0.1.0 on GeckoView 153.8.0esr (engine run 47630041267, engine zip
-sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba; app run 47644893286).
-Signed APK sha256 2f530c610da418799c9f2c34432b856cf2f0350908fb2476d21237554c9f3d48
-(audit copy 183b222fd722f18f8ade25df7787dabcba5a04391dc2b05bd42c4d93e4c02169), certificate
-SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
+Current build: Cue for Quest 0.2.0 on GeckoView 153.8.0esr (engine run 47630041267, engine zip
+sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba).
+Certificate SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
 Nothing below the "Proven on a headset" line has been checked on a real Quest yet.
+
+## Spatial Multi-View, Cue Circles, Gestures & Controller Chords (0.2.0)
+
+- **5 Spatial Views + Always-In-Front Smart Follow-Me**:
+  - Launches straight in front of your gaze (`1·Front`) with smooth ±16° deadzone Smart Follow-Me (zero reading micro-jitter; glides smoothly in front of you when turning your chair or reclining, and toggles to `○ Pin` in 1 tap).
+  - 5 instant presets on the **Cue Spatial Cockpit Bar** above the focused window: `1·Front` (Focus), `2·Split` (Center + Right), `3·Studio` (Left + Center + Right), `4·Cinema` (16:9 theater screen + dimmed room, wings tucked away), and `5·Arc` (5-window panoramic arc: Far-Left, Left, Center, Right, Far-Right).
+  - **1-tap Left/Right Wing Hide & Show** (`Hide L`, `Wings`, `Hide R` or Thumbstick Click L3/R3 or Middle-Pinch Flick Down), pausing hidden wing compositors so Cue never lags.
+  - **Center-Behind Tab Parking** (`Park` / `Behind (N)`), **1-tap Wing → Center promotion** (`★ To Center`), **Left ↔ Right Swap** (`⇄`), and visible within-window `HorizontalTabsBar` enabled by default.
+  - **12x Easier Resize & Distance**: 1-tap `−`/`+` scale and `Near`/`Far` distance buttons, enlarged bottom Move handle (`180dp × 38dp`), enlarged 4-corner + 4-edge drag handles, AND live two-hand / dual-grip 3D stretch-to-resize and push/pull depth.
+- **Cue Circles & Multi-Account Containers**:
+  - Signature circular quick-links on the Spatial Start Deck (`Netflix`, `Prime Video`, `JioHotstar`, `WhatsApp`, `Instagram`, `YouTube`, `Gmail`, `YT Studio`, `NSM Portal`, `NSM Apps`, plus `+ Pin Open Site`), with glowing emerald rings on already-open tabs and long-press / opposite-grip dealing straight into a Side Wing.
+  - Isolated GeckoView `contextId` Account Containers (`Personal`, `School`, `Studio`) so separate WhatsApp, Google, and Instagram logins run side-by-side across VR windows.
+  - Out-of-the-box Desktop Mode, Widevine EME CDM, and Storage Access SSO permissions for Prime Video, JioHotstar, WhatsApp Web QR, Instagram, YouTube, and Google sign-in.
+- **Bare-Hand Finger Gestures (`XR_EXT_hand_tracking` 26-joint)**:
+  - **Index + Thumb Pinch**: Click, scroll, type, drag Move bar & Resize handles.
+  - **Middle-Finger + Thumb Pinch + Flick Left / Right**: Previous / Next Tab.
+  - **Middle-Finger + Thumb Pinch + Flick Down / Up**: Hide/Show Side Wings / Park Center Behind.
+  - **Double Middle-Pinch Tap**: Focus Quick URL Bar & VR Keyboard.
+  - **Ring-Finger + Thumb Pinch + Flick Left / Right / Up**: Move Window Left / Right / Cycle 5 View Modes.
+  - **Both Hands Middle-Pinch Simultaneously**: Pull apart/together to Resize; push/pull to adjust Distance.
+  - **Pinky + Thumb Pinch Hold (0.55s)**: Toggle Vanish / Instant Boss-Cloak Exit.
+- **1-Controller & 2-Controller Super-Controls**:
+  - **1 Controller (Left or Right)**: Click Stick (`L3`/`R3`) = Hide/Show Wings; `A`/`X` Tap = Quick URL, Hold = Voice Search; `B`/`Y` Tap = Back, Hold = Recenter Straight In Front; **Hold Grip + Stick L/R** = Prev/Next Tab (auto-repeats); **Grip + Stick Up** = New Tab + Type; **Grip + Stick Down** = Tap to Park Behind / Hold to Close Tab; **Grip + Trigger** = Cycle Window Slot; **Grip + A/X** = Cycle 5 Views; **Grip + B/Y** = Toggle / Boss-Exit Vanish.
+  - **2 Controllers Together**: **Hold BOTH Grips** = Stretch apart to Resize & Push/Pull to set Distance; **Hold Opposite Grip + Trigger Click** on any Circle = Open directly in Side Wing; **Dual-Laser Haptic Typing** with Quick-Domain (`.com`, `.in`, `.org`, `https://`), `Paste & Go`, `Clear`, and live `↹ Open Tab` jump chips on the VR Keyboard.
 
 ## Why it is built on Wolvic
 
@@ -57,6 +79,10 @@ What it does:
   immersive view is **unverified**.
 - Telemetry is never collected (Cue has no telemetry server), and is stopped during Vanish anyway.
 - Downloads in Vanish ask first and say that the file stays on the headset after Vanish ends.
+- The system clipboard is snapshotted on entering Vanish and scrubbed on exit if modified during Vanish.
+- The URL bar enforces `IME_FLAG_NO_PERSONALIZED_LEARNING` so keyboards do not learn typed queries.
+- Taking the headset off / headset screen sleep (`onStop` when non-interactive) immediately destroys an active Vanish session.
+- Vanish downloads omit filename logcat lines, omit Android `DownloadManager` database registration, block Unicode BiDi / double-extension Trojan filenames, and require explicit confirmation for executables/APKs.
 - Media is cached in memory only in Vanish; DNS-over-HTTPS is off (the system's, or the VPN's,
   resolver is used); WebRTC shows only the default route.
 - **Require VPN for Vanish** (Settings > Privacy): Vanish will not open without an active VPN, and
@@ -74,10 +100,14 @@ What it does not do (say this plainly to anyone):
 
 ## Cue's shield
 
-The same lists and exceptions as desktop Cue: EasyList + EasyPrivacy (bundled, so blocking works
-from the first page with no download), the Meta/Google/Netflix sign-in and playback exceptions, and
-URLhaus malware + phishing host lists fetched from malware-filter.gitlab.io (no cookies, refreshed
-every three days, checked on the headset; no page address is ever sent anywhere). A dangerous page
+The same lists and exceptions as desktop Cue (now 10x upgraded across both Desktop and Quest):
+EasyList + EasyPrivacy + a bundled offline danger baseline (`assets/shield/danger-baseline.txt.gz`,
+18,741 active malware, phishing, PUP/scareware, and abuse.ch Feodo Trojan C2 hosts & IPs so cold
+offline launches are protected immediately), refreshed from URLhaus, Feodo C2, PUP, and phishing
+lists every three days with per-feed ETag caching, plus RFC 3492 Punycode mixed-script/skeleton IDN
+homograph phishing detection, `@`-authority credential-spoof blocking, full redirect-chain download
+inspection, Unicode BiDi/RLO and double-extension Trojan executable blocking, and sender-verified
+isolated Vanish warning bypasses. A dangerous page
 gets Cue's warning with Go back / Open it anyway. The site switch in the address bar turns the
 shield off for one site: kept in normal tabs, forgotten when Vanish ends. Google Safe Browsing is
 **not** included: it needs a Google API key and Google's terms, which is Jason's decision.

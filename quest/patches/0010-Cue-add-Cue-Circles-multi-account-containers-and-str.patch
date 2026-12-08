@@ -1,0 +1,1168 @@
+From c2142e096b9ee3da2a40bd820eb247dcdd4e447b Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <music@nathanielschool.com>
+Date: Tue, 8 Dec 2026 12:29:59 +0530
+Subject: [PATCH 10/11] Cue: add Cue Circles, multi-account containers, and
+ streaming/SSO login fixes
+
+---
+ .../wolvic/browser/api/impl/SettingsImpl.java |   4 +
+ .../wolvic/browser/api/impl/SettingsImpl.java |   7 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  11 +
+ .../wolvic/browser/PermissionDelegate.java    |  19 +-
+ .../wolvic/browser/api/WSessionSettings.java  |   6 +-
+ .../igalia/wolvic/browser/engine/Session.java |  13 +-
+ .../browser/engine/SessionSettings.java       |  19 +-
+ .../wolvic/browser/engine/SessionStore.java   |  19 +
+ .../wolvic/ui/views/CueCirclesDeckView.java   | 609 ++++++++++++++++++
+ .../wolvic/ui/views/NavigationURLBar.java     |  11 +
+ .../igalia/wolvic/ui/views/NewTabView.java    |   8 +
+ .../ui/widgets/NavigationBarWidget.java       |   9 +
+ .../wolvic/ui/widgets/TopBarWidget.java       |   7 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  61 ++
+ .../wolvic/vanish/QuestBrowserHandoff.java    |   7 +-
+ app/src/main/assets/desktopModeOverrides.json |  31 +-
+ app/src/main/res/layout/new_tab.xml           |  16 +-
+ app/src/main/res/raw/fxr_config.yaml          |   3 +
+ 18 files changed, 839 insertions(+), 21 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+index 505abcc..0069d79 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+@@ -20,6 +20,10 @@ public class SettingsImpl implements WSessionSettings {
+     int mViewportMode = WSessionSettings.VIEWPORT_MODE_MOBILE;
+ 
+     public SettingsImpl(boolean aPrivateMode) {
++        this(aPrivateMode, null);
++    }
++
++    public SettingsImpl(boolean aPrivateMode, @Nullable String aContextId) {
+         mPrivateMode = aPrivateMode;
+     }
+ 
+diff --git a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/SettingsImpl.java b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+index 0d6da37..2dec45c 100644
+--- a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
++++ b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+@@ -10,8 +10,15 @@ public class SettingsImpl implements WSessionSettings {
+     private GeckoSessionSettings mSettings;
+ 
+     public SettingsImpl(boolean usePrivateMode) {
++        this(usePrivateMode, null);
++    }
++
++    public SettingsImpl(boolean usePrivateMode, @Nullable String contextId) {
+         GeckoSessionSettings.Builder builder = new GeckoSessionSettings.Builder();
+         builder.usePrivateMode(usePrivateMode);
++        if (!usePrivateMode && contextId != null && !contextId.isEmpty()) {
++            builder.contextId(contextId);
++        }
+         mSettings = builder.build();
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index c229abf..808ee3c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -254,6 +254,17 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private boolean mIsHandTrackingEnabled = true;
+     private boolean mIsHandTrackingSupported = false;
+     private boolean mAreControllersAvailable = false;
++    private volatile boolean mOppositeGripModifierActive = false;
++
++    public boolean isOppositeGripModifierActive() {
++        return mOppositeGripModifierActive;
++    }
++
++    @Keep
++    @SuppressWarnings("unused")
++    private void setOppositeGripModifier(final boolean aActive) {
++        mOppositeGripModifierActive = aActive;
++    }
+     private long mLastBatteryUpdate = System.nanoTime();
+     private int mLastBatteryLevel = -1;
+     private PlatformActivityPlugin mPlatformPlugin;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index 2495fb5..d2d2fcf 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -251,14 +251,27 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+                     result.complete(ContentPermission.VALUE_DENY);
+                 }
+             };
+-            if (SettingsStore.getInstance(mContext).isDrmContentPlaybackSet()) {
++            if (SettingsStore.getInstance(mContext).isDrmContentPlaybackSet()
++                    || SettingsStore.getInstance(mContext).isDrmContentPlaybackEnabled()) {
+                 enableDrm.run();
+ 
+-            } else {
++            } else if (windowWidget != null) {
+                 windowWidget.showFirstTimeDrmDialog(enableDrm);
++            } else {
++                enableDrm.run();
++            }
++            if (windowWidget != null) {
++                windowWidget.setDrmUsed(true);
+             }
+-            windowWidget.setDrmUsed(true);
+             return result;
++        } else if (perm.permission == PERMISSION_STORAGE_ACCESS) {
++            // Allow Storage Access API so embedded OAuth / SSO sign-in flows (Google, JioHotstar, Prime, Instagram) succeed cleanly.
++            return WResult.fromValue(ContentPermission.VALUE_ALLOW);
++        } else if (perm.permission == PERMISSION_PERSISTENT_STORAGE) {
++            // Allow IndexedDB persistent storage in regular tabs (e.g. WhatsApp Web linked device), never in Vanish.
++            boolean vanish = com.igalia.wolvic.vanish.Vanish.isActive()
++                    || (aSession != null && aSession.getSettings() != null && aSession.getSettings().getUsePrivateMode());
++            return WResult.fromValue(vanish ? ContentPermission.VALUE_DENY : ContentPermission.VALUE_ALLOW);
+         } else {
+             Log.e(LOGTAG, "onContentPermissionRequest unknown permission: " + perm.permission);
+             return WResult.fromValue(ContentPermission.VALUE_DENY);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSessionSettings.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSessionSettings.java
+index 8987a22..e600c28 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSessionSettings.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSessionSettings.java
+@@ -7,7 +7,11 @@ import com.igalia.wolvic.browser.api.impl.SettingsImpl;
+ public interface WSessionSettings {
+ 
+     static WSessionSettings create(boolean usePrivateMode) {
+-        return new SettingsImpl(usePrivateMode);
++        return new SettingsImpl(usePrivateMode, null);
++    }
++
++    static WSessionSettings create(boolean usePrivateMode, @Nullable String contextId) {
++        return new SettingsImpl(usePrivateMode, contextId);
+     }
+ 
+     int DISPLAY_MODE_BROWSER = 0;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 5403e75..4679b12 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -573,7 +573,9 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     }
+ 
+     private WSession createWSession(@NonNull SessionSettings aSettings) {
+-        WSessionSettings settings = WSessionSettings.create(aSettings.isPrivateBrowsingEnabled());
++        WSessionSettings settings = WSessionSettings.create(
++                aSettings.isPrivateBrowsingEnabled(),
++                aSettings.getContextId());
+         settings.setUseTrackingProtection(aSettings.isTrackingProtectionEnabled());
+         settings.setUserAgentMode(aSettings.getUserAgentMode());
+         settings.setViewportMode(aSettings.getViewportMode());
+@@ -938,6 +940,15 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         return false;
+     }
+ 
++    public @androidx.annotation.Nullable String getContextId() {
++        if (mState.mSession != null) {
++            return mState.mSession.getSettings().getContextId();
++        } else if (mState.mSettings != null) {
++            return mState.mSettings.getContextId();
++        }
++        return null;
++    }
++
+     public void setWebXRState(@SessionState.WebXRState int aWebXRState) {
+         if (aWebXRState != mState.mWebXRState) {
+             mState.mWebXRState = aWebXRState;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionSettings.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionSettings.java
+index 49b64f3..d8e79c4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionSettings.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionSettings.java
+@@ -17,6 +17,7 @@ class SessionSettings {
+     private int userAgentMode;
+     private int viewportMode;
+     private String userAgentOverride;
++    private String contextId;
+ 
+     /* package */ SessionSettings() {
+     }
+@@ -28,6 +29,7 @@ class SessionSettings {
+         this.userAgentMode = builder.userAgentMode;
+         this.viewportMode = builder.viewportMode;
+         this.userAgentOverride = builder.userAgentOverride;
++        this.contextId = builder.contextId;
+     }
+ 
+     public boolean isPrivateBrowsingEnabled() { return isPrivateBrowsingEnabled; }
+@@ -67,6 +69,10 @@ class SessionSettings {
+ 
+     public void setViewportMode(final int mode) { viewportMode = mode; }
+ 
++    public String getContextId() { return contextId; }
++
++    public void setContextId(String contextId) { this.contextId = contextId; }
++
+     public static class Builder {
+ 
+         private boolean isPrivateBrowsingEnabled;
+@@ -75,6 +81,7 @@ class SessionSettings {
+         private int userAgentMode;
+         private int viewportMode;
+         private String userAgentOverride;
++        private String contextId;
+ 
+         public Builder() {
+         }
+@@ -111,9 +118,16 @@ class SessionSettings {
+             return this;
+         }
+ 
++        public Builder withContextId(String contextId) {
++            this.contextId = contextId;
++            return this;
++        }
++
+         public Builder withDefaultSettings(Context context) {
+             int ua = SettingsStore.getInstance(context).getUaMode();
+-            int viewport = WSessionSettings.VIEWPORT_MODE_MOBILE;
++            int viewport = (ua == WSessionSettings.USER_AGENT_MODE_DESKTOP)
++                    ? WSessionSettings.VIEWPORT_MODE_DESKTOP
++                    : WSessionSettings.VIEWPORT_MODE_MOBILE;
+ 
+             TrackingProtectionPolicy policy = TrackingProtectionStore.getTrackingProtectionPolicy(context);
+             return new SessionSettings.Builder()
+@@ -121,7 +135,8 @@ class SessionSettings {
+                     .withTrackingProtection(policy.shouldBlockContent())
+                     .withSuspendMediaWhenInactive(true)
+                     .withUserAgent(ua)
+-                    .withViewport(viewport);
++                    .withViewport(viewport)
++                    .withContextId(SessionStore.get().getActiveContextId());
+         }
+ 
+         public SessionSettings build(){
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 2557d9d..1424624 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -92,6 +92,15 @@ public class SessionStore implements
+     private BrowserIconsHelper mBrowserIconsHelper;
+     private RemoteImageHelper mRemoteImageHelper;
+     private final LinkedHashSet<SessionChangeListener> mSessionChangeListeners;
++    private String mActiveContextId = null; // null = Personal (default container); "cue-school" / "cue-studio" / custom = isolated containers
++
++    public @Nullable String getActiveContextId() {
++        return mActiveContextId;
++    }
++
++    public void setActiveContextId(@Nullable String contextId) {
++        mActiveContextId = (contextId != null && !contextId.isEmpty()) ? contextId : null;
++    }
+ 
+     private SessionStore() {
+         mSessions = new ArrayList<>();
+@@ -235,6 +244,16 @@ public class SessionStore implements
+         return addSession(session);
+     }
+ 
++    @NonNull
++    public Session createSession(boolean aPrivateMode, @Nullable String aContextId) {
++        SessionSettings settings = new SessionSettings(
++                new SessionSettings.Builder()
++                        .withDefaultSettings(mContext)
++                        .withContextId(aContextId)
++                        .withPrivateBrowsing(aPrivateMode));
++        return createSession(settings, Session.SESSION_OPEN);
++    }
++
+     @NonNull
+     public Session createSession(boolean aPrivateMode) {
+         SessionSettings settings = new SessionSettings(new SessionSettings.Builder().withDefaultSettings(mContext).withPrivateBrowsing(aPrivateMode));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+new file mode 100644
+index 0000000..86e927c
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+@@ -0,0 +1,609 @@
++/* -*- Mode: Java; c-basic-offset: 4; tab-width: 4; indent-tabs-mode: nil; -*-
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui.views;
++
++import android.content.ClipData;
++import android.content.ClipboardManager;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
++import android.text.TextUtils;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.GridLayout;
++import android.widget.HorizontalScrollView;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.preference.PreferenceManager;
++
++import com.igalia.wolvic.VRBrowserActivity;
++import com.igalia.wolvic.audio.AudioEngine;
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++import com.igalia.wolvic.ui.widgets.Windows;
++import com.igalia.wolvic.utils.UrlUtils;
++import com.igalia.wolvic.vanish.Vanish;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.Objects;
++
++/**
++ * Cue Spatial Start Deck:
++ * 1. Multi-Account Container Circles (Personal · School · Studio) isolated via GeckoView contextId.
++ * 2. Quick Link / Search / Paste & Go / Voice input bar.
++ * 3. Signature Cue Circles for streaming & logged-in apps (Netflix, Prime Video, JioHotstar,
++ *    WhatsApp, Instagram, YouTube, Gmail, YT Studio, NSM Portal, NSM Apps + user-pinned Circles),
++ *    with live glowing rings for already-open tabs and 1-tap / long-press Side-Wing dealing.
++ * 4. Creator & NSM quick search engines.
++ */
++public class CueCirclesDeckView extends LinearLayout {
++
++    private static final String PREF_CUSTOM_CIRCLES = "cue_custom_circles_v1";
++
++    public static final class CircleItem {
++        public final String label;
++        public final String badge;
++        public final String url;
++        public final String matchHost;
++        public final int color;
++        public final boolean custom;
++
++        public CircleItem(String label, String badge, String url, String matchHost, int color, boolean custom) {
++            this.label = label;
++            this.badge = badge;
++            this.url = url;
++            this.matchHost = matchHost;
++            this.color = color;
++            this.custom = custom;
++        }
++    }
++
++    private final AudioEngine mAudio;
++    private boolean mDealToWing = false;
++
++    public CueCirclesDeckView(@NonNull Context context) {
++        super(context);
++        mAudio = AudioEngine.fromContext(context);
++        setOrientation(VERTICAL);
++        setGravity(Gravity.CENTER_HORIZONTAL);
++        setPadding(dp(24), dp(20), dp(24), dp(8));
++        rebuild();
++    }
++
++    private int dp(float v) {
++        return Math.round(v * getResources().getDisplayMetrics().density);
++    }
++
++    private void feedback(View v) {
++        if (v != null) v.requestFocusFromTouch();
++        if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
++        if (getContext() instanceof VRBrowserActivity) {
++            ((VRBrowserActivity) getContext()).triggerHapticFeedback(0);
++        }
++    }
++
++    private GradientDrawable roundedBox(int fill, int strokeColor, float strokeDp, float radiusDp) {
++        GradientDrawable d = new GradientDrawable();
++        d.setShape(GradientDrawable.RECTANGLE);
++        d.setCornerRadius(dp(radiusDp));
++        d.setColor(fill);
++        if (strokeDp > 0) {
++            d.setStroke(Math.max(1, dp(strokeDp)), strokeColor);
++        }
++        return d;
++    }
++
++    private GradientDrawable circleDrawable(int fill, int ringColor, float ringDp) {
++        GradientDrawable d = new GradientDrawable();
++        d.setShape(GradientDrawable.OVAL);
++        d.setColor(fill);
++        if (ringDp > 0) {
++            d.setStroke(Math.max(1, dp(ringDp)), ringColor);
++        }
++        return d;
++    }
++
++    private List<CircleItem> loadCircles() {
++        List<CircleItem> items = new ArrayList<>();
++        items.add(new CircleItem("Netflix", "N", "https://www.netflix.com", "netflix.com", Color.parseColor("#E50914"), false));
++        items.add(new CircleItem("Prime Video", "PV", "https://www.primevideo.com", "primevideo.com", Color.parseColor("#00A8E1"), false));
++        items.add(new CircleItem("JioHotstar", "JH", "https://www.jiohotstar.com", "hotstar.com", Color.parseColor("#6D28D9"), false));
++        items.add(new CircleItem("WhatsApp", "WA", "https://web.whatsapp.com", "whatsapp.com", Color.parseColor("#16A34A"), false));
++        items.add(new CircleItem("Instagram", "IG", "https://www.instagram.com", "instagram.com", Color.parseColor("#DB2777"), false));
++        items.add(new CircleItem("YouTube", "YT", "https://www.youtube.com", "www.youtube.com", Color.parseColor("#DC2626"), false));
++        items.add(new CircleItem("Gmail", "M", "https://mail.google.com", "mail.google.com", Color.parseColor("#EA580C"), false));
++        items.add(new CircleItem("YT Studio", "YS", "https://studio.youtube.com", "studio.youtube.com", Color.parseColor("#991B1B"), false));
++        items.add(new CircleItem("NSM Portal", "NSM", "https://learning-portal.nathanielschool.com", "learning-portal.nathanielschool.com", Color.parseColor("#C2410C"), false));
++        items.add(new CircleItem("NSM Apps", "♪", "https://apps.nathanielschool.com", "apps.nathanielschool.com", Color.parseColor("#B45309"), false));
++
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getContext());
++        String raw = prefs.getString(PREF_CUSTOM_CIRCLES, "[]");
++        try {
++            JSONArray arr = new JSONArray(raw);
++            for (int i = 0; i < arr.length(); i++) {
++                JSONObject o = arr.optJSONObject(i);
++                if (o == null) continue;
++                String label = o.optString("label");
++                String badge = o.optString("badge", "•");
++                String url = o.optString("url");
++                String host = o.optString("host");
++                int color = o.optInt("color", Color.parseColor("#2563EB"));
++                if (!url.isEmpty() && !label.isEmpty()) {
++                    items.add(new CircleItem(label, badge, url, host, color, true));
++                }
++            }
++        } catch (Exception ignored) {
++        }
++        return items;
++    }
++
++    private void saveCustomCircle(@NonNull String label, @NonNull String url) {
++        if (Vanish.isActive()) return;
++        Uri parsed = Uri.parse(url);
++        String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.ROOT) : url;
++        if (host.startsWith("www.")) host = host.substring(4);
++        String cleanLabel = label.trim();
++        if (cleanLabel.isEmpty()) cleanLabel = host;
++        if (cleanLabel.length() > 14) cleanLabel = cleanLabel.substring(0, 14);
++        String badge = cleanLabel.length() >= 2
++                ? cleanLabel.substring(0, 2).toUpperCase(Locale.ROOT)
++                : cleanLabel.toUpperCase(Locale.ROOT);
++        int[] palette = new int[]{
++                Color.parseColor("#2563EB"), Color.parseColor("#0891B2"),
++                Color.parseColor("#059669"), Color.parseColor("#7C3AED"),
++                Color.parseColor("#D97706")
++        };
++        int color = palette[Math.abs(host.hashCode()) % palette.length];
++
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getContext());
++        try {
++            JSONArray arr = new JSONArray(prefs.getString(PREF_CUSTOM_CIRCLES, "[]"));
++            for (int i = 0; i < arr.length(); i++) {
++                JSONObject existing = arr.optJSONObject(i);
++                if (existing != null && url.equalsIgnoreCase(existing.optString("url"))) {
++                    return;
++                }
++            }
++            JSONObject obj = new JSONObject();
++            obj.put("label", cleanLabel);
++            obj.put("badge", badge);
++            obj.put("url", url);
++            obj.put("host", host);
++            obj.put("color", color);
++            arr.put(obj);
++            prefs.edit().putString(PREF_CUSTOM_CIRCLES, arr.toString()).apply();
++        } catch (Exception ignored) {
++        }
++        rebuild();
++    }
++
++    private void removeCustomCircle(@NonNull String url) {
++        if (Vanish.isActive()) return;
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getContext());
++        try {
++            JSONArray arr = new JSONArray(prefs.getString(PREF_CUSTOM_CIRCLES, "[]"));
++            JSONArray out = new JSONArray();
++            for (int i = 0; i < arr.length(); i++) {
++                JSONObject o = arr.optJSONObject(i);
++                if (o != null && !url.equalsIgnoreCase(o.optString("url"))) {
++                    out.put(o);
++                }
++            }
++            prefs.edit().putString(PREF_CUSTOM_CIRCLES, out.toString()).apply();
++        } catch (Exception ignored) {
++        }
++        rebuild();
++    }
++
++    private @Nullable Session findMatchingOpenSession(@NonNull CircleItem item, boolean privateMode, @Nullable String activeContextId) {
++        for (Session s : SessionStore.get().getSessions(privateMode)) {
++            if (!privateMode && !Objects.equals(s.getContextId(), activeContextId)) {
++                continue;
++            }
++            String uri = s.getCurrentUri();
++            if (uri == null || uri.isEmpty()) continue;
++            String host = Uri.parse(uri).getHost();
++            if (host == null) continue;
++            host = host.toLowerCase(Locale.ROOT);
++            if (host.equals(item.matchHost) || host.endsWith("." + item.matchHost)
++                    || (item.matchHost.equals("hotstar.com") && host.contains("hotstar.com"))) {
++                return s;
++            }
++        }
++        return null;
++    }
++
++    public void rebuild() {
++        removeAllViews();
++        VRBrowserActivity activity = (getContext() instanceof VRBrowserActivity)
++                ? (VRBrowserActivity) getContext() : null;
++        Windows windows = activity != null ? activity.getWindows() : null;
++        boolean isVanish = (windows != null && windows.isInPrivateMode()) || Vanish.isActive();
++        String activeCtx = SessionStore.get().getActiveContextId();
++
++        LinearLayout card = new LinearLayout(getContext());
++        card.setOrientation(VERTICAL);
++        LayoutParams cardLp = new LayoutParams(dp(860), LayoutParams.WRAP_CONTENT);
++        card.setLayoutParams(cardLp);
++        card.setPadding(dp(24), dp(20), dp(24), dp(20));
++        card.setBackground(roundedBox(
++                isVanish ? Color.parseColor("#F0191024") : Color.parseColor("#EC111827"),
++                isVanish ? Color.parseColor("#66C084FC") : Color.parseColor("#2EFFFFFF"),
++                1f, 22f));
++
++        // 1. Header Row: Brand + Account Containers + Wing Deal Toggle
++        LinearLayout header = new LinearLayout(getContext());
++        header.setOrientation(HORIZONTAL);
++        header.setGravity(Gravity.CENTER_VERTICAL);
++        header.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++
++        LinearLayout brandCol = new LinearLayout(getContext());
++        brandCol.setOrientation(VERTICAL);
++        LayoutParams brandLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
++        brandCol.setLayoutParams(brandLp);
++
++        TextView title = new TextView(getContext());
++        title.setText(isVanish ? "◎ Cue · Vanish" : "◎ Cue");
++        title.setTextColor(Color.WHITE);
++        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22f);
++        title.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
++        brandCol.addView(title);
++
++        TextView subtitle = new TextView(getContext());
++        subtitle.setText(isVanish
++                ? "Ephemeral memory only · Clipboard & history wiped on exit or headset off"
++                : "10x Shield Active · Tap Circle to open or switch · Hold Circle to deal to Side Wing");
++        subtitle.setTextColor(isVanish ? Color.parseColor("#D8B4FE") : Color.parseColor("#94A3B8"));
++        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
++        brandCol.addView(subtitle);
++        header.addView(brandCol);
++
++        if (!isVanish) {
++            header.addView(makeAccountPill("Personal", null, Color.parseColor("#2563EB"), activeCtx, windows));
++            header.addView(makeAccountPill("School", "cue-school", Color.parseColor("#C2410C"), activeCtx, windows));
++            header.addView(makeAccountPill("Studio", "cue-studio", Color.parseColor("#059669"), activeCtx, windows));
++        }
++
++        TextView wingToggle = makeActionChip(
++                mDealToWing ? "◫ Target: Side Wing" : "▣ Target: This Window",
++                mDealToWing ? Color.parseColor("#E60284C7") : Color.parseColor("#22FFFFFF"),
++                mDealToWing ? Color.parseColor("#9938BDF8") : Color.parseColor("#33FFFFFF"),
++                v -> {
++                    mDealToWing = !mDealToWing;
++                    rebuild();
++                });
++        header.addView(wingToggle);
++        card.addView(header);
++
++        // 2. Quick Address / Search / Paste & Go / Voice Row
++        LinearLayout searchRow = new LinearLayout(getContext());
++        searchRow.setOrientation(HORIZONTAL);
++        searchRow.setGravity(Gravity.CENTER_VERTICAL);
++        LayoutParams srLp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(48));
++        srLp.topMargin = dp(16);
++        searchRow.setLayoutParams(srLp);
++
++        TextView fakeInput = new TextView(getContext());
++        fakeInput.setText("🔍   Type a link, domain, or search query…");
++        fakeInput.setTextColor(Color.parseColor("#CBD5E1"));
++        fakeInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
++        fakeInput.setGravity(Gravity.CENTER_VERTICAL);
++        fakeInput.setPadding(dp(16), 0, dp(16), 0);
++        fakeInput.setBackground(roundedBox(Color.parseColor("#1F2937"), Color.parseColor("#475569"), 1f, 14f));
++        LayoutParams fiLp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
++        fiLp.rightMargin = dp(8);
++        fakeInput.setLayoutParams(fiLp);
++        fakeInput.setOnClickListener(v -> {
++            feedback(v);
++            if (activity != null && activity.getNavigationBar() != null) {
++                activity.getNavigationBar().focusUrlInput("");
++            }
++        });
++        searchRow.addView(fakeInput);
++
++        TextView pasteGo = makeBarButton("📋 Paste & Go", Color.parseColor("#1E3A8A"), Color.parseColor("#60A5FA"), v -> {
++            ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
++            if (cm != null && cm.hasPrimaryClip()) {
++                ClipData clip = cm.getPrimaryClip();
++                if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0).getText() != null) {
++                    String text = clip.getItemAt(0).getText().toString().trim();
++                    if (!text.isEmpty()) {
++                        launchTargetUrl(resolveInputToUrl(text), mDealToWing);
++                        return;
++                    }
++                }
++            }
++            if (activity != null && activity.getNavigationBar() != null) {
++                activity.getNavigationBar().focusUrlInput("");
++            }
++        });
++        searchRow.addView(pasteGo);
++
++        TextView voiceBtn = makeBarButton("🎤 Voice", Color.parseColor("#1F2937"), Color.parseColor("#475569"), v -> {
++            if (activity != null && activity.getNavigationBar() != null) {
++                activity.getNavigationBar().onVoiceSearchClicked();
++            }
++        });
++        searchRow.addView(voiceBtn);
++        card.addView(searchRow);
++
++        // 3. Cue Circles Grid (6 columns)
++        List<CircleItem> circles = loadCircles();
++        GridLayout grid = new GridLayout(getContext());
++        grid.setColumnCount(6);
++        LayoutParams gridLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        gridLp.topMargin = dp(18);
++        grid.setLayoutParams(gridLp);
++
++        for (CircleItem item : circles) {
++            Session openMatch = findMatchingOpenSession(item, isVanish, activeCtx);
++            grid.addView(makeCircleTile(item, openMatch, windows));
++        }
++        if (!isVanish) {
++            grid.addView(makePinRecentTile(isVanish));
++        }
++        card.addView(grid);
++
++        // 4. Quick Search & NSM Jump Strip
++        HorizontalScrollView stripScroll = new HorizontalScrollView(getContext());
++        stripScroll.setHorizontalScrollBarEnabled(false);
++        LayoutParams ssLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        ssLp.topMargin = dp(14);
++        stripScroll.setLayoutParams(ssLp);
++
++        LinearLayout strip = new LinearLayout(getContext());
++        strip.setOrientation(HORIZONTAL);
++        strip.setGravity(Gravity.CENTER_VERTICAL);
++
++        String[][] quickJumps = new String[][]{
++                {"Google", "https://www.google.com"},
++                {"Images", "https://images.google.com"},
++                {"Ask Claude", "https://claude.ai/new"},
++                {"Ask ChatGPT", "https://chatgpt.com"},
++                {"GitHub", "https://github.com/jasonzacmusic"},
++                {"NSM Students", "https://students.nathanielschool.com"},
++                {"Chord Trees", "https://chord-trees.nathanielschool.com"},
++                {"3·Studio View", "cue://view/3"},
++                {"5·Command Arc", "cue://view/5"}
++        };
++        for (String[] q : quickJumps) {
++            final String qLabel = q[0];
++            final String qUrl = q[1];
++            strip.addView(makeActionChip(qLabel, Color.parseColor("#1E293B"), Color.parseColor("#334155"), v -> {
++                if (qUrl.startsWith("cue://view/") && windows != null) {
++                    int mode = Integer.parseInt(qUrl.substring("cue://view/".length()));
++                    windows.applyViewMode(mode);
++                } else {
++                    launchTargetUrl(qUrl, mDealToWing);
++                }
++            }));
++        }
++        stripScroll.addView(strip);
++        card.addView(stripScroll);
++
++        addView(card);
++    }
++
++    private View makeAccountPill(String name, @Nullable String ctxId, int accent, @Nullable String activeCtx, @Nullable Windows windows) {
++        boolean selected = Objects.equals(ctxId, activeCtx);
++        int bg = selected ? accent : Color.parseColor("#1EFFFFFF");
++        int border = selected ? Color.WHITE : Color.parseColor("#33FFFFFF");
++        return makeActionChip((selected ? "● " : "○ ") + name, bg, border, v -> {
++            if (windows != null) {
++                windows.switchFocusedNewTabContainer(ctxId);
++            } else {
++                SessionStore.get().setActiveContextId(ctxId);
++            }
++            rebuild();
++        });
++    }
++
++    private TextView makeActionChip(String text, int bg, int border, OnClickListener action) {
++        TextView tv = new TextView(getContext());
++        tv.setText(text);
++        tv.setTextColor(Color.WHITE);
++        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
++        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        tv.setGravity(Gravity.CENTER);
++        tv.setPadding(dp(11), dp(6), dp(11), dp(6));
++        tv.setBackground(roundedBox(bg, border, 1f, 999f));
++        LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(32));
++        lp.setMargins(dp(3), 0, dp(3), 0);
++        tv.setLayoutParams(lp);
++        tv.setOnClickListener(v -> {
++            feedback(v);
++            action.onClick(v);
++        });
++        return tv;
++    }
++
++    private TextView makeBarButton(String text, int bg, int border, OnClickListener action) {
++        TextView tv = new TextView(getContext());
++        tv.setText(text);
++        tv.setTextColor(Color.WHITE);
++        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
++        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        tv.setGravity(Gravity.CENTER);
++        tv.setPadding(dp(14), 0, dp(14), 0);
++        tv.setBackground(roundedBox(bg, border, 1f, 14f));
++        LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
++        lp.leftMargin = dp(6);
++        tv.setLayoutParams(lp);
++        tv.setOnClickListener(v -> {
++            feedback(v);
++            action.onClick(v);
++        });
++        return tv;
++    }
++
++    private View makeCircleTile(@NonNull CircleItem item, @Nullable Session openMatch, @Nullable Windows windows) {
++        LinearLayout cell = new LinearLayout(getContext());
++        cell.setOrientation(VERTICAL);
++        cell.setGravity(Gravity.CENTER_HORIZONTAL);
++        GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
++        glp.width = dp(134);
++        glp.bottomMargin = dp(14);
++        cell.setLayoutParams(glp);
++        cell.setPadding(dp(4), dp(4), dp(4), dp(4));
++
++        FrameLayout orbWrap = new FrameLayout(getContext());
++        orbWrap.setLayoutParams(new LayoutParams(dp(66), dp(66)));
++
++        TextView orb = new TextView(getContext());
++        orb.setText(item.badge);
++        orb.setTextColor(Color.WHITE);
++        orb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, item.badge.length() >= 3 ? 15f : 19f);
++        orb.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
++        orb.setGravity(Gravity.CENTER);
++        boolean isOpen = openMatch != null;
++        orb.setBackground(circleDrawable(
++                item.color,
++                isOpen ? Color.parseColor("#34D399") : Color.parseColor("#40FFFFFF"),
++                isOpen ? 3f : 1.2f));
++        orb.setLayoutParams(new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++        orbWrap.addView(orb);
++
++        if (isOpen) {
++            View dot = new View(getContext());
++            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(14), dp(14));
++            dlp.gravity = Gravity.TOP | Gravity.END;
++            dot.setLayoutParams(dlp);
++            dot.setBackground(circleDrawable(Color.parseColor("#10B981"), Color.parseColor("#0F172A"), 2f));
++            orbWrap.addView(dot);
++        }
++
++        cell.addView(orbWrap);
++
++        TextView caption = new TextView(getContext());
++        caption.setText(isOpen ? ("● " + item.label) : item.label);
++        caption.setTextColor(isOpen ? Color.parseColor("#6EE7B7") : Color.parseColor("#E2E8F0"));
++        caption.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
++        caption.setSingleLine(true);
++        caption.setEllipsize(TextUtils.TruncateAt.END);
++        caption.setGravity(Gravity.CENTER);
++        LayoutParams clp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        clp.topMargin = dp(6);
++        caption.setLayoutParams(clp);
++        cell.addView(caption);
++
++        cell.setOnClickListener(v -> {
++            feedback(v);
++            boolean oppositeGripWing = (getContext() instanceof VRBrowserActivity)
++                    && ((VRBrowserActivity) getContext()).isOppositeGripModifierActive();
++            if (openMatch != null && windows != null && !mDealToWing && !oppositeGripWing) {
++                windows.activateOrFocusSession(openMatch);
++            } else {
++                launchTargetUrl(item.url, mDealToWing || oppositeGripWing);
++            }
++        });
++
++        cell.setOnLongClickListener(v -> {
++            feedback(v);
++            if (item.custom) {
++                removeCustomCircle(item.url);
++            } else {
++                launchTargetUrl(item.url, true);
++            }
++            return true;
++        });
++
++        return cell;
++    }
++
++    private View makePinRecentTile(boolean privateMode) {
++        LinearLayout cell = new LinearLayout(getContext());
++        cell.setOrientation(VERTICAL);
++        cell.setGravity(Gravity.CENTER_HORIZONTAL);
++        GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
++        glp.width = dp(134);
++        glp.bottomMargin = dp(14);
++        cell.setLayoutParams(glp);
++        cell.setPadding(dp(4), dp(4), dp(4), dp(4));
++
++        TextView orb = new TextView(getContext());
++        orb.setText("+");
++        orb.setTextColor(Color.parseColor("#93C5FD"));
++        orb.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 24f);
++        orb.setGravity(Gravity.CENTER);
++        orb.setBackground(circleDrawable(Color.parseColor("#1E293B"), Color.parseColor("#60A5FA"), 1.5f));
++        orb.setLayoutParams(new LayoutParams(dp(66), dp(66)));
++        cell.addView(orb);
++
++        TextView caption = new TextView(getContext());
++        caption.setText("Pin Open Site");
++        caption.setTextColor(Color.parseColor("#93C5FD"));
++        caption.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
++        caption.setGravity(Gravity.CENTER);
++        LayoutParams clp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        clp.topMargin = dp(6);
++        caption.setLayoutParams(clp);
++        cell.addView(caption);
++
++        cell.setOnClickListener(v -> {
++            feedback(v);
++            List<Session> sessions = SessionStore.get().getSessions(privateMode);
++            for (int i = sessions.size() - 1; i >= 0; i--) {
++                Session s = sessions.get(i);
++                String u = s.getCurrentUri();
++                if (u != null && (u.startsWith("https://") || u.startsWith("http://")) && !UrlUtils.isAboutPage(u)) {
++                    String t = s.getCurrentTitle();
++                    if (t == null || t.isEmpty()) t = Uri.parse(u).getHost();
++                    saveCustomCircle(t != null ? t : "Site", u);
++                    return;
++                }
++            }
++            if (getContext() instanceof VRBrowserActivity) {
++                VRBrowserActivity act = (VRBrowserActivity) getContext();
++                WindowWidget fw = act.getFocusedWindow();
++                if (fw != null) {
++                    fw.showAlert("Pin a Site to Cue Circles",
++                            "Open any website in a tab, then tap '+ Pin Open Site' on a New Tab (or tap ★ in the address bar) to add it to your Cue Circles.",
++                            null);
++                }
++            }
++        });
++        return cell;
++    }
++
++    public static String resolveInputToUrl(@NonNull String raw) {
++        String v = raw.trim();
++        if (v.isEmpty()) return "https://www.google.com";
++        if (v.matches("(?i)^[a-z][\\w+.-]*://.*")) return v;
++        if (!v.contains(" ") && v.matches("(?i)^[^/]+\\.[a-z]{2,}(:\\d+)?(/.*)?$")) {
++            return "https://" + v;
++        }
++        return "https://www.google.com/search?q=" + Uri.encode(v);
++    }
++
++    private void launchTargetUrl(@NonNull String url, boolean inWing) {
++        if (getContext() instanceof VRBrowserActivity) {
++            VRBrowserActivity act = (VRBrowserActivity) getContext();
++            if (inWing && act.getWindows() != null) {
++                act.getWindows().openUrlInSideWing(url, true);
++                return;
++            }
++        }
++        Session active = SessionStore.get().getActiveSession();
++        if (active != null) {
++            active.loadUri(url);
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+index 580c264..26c9ae5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+@@ -317,6 +317,17 @@ public class NavigationURLBar extends FrameLayout {
+         mDelegate = delegate;
+     }
+ 
++    public void focusAndSelectUrl(@androidx.annotation.Nullable String prefill) {
++        if (mBinding == null || mBinding.urlEditText == null) return;
++        mBinding.urlEditText.requestFocusFromTouch();
++        if (prefill != null) {
++            mBinding.urlEditText.setText(prefill);
++            mBinding.urlEditText.setSelection(prefill.length());
++        } else {
++            mBinding.urlEditText.selectAll();
++        }
++    }
++
+     private void handleBookmarkClick() {
+         if (mSession != null && mSession.isPrivateMode()) {
+             return; // Cue: a bookmark made in Vanish would outlive it
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
+index 432bd99..6ba5ea1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
+@@ -39,6 +39,7 @@ public class NewTabView extends FrameLayout {
+     private TopSitesHelper mTopSitesHelper;
+     private TopSitesFeature mTopSitesFeature;
+     private ExperiencesAdapter mExperiencesAdapter;
++    private CueCirclesDeckView mCueCirclesDeck;
+ 
+     public NewTabView(Context context) {
+         super(context);
+@@ -63,6 +64,10 @@ public class NewTabView extends FrameLayout {
+ 
+         mBinding.logo.setOnClickListener(v -> openUrl(getContext().getString(R.string.home_page_url)));
+ 
++        mCueCirclesDeck = new CueCirclesDeckView(getContext());
++        mBinding.cueCirclesContainer.removeAllViews();
++        mBinding.cueCirclesContainer.addView(mCueCirclesDeck);
++
+         // Announcements
+         mAnnouncementsAdapter = new AnnouncementsAdapter(getContext());
+         mAnnouncementsAdapter.setClickListener(mAnnouncementsClickListener);
+@@ -139,6 +144,9 @@ public class NewTabView extends FrameLayout {
+     protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
+         mTopSitesFeature.start();
++        if (mCueCirclesDeck != null) {
++            mCueCirclesDeck.rebuild();
++        }
+     }
+ 
+     @Override
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+index 0f302c8..c145102 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+@@ -1006,6 +1006,15 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         mViewModel.setIsMicrophoneEnabled(true);
+     }
+ 
++    public void focusUrlInput(@Nullable String prefill) {
++        if (mViewModel != null && Boolean.TRUE.equals(mViewModel.getIsFindInPage().getValue() != null ? mViewModel.getIsFindInPage().getValue().get() : Boolean.FALSE)) {
++            mViewModel.setIsFindInPage(false);
++        }
++        if (mBinding != null && mBinding.navigationBarNavigation != null && mBinding.navigationBarNavigation.urlBar != null) {
++            mBinding.navigationBarNavigation.urlBar.focusAndSelectUrl(prefill);
++        }
++    }
++
+     private void closeFloatingMenus() {
+         if (mProjectionMenu != null) {
+             mProjectionMenu.hide(KEEP_WIDGET);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 2625eca..9a85f6d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -257,6 +257,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mFocusedRow.setLayoutParams(new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+ 
++        mFocusedRow.addView(makePill("◎", STYLE_ACTIVE_BLUE, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null && w.getFocusedWindow() != null) {
++                w.addTab(w.getFocusedWindow(), null);
++            }
++        }));
++
+         String[] modeLabels = new String[]{"1·Front", "2·Split", "3·Studio", "4·Cinema", "5·Arc"};
+         for (int i = 0; i < 5; i++) {
+             final int mode = i + 1;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 02b1126..730f7c8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1535,6 +1535,67 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+     }
+ 
++    /** Opens a URL directly in a Left or Right side-wing window (unhiding the wing automatically). */
++    public void openUrlInSideWing(@NonNull String url, boolean preferRight) {
++        WindowPlacement primary = preferRight ? WindowPlacement.RIGHT : WindowPlacement.LEFT;
++        WindowPlacement secondary = preferRight ? WindowPlacement.LEFT : WindowPlacement.RIGHT;
++        WindowWidget wing = getWindowWithPlacement(primary);
++        WindowPlacement chosen = primary;
++        if (wing != null && wing.getSession() != null && !wing.isCurrentUriBlank() && getWindowWithPlacement(secondary) == null) {
++            chosen = secondary;
++            wing = null;
++        }
++        if (chosen.isLeftSide()) mLeftWingHidden = false;
++        if (chosen.isRightSide()) mRightWingHidden = false;
++
++        if (wing == null) {
++            Session session = SessionStore.get().createSession(mPrivateMode, SessionStore.get().getActiveContextId());
++            wing = createWindow(session);
++            placeWindow(wing, chosen);
++            updateMaxWindowScales();
++            mWidgetManager.addWidget(wing);
++            session.loadUri(url);
++        } else {
++            addTab(wing, url);
++        }
++        updateCurvedMode(true);
++        updateViews();
++    }
++
++    /** Focuses or unparks an existing Session across all windows/parked tabs, unhiding its wing if needed. */
++    public void activateOrFocusSession(@NonNull Session target) {
++        parkedList().remove(target);
++        WindowWidget holder = getWindowWithSession(target, mPrivateMode);
++        if (holder != null) {
++            WindowPlacement p = holder.getWindowPlacement();
++            if (p.isLeftSide() && mLeftWingHidden) mLeftWingHidden = false;
++            if (p.isRightSide() && mRightWingHidden) mRightWingHidden = false;
++            focusWindow(holder);
++            updateViews();
++        } else {
++            onTabSelect(target);
++            updateViews();
++        }
++    }
++
++    /** Replaces a blank new-tab session on the focused window when the user switches Account Container. */
++    public void switchFocusedNewTabContainer(@Nullable String contextId) {
++        SessionStore.get().setActiveContextId(contextId);
++        if (mPrivateMode) return;
++        WindowWidget focused = getFocusedWindow();
++        if (focused == null || focused.getSession() == null) return;
++        String currentUri = focused.getSession().getCurrentUri();
++        boolean isBlankOrHome = focused.isCurrentUriBlank() || UrlUtils.isAboutPage(currentUri);
++        if (isBlankOrHome && !Objects.equals(focused.getSession().getContextId(), SessionStore.get().getActiveContextId())) {
++            Session oldSession = focused.getSession();
++            Session fresh = SessionStore.get().createSession(false, SessionStore.get().getActiveContextId());
++            fresh.loadHomePage();
++            focused.setSession(fresh, WindowWidget.DEACTIVATE_CURRENT_SESSION);
++            SessionStore.get().destroySession(oldSession);
++            updateViews();
++        }
++    }
++
+     /** Hibernates background non-displayed, non-playing tabs on OS memory pressure so Cue never hangs. */
+     public void trimInactiveBackgroundSessions() {
+         for (Session s : SessionStore.get().getSessions(false)) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java b/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java
+index 3bdf748..7e3fa41 100644
+--- a/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java
++++ b/app/src/common/shared/com/igalia/wolvic/vanish/QuestBrowserHandoff.java
+@@ -33,10 +33,13 @@ public final class QuestBrowserHandoff {
+         return host.equals("netflix.com") || host.endsWith(".netflix.com");
+     }
+ 
+-    /** True the first time a site is seen in this run of Cue; Cue forgets it when it closes. */
++    /** True the first time a Netflix protected /watch stream is opened in this run; browsing & sign-in stay uninterrupted. */
+     public static boolean shouldOffer(@Nullable String url) {
+         if (!needsCertifiedBrowser(url)) return false;
+-        String host = Uri.parse(url).getHost();
++        Uri parsed = Uri.parse(url);
++        String path = parsed.getPath();
++        if (path == null || !path.startsWith("/watch")) return false;
++        String host = parsed.getHost();
+         synchronized (sOffered) {
+             return sOffered.add(host);
+         }
+diff --git a/app/src/main/assets/desktopModeOverrides.json b/app/src/main/assets/desktopModeOverrides.json
+index eab244f..5481df8 100644
+--- a/app/src/main/assets/desktopModeOverrides.json
++++ b/app/src/main/assets/desktopModeOverrides.json
+@@ -9,16 +9,29 @@
+   "a1391d952cfa35d369b77d2cd9f8de164559ed454e2b88cc301a1f054eb6a147200ac1c94c6272d2cba27b3a16cd6951c441a4a21e41ea51e1ed08e2db35b754": "HBOMax",
+   "d35fb9aba9e294a94c6b2e93a186ab0ddeb16390cbcbea5381dd47d9868f153d46f9f8537d8748b12c810c430c299f16d258b2248a64a33dae5e0aaa2bc019aa": "Max",
+   "926a9e590713086535d2ee399eeef76fda5577a9a5a3caef39df03c0ebb5e8bf21e1d0f1867ba7b8ed16ebfd690a5e8aabf79ab46096151146c8f21346672052": "U-Next",
+-  "b9eb6b7a611612b6c08af889e931d815093fa6f85f655a6d77c7bde4e47a318de4e8ddaee5426798d5776d6201993c80f07ffe26ca5590928054eed0df578a94" : "youku.com",
+-  "2e05772b45fe2bb916ef38cdcee1f01a4db243c29526326883829a20a7692a4c031c5cc29950a3a34c75e98850aaa29880d00304ea51c4197a5503d1d8d81a86" : "bilibili.com",
+-  "46cb1da0a3ad9335babd70c44cdb3442cfa6b2769673c6934a6d24e85981923734284c0a56a0d7745e7c72af86cc669d005fb0da17ea990571592e31225534ed" : "iqiyi.com",
+-  "f8710cadefde09ae312a7dc4aee3de08a33236126c502341e17a24c0650b3546c0fcbfb54b9544c8b4bc6a38e6ee41c7b89889106549b7c59ee23505bda8b10f" : "ixigua.com",
+-  "cfa7c04eade1399a7f944a5264d1e1a3eb1333bdca7ff59ea699c057f2b0dbdfe51ca119ade67aa4bf2b23ec9b421bd6f2ad7fd981d999f616e03cf01c331c03" : "qq.com",
+-  "589730a53bb226ababc948bee9a7bdfd8a60b96044aa0162e5852fec6b0ed3ee265ea7660f620cb7b42c31c3945451f75df9952183ea06f304bf0c6176a65efb" : "huya.com",
+-  "3f0fbf0403ad9759233ce6ffb336a6c1cf7f6da7cbf5ee1e8152c9fd9931e023f62d91d9bc3a86eea7498d926158f799967782d210e7b50bd847a67b51a6b640" : "soundcloud.com",
+-  "e0332e75d056f5c2761a716b102fcdd846a5a87a0ef2666877b5eb365a4fa133a8dea76b414dfb1b23fadfdb0a24efe2d5365048eada17f6f3025857cf44cfd2" : "zingmp3.vn",
++  "b9eb6b7a611612b6c08af889e931d815093fa6f85f655a6d77c7bde4e47a318de4e8ddaee5426798d5776d6201993c80f07ffe26ca5590928054eed0df578a94": "youku.com",
++  "2e05772b45fe2bb916ef38cdcee1f01a4db243c29526326883829a20a7692a4c031c5cc29950a3a34c75e98850aaa29880d00304ea51c4197a5503d1d8d81a86": "bilibili.com",
++  "46cb1da0a3ad9335babd70c44cdb3442cfa6b2769673c6934a6d24e85981923734284c0a56a0d7745e7c72af86cc669d005fb0da17ea990571592e31225534ed": "iqiyi.com",
++  "f8710cadefde09ae312a7dc4aee3de08a33236126c502341e17a24c0650b3546c0fcbfb54b9544c8b4bc6a38e6ee41c7b89889106549b7c59ee23505bda8b10f": "ixigua.com",
++  "cfa7c04eade1399a7f944a5264d1e1a3eb1333bdca7ff59ea699c057f2b0dbdfe51ca119ade67aa4bf2b23ec9b421bd6f2ad7fd981d999f616e03cf01c331c03": "qq.com",
++  "589730a53bb226ababc948bee9a7bdfd8a60b96044aa0162e5852fec6b0ed3ee265ea7660f620cb7b42c31c3945451f75df9952183ea06f304bf0c6176a65efb": "huya.com",
++  "3f0fbf0403ad9759233ce6ffb336a6c1cf7f6da7cbf5ee1e8152c9fd9931e023f62d91d9bc3a86eea7498d926158f799967782d210e7b50bd847a67b51a6b640": "soundcloud.com",
++  "e0332e75d056f5c2761a716b102fcdd846a5a87a0ef2666877b5eb365a4fa133a8dea76b414dfb1b23fadfdb0a24efe2d5365048eada17f6f3025857cf44cfd2": "zingmp3.vn",
+   "57df3bb19efbcdf79b4d69102f2eecd204ba9432c91a681df8bd661e1b2b5059e15815655835a88324e3a9dce5f4b78a2044d11edce9e53a1f6198e329229948": "Google Meet (meet.google.com)",
+   "d01fe4c6723526d0ecbf03ce672d433ceed91d28b10c149d6d789d39b37247c184f70cb35685894b541346e369b3e3cdb9ff3129b35c5038911f43b5dac6e3f5": "Google Meet (workspace.google.com/products/meet)",
+   "3a58580e4a4f12e52f8d4bacabad362c121d2521e95d0bca93666df2264262bd9c20e88f876e4bb534e071a745f8f4c6da6769367a9af99a7da372bf6bffdc35": "nowtv.com",
+-  "8207cd74f3f4e00fe15876112308d3f2dc99b4409d5f70ccc86d864fdebd9f848a4da294f601897ba51b68ceda945cce19478faa07e353e14dc53c3318bd6922": "Google Earth (earth.google.com)"
++  "8207cd74f3f4e00fe15876112308d3f2dc99b4409d5f70ccc86d864fdebd9f848a4da294f601897ba51b68ceda945cce19478faa07e353e14dc53c3318bd6922": "Google Earth (earth.google.com)",
++  "3e4500f0e9d18f0d3e221d056289d942ccd6db17d1eeb13a3120d22e36f88dafbfa8c6eb52056201f69d6b06eb9beca21f1d5da96ed509f3ccdde1fb2b95941b": "JioHotstar",
++  "2dd18fb3312aa3856efed527514ba1720b82cfa10ecc1aca599ab96298ea22f404824c7f27671351fadba4e71f62ee43e03d813a1b26b0240cae572e5e4e907f": "Hotstar",
++  "ba7101ce5df8153f2b7bc4cf03f7b437ab4c96f5deb1acaf64b669a0d6aea199c8e4bb527fa1080bcef3eb198ae225db6888d7992e9dceb76d646991bc58f4cc": "JioCinema",
++  "68af6c025454c7baf2e04660115fbf491da299e8e32766a830271713991723e73ed53dcc01f4647baec9a32a71cd252da648587783a739ae2667f126e13ffe09": "SonyLIV",
++  "b8c7366de6284d6676d8ad49952ab5e681cd020cd3815387b4d23656bac710add7fa6989980ae812170b32f9c12f7a4d25856f76def13207d4ce81d272c4b5f3": "ZEE5",
++  "186444e92777f14efb05407d68f2800bbb0f61fefa47e7dc503e5c2c95a76d0357c069f187689ef42352191f5b6a17077ba64138ed18e5e5422479fb402e453e": "Amazon India",
++  "8a08a8aee567737960f78d227f2620c23f0c3f3896a989748708a20dcf241c4eebd82b736277b1ec2289b7b20fa305f5400881d62035c441806e1e1c8c354a3d": "Amazon",
++  "8d1785dfb526457e1d18957e8a6e7447394d6bb73e674389f3466331b0c4c4bebb1126c62e287511794054f2295c3b0e6712c4e9d3b0a4304069698a965f8560": "WhatsApp Web",
++  "fefa39b9d2dfd245063ad18cc6b21fd545ca420a104369748f1b8d45c9eaa897ef40130d7014c1bbda5e713b7295c000a606f42a59ad1017191177c92e9fae95": "WhatsApp Web",
++  "2b33a0ed5d03503602c09d1b8bf607b5bbaf22880d89c831fe1bdae8c01e8914a07ab70159885e9ef2989ff0d8c73d5c0169628226554de05a645fe5e2ad3c17": "Instagram",
++  "5c3c88da30481c27490ccfea9d2200fb22863ce202d65737eba2c61b2437c2f6c24a106bce4e0ccdca5c08b7dacb486ca90d1b37be85b05c382224e961813b2c": "Gmail",
++  "225bdb29187706deef011a1d83b91702e19b08901c6a22e044ad7940abb7470e94cf1f37266a5d6ee658ffa25fb5e7cc0743c8c120331aefa2b579e3b2a49d34": "YouTube Studio",
++  "9c48b17f79ba82a4aa484b7fed545500eaa3c10d953e8eeb88297a8eeaf44125202aea280a6efc0aab05ff6f1a9f175b133c9b702fccb6a9cea703c5e1e47fa7": "Nathaniel School of Music"
+ }
+diff --git a/app/src/main/res/layout/new_tab.xml b/app/src/main/res/layout/new_tab.xml
+index 607aa60..ec45070 100644
+--- a/app/src/main/res/layout/new_tab.xml
++++ b/app/src/main/res/layout/new_tab.xml
+@@ -21,13 +21,23 @@
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content">
+ 
+-            <!-- Header -->
++            <!-- Cue Spatial Start Deck & Circles -->
++            <FrameLayout
++                android:id="@+id/cue_circles_container"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toStartOf="parent"
++                app:layout_constraintTop_toTopOf="parent" />
++
++            <!-- Header (hidden in favor of Cue Spatial Start Deck) -->
+ 
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/logo"
+                 style="@style/Widget.AppCompat.Button.Borderless"
+                 android:layout_width="wrap_content"
+-                android:layout_height="80dp"
++                android:layout_height="1dp"
++                android:visibility="gone"
+                 android:layout_gravity="center"
+                 android:background="@drawable/wolvic_header_bg"
+                 android:padding="8dp"
+@@ -35,7 +45,7 @@
+                 android:src="@drawable/wolvic_header"
+                 app:layout_constraintEnd_toEndOf="parent"
+                 app:layout_constraintStart_toStartOf="parent"
+-                app:layout_constraintTop_toTopOf="parent" />
++                app:layout_constraintTop_toBottomOf="@id/cue_circles_container" />
+ 
+             <!-- Announcements -->
+             <TextView
+diff --git a/app/src/main/res/raw/fxr_config.yaml b/app/src/main/res/raw/fxr_config.yaml
+index 6236779..b4d2c4b 100644
+--- a/app/src/main/res/raw/fxr_config.yaml
++++ b/app/src/main/res/raw/fxr_config.yaml
+@@ -43,3 +43,6 @@ prefs:
+   # Tracking parameters are removed from addresses.
+   privacy.query_stripping.enabled: true
+   privacy.query_stripping.enabled.pbmode: true
++  # Cue: enable Android Widevine EME CDM out-of-the-box for streaming services (Prime Video, JioHotstar, Disney+, etc.).
++  media.eme.enabled: true
++  media.mediadrm-widevinecdm.visible: true
+-- 
+2.50.1 (Apple Git-155)
+

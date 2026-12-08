@@ -1,0 +1,259 @@
+From 272c1369a3ef8d0bd47d05b4ee7bb9d23122f254 Mon Sep 17 00:00:00 2001
+From: Cue for Quest <cue-quest@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 12:07:33 +0530
+Subject: [PATCH 08/11] Cue: harden Vanish clipboard, IME, headset-sleep wipe,
+ and Trojan download guards
+
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 ++
+ .../wolvic/downloads/DownloadsManager.java    | 13 ++-
+ .../wolvic/ui/views/NavigationURLBar.java     |  1 +
+ .../wolvic/ui/widgets/WindowWidget.java       | 21 ++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  2 +-
+ .../com/igalia/wolvic/vanish/Vanish.java      | 81 ++++++++++++++++++-
+ 6 files changed, 116 insertions(+), 8 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index cb5d60a..20941f5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -619,6 +619,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onStop() {
++        // Cue Vanish: if the headset screen turns off (taken off head / put to sleep), destroy
++        // Vanish immediately so the next person putting on the headset never sees private tabs.
++        if (mWindows != null && mWindows.isInPrivateMode()
++                && com.igalia.wolvic.vanish.Vanish.isHeadsetAsleep(this)) {
++            mWindows.exitPrivateMode();
++        }
+         SettingsStore.getInstance(getBaseContext()).setPid(0);
+         super.onStop();
+         mFragmentController.dispatchStop();
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+index 023795b..969248b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+@@ -210,7 +210,9 @@ public class DownloadsManager {
+                 file = new File(dir, name + '-' + currentIndex + extension);
+             } while (file.exists() || file.isDirectory());
+         }
+-        Log.i(LOGTAG, "Will save " + file.getName());
++        if (!job.isVanish()) {
++            Log.i(LOGTAG, "Will save " + file.getName());
++        }
+ 
+         long readBytes = 0L;
+         byte[] buf = new byte[8192];
+@@ -225,13 +227,16 @@ public class DownloadsManager {
+             Log.e(LOGTAG, "Error when saving a download");
+             return;
+         }
++        if (job.isVanish()) {
++            // Cue Vanish: never register the file in Android's persistent DownloadManager database.
++            return;
++        }
+         // TODO: Deprecated addCompletedDownload(...), see https://github.com/Igalia/wolvic/issues/798
+         long downloadId = mDownloadManager.addCompletedDownload(file.getName(), file.getName(),
+                 true, UrlUtils.getMimeTypeFromUrl(file.getPath()), file.getPath(), readBytes, true,
+-                job.isVanish() ? null : Uri.parse(job.getUri().replaceFirst("^blob:", "")), null);
++                Uri.parse(job.getUri().replaceFirst("^blob:", "")), null);
+ 
+-        if (job.isVanish()) mMainHandler.post(() -> notifyDownloadCompleted(downloadId));
+-        else notifyDownloadCompleted(downloadId);
++        notifyDownloadCompleted(downloadId);
+     }
+ 
+     public void removeDownload(long downloadId, boolean deleteFiles) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+index 825aea2..580c264 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+@@ -155,6 +155,7 @@ public class NavigationURLBar extends FrameLayout {
+ 
+         mBinding.urlEditText.clearFocus();
+         mBinding.urlEditText.setShowSoftInputOnFocus(false);
++        mBinding.urlEditText.setImeOptions(mBinding.urlEditText.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+         mBinding.urlEditText.setOnEditorActionListener((aTextView, actionId, event) -> {
+             if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_SEARCH
+                     || actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEND) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 2d16353..4b282a7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1982,6 +1982,18 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     public void onExternalResponse(@NonNull WSession aSession, @NonNull WWebResponse webResponseInfo) {
+         // We don't want to trigger downloads of already downloaded files that we can't open
+         // so we let the system handle it.
++        if (!UrlUtils.isFileUri(webResponseInfo.uri())) {
++            DownloadJob probe = DownloadJob.fromUri(webResponseInfo.uri(), webResponseInfo.headers());
++            String trojanReason = com.igalia.wolvic.vanish.Vanish.trojanDownloadReason(probe.getFilename());
++            if (trojanReason != null) {
++                closeWebResponseBodyInputStream(webResponseInfo.body());
++                mWidgetManager.getFocusedWindow().showAlert(
++                        "Cue blocked a dangerous download",
++                        probe.getFilename() + "\n\n" + trojanReason,
++                        null);
++                return;
++            }
++        }
+         if (!UrlUtils.isFileUri(webResponseInfo.uri()) && mSession.isPrivateMode()) {
+             // Cue: in Vanish a download is always asked for, with the warning that the file stays.
+             if (mWidgetManager.isWebXRPresenting()) {
+@@ -2024,8 +2036,13 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+                 closeWebResponseBodyInputStream(webResponseInfo.body());
+                 job = DownloadJob.fromUri(webResponseInfo.uri(), webResponseInfo.headers());
+             }
+-            // Don't show the confirmation dialog when we are in WebXR, because it will not be visible.
+-            boolean showConfirmDialog = !mWidgetManager.isWebXRPresenting();
++            // Don't show the confirmation dialog when we are in WebXR, because it will not be visible,
++            // unless the download is an executable/APK (never allow silent drive-by executable drops).
++            boolean isExec = com.igalia.wolvic.vanish.Vanish.isExecutableDownload(job.getFilename());
++            if (isExec && mWidgetManager.isWebXRPresenting()) {
++                return;
++            }
++            boolean showConfirmDialog = isExec || !mWidgetManager.isWebXRPresenting();
+             startDownload(job, showConfirmDialog);
+ 
+         } else {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 3d6f33a..3e6e7db 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -638,7 +638,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             return;
+         }
+         mPrivateMode = true;
+-        Vanish.setActive(true);
++        Vanish.onEnter(mContext);
+         Vanish.protectWindow(mContext, true);
+         TelemetryService.stop();
+         if (SettingsStore.getInstance(mContext).isVanishVpnRequired()) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java b/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+index e73105e..794421d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
++++ b/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+@@ -4,21 +4,39 @@
+ package com.igalia.wolvic.vanish;
+ 
+ import android.app.Activity;
++import android.content.ClipData;
++import android.content.ClipboardManager;
+ import android.content.Context;
+ import android.os.Build;
++import android.os.PowerManager;
+ import android.view.WindowManager;
+ 
++import androidx.annotation.Nullable;
++
+ import java.io.File;
++import java.util.Locale;
++import java.util.regex.Pattern;
+ 
+ /**
+  * Cue's Vanish: private browsing that leaves nothing behind in Cue.
+  *
+  * Pages, cookies, site storage and cache live in Gecko's in-memory private context. This class
+  * holds the pieces Cue owns around that context: whether Vanish is on, the screen-capture guard,
++ * clipboard scrubbing on exit, headset-sleep auto-destruction, Trojan/APK download safety checks,
+  * and the sweeps that remove anything Gecko could have left on disk after a crash or kill.
+  */
+ public final class Vanish {
+     private static volatile boolean sActive;
++    private static volatile String sClipBeforeVanish;
++
++    private static final Pattern BIDI_SPOOF = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069]");
++    private static final Pattern DOUBLE_EXT_TROJAN = Pattern.compile(
++            "\\.(pdf|docx?|xlsx?|pptx?|rtf|txt|csv|jpe?g|png|gif|webp|svg|mp3|mp4|mkv|avi|mov|wav|flac|zip)"
++            + "\\.(exe|scr|bat|cmd|com|msi|msp|vbs|vbe|jse|wsf|wsh|hta|ps1|pif|cpl|reg|apk|dex|sh|command)(\\.|$)",
++            Pattern.CASE_INSENSITIVE);
++    private static final Pattern EXECUTABLE_EXT = Pattern.compile(
++            "\\.(apk|dex|so|sh|exe|scr|msi|bat|cmd|vbs|hta|ps1|command)$",
++            Pattern.CASE_INSENSITIVE);
+ 
+     private Vanish() {}
+ 
+@@ -30,6 +48,12 @@ public final class Vanish {
+         sActive = active;
+     }
+ 
++    /** Records pre-Vanish clipboard state so anything copied during Vanish is wiped when Vanish ends. */
++    public static void onEnter(Context context) {
++        sActive = true;
++        sClipBeforeVanish = currentClipText(context);
++    }
++
+     /**
+      * Runs in the main process before Gecko starts. Gecko keeps private IndexedDB and Cache API
+      * data encrypted under storage/private with a key held only in memory, and deletes it when the
+@@ -48,11 +72,66 @@ public final class Vanish {
+         deleteCrashDumps(context);
+     }
+ 
+-    /** After the last Vanish tab closes. Gecko clears its private context itself. */
++    /** After the last Vanish tab closes: wipe any clipboard text copied during Vanish and sweep dumps. */
+     public static void afterEnd(Context context) {
++        scrubClipboardIfChanged(context);
+         deleteCrashDumps(context);
+     }
+ 
++    /** True when the headset screen went non-interactive (taken off head / put to sleep). */
++    public static boolean isHeadsetAsleep(Context context) {
++        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
++        return pm != null && !pm.isInteractive();
++    }
++
++    /** Catches Trojan right-to-left filename spoofing and double-extension executable disguises. */
++    @Nullable
++    public static String trojanDownloadReason(@Nullable String filename) {
++        if (filename == null || filename.isEmpty()) return null;
++        if (BIDI_SPOOF.matcher(filename).find()) {
++            return "This file uses a disguised filename (right-to-left character trick) often used by Trojans.";
++        }
++        if (DOUBLE_EXT_TROJAN.matcher(filename).find()) {
++            return "This file is an executable program disguised as a document or media file.";
++        }
++        return null;
++    }
++
++    /** True for Android/Quest APKs, shell scripts and desktop executables that merit an explicit warning. */
++    public static boolean isExecutableDownload(@Nullable String filename) {
++        if (filename == null) return false;
++        return EXECUTABLE_EXT.matcher(filename.trim().toLowerCase(Locale.ROOT)).find();
++    }
++
++    private static String currentClipText(Context context) {
++        try {
++            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
++            if (cm == null || !cm.hasPrimaryClip()) return "";
++            ClipData clip = cm.getPrimaryClip();
++            if (clip == null || clip.getItemCount() == 0) return "";
++            CharSequence cs = clip.getItemAt(0).getText();
++            return cs == null ? "" : cs.toString();
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    private static void scrubClipboardIfChanged(Context context) {
++        try {
++            String now = currentClipText(context);
++            if (!now.isEmpty() && !now.equals(sClipBeforeVanish)) {
++                ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
++                if (cm != null) {
++                    if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
++                    else cm.setPrimaryClip(ClipData.newPlainText("", ""));
++                }
++            }
++        } catch (Exception ignored) {
++        } finally {
++            sClipBeforeVanish = null;
++        }
++    }
++
+     /**
+      * Asks Horizon OS to keep Vanish out of screenshots, recordings, casting and the task
+      * preview. Whether the headset honours this for an immersive app is tested on the device.
+-- 
+2.50.1 (Apple Git-155)
+

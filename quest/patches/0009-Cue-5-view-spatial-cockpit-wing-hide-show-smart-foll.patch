@@ -1,0 +1,1500 @@
+From 9f2379077691420e17acd22f44dfecb36858d2ec Mon Sep 17 00:00:00 2001
+From: jasonzacmusic <music@nathanielschool.com>
+Date: Tue, 8 Dec 2026 12:21:41 +0530
+Subject: [PATCH 09/11] Cue: 5-view spatial cockpit, wing hide/show, smart
+ follow-me, and easy resize
+
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   3 +
+ .../igalia/wolvic/browser/SettingsStore.java  |  16 +-
+ .../wolvic/ui/viewmodel/WindowViewModel.java  |   9 +-
+ .../wolvic/ui/widgets/TopBarWidget.java       | 470 ++++++++++++++--
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 520 ++++++++++++++++--
+ app/src/main/cpp/BrowserWorld.cpp             |  34 +-
+ app/src/main/cpp/WidgetResizer.cpp            |  15 +-
+ .../res/layout/navigation_bar_navigation.xml  |   8 +-
+ 8 files changed, 952 insertions(+), 123 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 20941f5..c229abf 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -990,6 +990,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         super.onTrimMemory(level);
+ 
+         SessionStore.get().onTrimMemory(level);
++        if (mWindows != null && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
++            mWindows.trimInactiveBackgroundSessions();
++        }
+     }
+ 
+     private void showAppExitDialog() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 0b85b01..dfca68f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -102,11 +102,11 @@ public class SettingsStore {
+     public final static boolean UI_HARDWARE_ACCELERATION_DEFAULT = true;
+     public final static boolean UI_HARDWARE_ACCELERATION_DEFAULT_MAGIC_LEAP_2 = false;
+     public final static boolean PERFORMANCE_MONITOR_DEFAULT = true;
+-    public final static boolean DRM_PLAYBACK_DEFAULT = false;
++    public final static boolean DRM_PLAYBACK_DEFAULT = true;
+     public final static int TRACKING_DEFAULT = WContentBlocking.EtpLevel.DEFAULT;
+     public final static boolean NOTIFICATIONS_DEFAULT = true;
+     public final static float WINDOW_DISTANCE_DEFAULT = BuildConfig.DEFAULT_WINDOW_DISTANCE;
+-    public final static int UA_MODE_DEFAULT = WSessionSettings.USER_AGENT_MODE_VR;
++    public final static int UA_MODE_DEFAULT = WSessionSettings.USER_AGENT_MODE_DESKTOP;
+     public final static int INPUT_MODE_DEFAULT = 1;
+ 
+     // The default density is defined at build time.
+@@ -162,15 +162,15 @@ public class SettingsStore {
+     public final static boolean AUDIO_ENABLED = BuildConfig.FLAVOR_backend.equals("chromium");
+     public final static boolean LATIN_AUTO_COMPLETE_ENABLED = false;
+     public final static boolean WINDOW_MOVEMENT_DEFAULT = false;
+-    public final static @TabsLocation int TABS_LOCATION_DEFAULT = TABS_LOCATION_TRAY;
++    public final static @TabsLocation int TABS_LOCATION_DEFAULT = TABS_LOCATION_HORIZONTAL;
+     public final static float CYLINDER_DENSITY_ENABLED_DEFAULT = 4680.0f;
+     public final static float HAPTIC_PULSE_DURATION_DEFAULT = 10.0f;
+-    public final static float HAPTIC_PULSE_INTENSITY_DEFAULT = 1.0f;
+-    public final static boolean HAPTIC_FEEDBACK_ENABLED = false;
+-    public final static boolean CENTER_WINDOWS_DEFAULT = false;
++    public final static float HAPTIC_PULSE_INTENSITY_DEFAULT = 0.65f;
++    public final static boolean HAPTIC_FEEDBACK_ENABLED = true;
++    public final static boolean CENTER_WINDOWS_DEFAULT = true;
+     private final static long CRASH_RESTART_DELTA = 2000;
+-    public final static boolean AUTOPLAY_ENABLED = false;
+-    public final static boolean HEAD_LOCK_DEFAULT = false;
++    public final static boolean AUTOPLAY_ENABLED = true;
++    public final static boolean HEAD_LOCK_DEFAULT = true;
+     public final static boolean OPEN_TABS_IN_BACKGROUND_DEFAULT = true;
+     public final static boolean DEBUG_LOGGING_DEFAULT = BuildConfig.DEBUG;
+     public final static boolean POP_UPS_BLOCKING_DEFAULT = true;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java
+index 5ff9ea5..d3086ae 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java
+@@ -214,14 +214,9 @@ public class WindowViewModel extends AndroidViewModel {
+         public void onChanged(ObservableBoolean o) {
+             if (isFullscreen.getValue().get() || isKioskMode.getValue().get() || isResizeMode.getValue().get() || !isWindowVisible.getValue().get()) {
+                 isTopBarVisible.postValue(new ObservableBoolean(false));
+-
+             } else {
+-                if (isOnlyWindow.getValue().get()) {
+-                    isTopBarVisible.postValue(new ObservableBoolean(isPrivateSession.getValue().get()));
+-
+-                } else {
+-                    isTopBarVisible.postValue(new ObservableBoolean(true));
+-                }
++                // Cue: keep the Spatial Cockpit Bar visible above single and multi-window views alike.
++                isTopBarVisible.postValue(new ObservableBoolean(true));
+             }
+         }
+     };
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 78bdafb..2625eca 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -5,15 +5,24 @@
+ 
+ package com.igalia.wolvic.ui.widgets;
+ 
++import android.content.ComponentCallbacks2;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.content.res.Configuration;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.text.TextUtils;
+ import android.util.AttributeSet;
+-import android.view.LayoutInflater;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.TextView;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+-import androidx.databinding.DataBindingUtil;
+ import androidx.databinding.ObservableBoolean;
+ import androidx.lifecycle.Observer;
+ import androidx.lifecycle.ViewModelProvider;
+@@ -23,22 +32,60 @@ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.audio.AudioEngine;
+ import com.igalia.wolvic.browser.SettingsStore;
+-import com.igalia.wolvic.databinding.TopBarBinding;
+ import com.igalia.wolvic.ui.viewmodel.WindowViewModel;
+-import com.igalia.wolvic.utils.DeviceType;
+ 
+ import java.util.Objects;
+ 
++/**
++ * Cue Spatial Cockpit Bar: sits cleanly above every 3D browser window.
++ * - On the focused window: 1-tap 5-View switching (1·Front, 2·Split, 3·Studio, 4·Cinema, 5·Arc),
++ *   instant Left/Right wing hide/show, window shuffling & Center-Behind parking, easy Size/Distance
++ *   stepping, Smart Follow-Me lock, Mixed Reality passthrough, and Vanish quick-exit.
++ * - On unfocused side-wing windows: compact [★ Center] [◀] [▶] [Hide] [✕] header.
++ */
+ public class TopBarWidget extends UIWidget implements SharedPreferences.OnSharedPreferenceChangeListener {
+ 
++    private static final int FOCUSED_WIDTH_DP = 960;
++    private static final int FOCUSED_HEIGHT_DP = 50;
++    private static final int WING_WIDTH_DP = 410;
++    private static final int WING_HEIGHT_DP = 46;
++
++    private static final int COLOR_BAR_BG = Color.parseColor("#EB0F172A");
++    private static final int COLOR_BAR_BORDER = Color.parseColor("#38FFFFFF");
++    private static final int COLOR_BAR_VANISH_BG = Color.parseColor("#EE1E1028");
++    private static final int COLOR_BAR_VANISH_BORDER = Color.parseColor("#66C084FC");
++
++    private static final int STYLE_NEUTRAL = 0;
++    private static final int STYLE_ACTIVE_BLUE = 1;
++    private static final int STYLE_ACTIVE_GREEN = 2;
++    private static final int STYLE_ACTIVE_AMBER = 3;
++    private static final int STYLE_DANGER = 4;
++
+     private WindowViewModel mViewModel;
+-    private TopBarBinding mBinding;
+     private AudioEngine mAudio;
+     private WindowWidget mAttachedWindow;
+     private TopBarWidget.Delegate mDelegate;
+     private boolean mWidgetAdded = false;
+     private SharedPreferences mPrefs;
+     private boolean mUsesHorizontalTabsBar = false;
++    private Boolean mRenderedFocusedMode = null;
++
++    private FrameLayout mRootShell;
++    private LinearLayout mFocusedRow;
++    private LinearLayout mWingRow;
++
++    private final TextView[] mViewModeBtns = new TextView[5];
++    private TextView mBtnLeftWing;
++    private TextView mBtnWings;
++    private TextView mBtnRightWing;
++    private TextView mBtnPark;
++    private TextView mBtnFollow;
++    private TextView mBtnMr;
++    private TextView mBtnEndVanish;
++    private TextView mBtnCloseFocused;
++
++    private TextView mWingBtnToCenter;
++    private TextView mWingBtnHide;
+ 
+     public TopBarWidget(Context aContext) {
+         super(aContext);
+@@ -64,92 +111,401 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private void initialize(Context aContext) {
+         mAudio = AudioEngine.fromContext(aContext);
+         mPrefs = PreferenceManager.getDefaultSharedPreferences(getContext());
+-
+         updateUI();
+     }
+ 
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+         Context context = getContext();
+-        aPlacement.width = WidgetPlacement.dpDimension(context, R.dimen.top_bar_width);
+-        aPlacement.height = WidgetPlacement.dpDimension(context, R.dimen.top_bar_height);
+-        aPlacement.worldWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.window_world_width) * aPlacement.width/getWorldWidth();
++        aPlacement.width = FOCUSED_WIDTH_DP;
++        aPlacement.height = FOCUSED_HEIGHT_DP;
++        aPlacement.worldWidth = aPlacement.width * WidgetPlacement.worldToDpRatio(context);
+         aPlacement.translationY = WidgetPlacement.dpDimension(context, R.dimen.top_bar_window_margin);
+         aPlacement.anchorX = 0.5f;
+         aPlacement.anchorY = 0.0f;
+         aPlacement.parentAnchorX = 0.5f;
+         aPlacement.parentAnchorY = 1.0f;
+-        // FIXME: we temporarily disable the creation of a layer for this widget in order to
+-        // limit the amount of layers we create, as Pico's runtime only allows 16 at a given time.
+-        if (DeviceType.isPicoXR())
+-            aPlacement.layer = false;
++        // Render in the crisp 3D UI pass rather than consuming up to 5 hardware XR composition layers
++        // when 5 windows are open simultaneously in Panoramic Command Mode.
++        aPlacement.layer = false;
+     }
+ 
+     private void adjustWindowPlacement(boolean isHorizontalTabsVisible) {
+         if (isHorizontalTabsVisible) {
+-            // Move this widget upwards to make space for the horizontal tabs bar.
+-            getPlacement().verticalOffset = WidgetPlacement.dpDimension(getContext(), R.dimen.horizontal_tabs_bar_height) * WidgetPlacement.worldToDpRatio(getContext());
++            getPlacement().verticalOffset = WidgetPlacement.dpDimension(getContext(), R.dimen.horizontal_tabs_bar_height)
++                    * WidgetPlacement.worldToDpRatio(getContext());
+         } else {
+             getPlacement().verticalOffset = 0;
+         }
+-        mWidgetManager.updateWidget(TopBarWidget.this);
++        if (mWidgetAdded) {
++            mWidgetManager.updateWidget(TopBarWidget.this);
++        }
+     }
+ 
+-    private void updateUI() {
+-        removeAllViews();
++    private int dp(float value) {
++        return Math.round(value * getResources().getDisplayMetrics().density);
++    }
+ 
+-        LayoutInflater inflater = LayoutInflater.from(getContext());
++    private GradientDrawable makeShellDrawable(boolean vanish) {
++        GradientDrawable d = new GradientDrawable();
++        d.setShape(GradientDrawable.RECTANGLE);
++        d.setCornerRadius(dp(24));
++        d.setColor(vanish ? COLOR_BAR_VANISH_BG : COLOR_BAR_BG);
++        d.setStroke(Math.max(1, dp(1)), vanish ? COLOR_BAR_VANISH_BORDER : COLOR_BAR_BORDER);
++        return d;
++    }
+ 
+-        // Inflate this data binding layout
+-        mBinding = DataBindingUtil.inflate(inflater, R.layout.top_bar, this, true);
+-        mBinding.setLifecycleOwner((VRBrowserActivity)getContext());
+-        mBinding.setViewmodel(mViewModel);
++    private void stylePill(TextView tv, int style) {
++        GradientDrawable d = new GradientDrawable();
++        d.setShape(GradientDrawable.RECTANGLE);
++        d.setCornerRadius(dp(15));
++        int bg;
++        int stroke;
++        int fg = Color.WHITE;
++        switch (style) {
++            case STYLE_ACTIVE_BLUE:
++                bg = Color.parseColor("#E62563EB");
++                stroke = Color.parseColor("#9960A5FA");
++                break;
++            case STYLE_ACTIVE_GREEN:
++                bg = Color.parseColor("#D9059669");
++                stroke = Color.parseColor("#9934D399");
++                break;
++            case STYLE_ACTIVE_AMBER:
++                bg = Color.parseColor("#D9D97706");
++                stroke = Color.parseColor("#99FBBF24");
++                break;
++            case STYLE_DANGER:
++                bg = Color.parseColor("#E6DC2626");
++                stroke = Color.parseColor("#99F87171");
++                break;
++            case STYLE_NEUTRAL:
++            default:
++                bg = Color.parseColor("#24FFFFFF");
++                stroke = Color.parseColor("#2EFFFFFF");
++                fg = Color.parseColor("#F1F5F9");
++                break;
++        }
++        d.setColor(bg);
++        d.setStroke(Math.max(1, dp(1)), stroke);
++        tv.setBackground(d);
++        tv.setTextColor(fg);
++    }
+ 
+-        mBinding.closeWindowButton.setOnClickListener(view -> {
+-            view.requestFocusFromTouch();
++    private TextView makePill(String label, int style, float padHdp, Runnable onClick) {
++        TextView tv = new TextView(getContext());
++        tv.setText(label);
++        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
++        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        tv.setGravity(Gravity.CENTER);
++        tv.setSingleLine(true);
++        tv.setEllipsize(TextUtils.TruncateAt.END);
++        tv.setPadding(dp(padHdp), dp(4), dp(padHdp), dp(4));
++        tv.setClickable(true);
++        tv.setFocusable(true);
++        stylePill(tv, style);
++
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
++        lp.setMargins(dp(2), 0, dp(2), 0);
++        tv.setLayoutParams(lp);
++
++        tv.setOnClickListener(v -> {
++            v.requestFocusFromTouch();
+             if (mAudio != null) {
+                 mAudio.playSound(AudioEngine.Sound.CLICK);
+             }
+-            if (mDelegate != null) {
+-                mDelegate.onCloseClicked(TopBarWidget.this);
++            if (getContext() instanceof VRBrowserActivity) {
++                ((VRBrowserActivity) getContext()).triggerHapticFeedback(0);
+             }
++            onClick.run();
+         });
++        return tv;
++    }
+ 
+-        mBinding.moveWindowLeftButton.setOnClickListener(view -> {
+-            view.requestFocusFromTouch();
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-            if (mDelegate != null) {
+-                mDelegate.onMoveLeftClicked(TopBarWidget.this);
++    private View makeDivider() {
++        View div = new View(getContext());
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(20));
++        lp.setMargins(dp(4), 0, dp(4), 0);
++        div.setLayoutParams(lp);
++        div.setBackgroundColor(Color.parseColor("#30FFFFFF"));
++        return div;
++    }
++
++    private @Nullable Windows getWindowsManager() {
++        if (getContext() instanceof VRBrowserActivity) {
++            return ((VRBrowserActivity) getContext()).getWindows();
++        }
++        return null;
++    }
++
++    private void updateUI() {
++        removeAllViews();
++        mRenderedFocusedMode = null;
++
++        mRootShell = new FrameLayout(getContext());
++        FrameLayout.LayoutParams rootLp = new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
++        mRootShell.setLayoutParams(rootLp);
++        mRootShell.setPadding(dp(8), dp(4), dp(8), dp(4));
++        mRootShell.setBackground(makeShellDrawable(false));
++
++        // 1. Focused Cockpit Row
++        mFocusedRow = new LinearLayout(getContext());
++        mFocusedRow.setOrientation(LinearLayout.HORIZONTAL);
++        mFocusedRow.setGravity(Gravity.CENTER);
++        mFocusedRow.setLayoutParams(new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++
++        String[] modeLabels = new String[]{"1·Front", "2·Split", "3·Studio", "4·Cinema", "5·Arc"};
++        for (int i = 0; i < 5; i++) {
++            final int mode = i + 1;
++            mViewModeBtns[i] = makePill(modeLabels[i], STYLE_NEUTRAL, 7.5f, () -> {
++                Windows w = getWindowsManager();
++                if (w != null) w.applyViewMode(mode);
++            });
++            mFocusedRow.addView(mViewModeBtns[i]);
++        }
++
++        mFocusedRow.addView(makeDivider());
++
++        mBtnLeftWing = makePill("+Left", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleLeftWing();
++        });
++        mBtnWings = makePill("Wings", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleSideWings();
++        });
++        mBtnRightWing = makePill("+Right", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleRightWing();
++        });
++        mFocusedRow.addView(mBtnLeftWing);
++        mFocusedRow.addView(mBtnWings);
++        mFocusedRow.addView(mBtnRightWing);
++
++        mFocusedRow.addView(makeDivider());
++
++        mFocusedRow.addView(makePill("◀", STYLE_NEUTRAL, 7f, () -> {
++            if (mDelegate != null) mDelegate.onMoveLeftClicked(TopBarWidget.this);
++        }));
++        mFocusedRow.addView(makePill("⇄", STYLE_NEUTRAL, 7f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.swapLeftAndRightWindows();
++        }));
++        mBtnPark = makePill("Park", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleParkCenterBehind();
++        });
++        mFocusedRow.addView(mBtnPark);
++        mFocusedRow.addView(makePill("▶", STYLE_NEUTRAL, 7f, () -> {
++            if (mDelegate != null) mDelegate.onMoveRightClicked(TopBarWidget.this);
++        }));
++
++        mFocusedRow.addView(makeDivider());
++
++        mFocusedRow.addView(makePill("−", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.stepFocusedWindowScale(-0.15f);
++        }));
++        mFocusedRow.addView(makePill("+", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.stepFocusedWindowScale(0.15f);
++        }));
++        mFocusedRow.addView(makePill("Near", STYLE_NEUTRAL, 6.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.stepWindowDistance(-0.12f);
++        }));
++        mFocusedRow.addView(makePill("Far", STYLE_NEUTRAL, 6.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.stepWindowDistance(0.12f);
++        }));
++
++        mBtnFollow = makePill("● Follow", STYLE_ACTIVE_GREEN, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleFollowMe();
++        });
++        mFocusedRow.addView(mBtnFollow);
++
++        mBtnMr = makePill("MR", STYLE_NEUTRAL, 6.5f, () -> {
++            if (getContext() instanceof VRBrowserActivity) {
++                ((VRBrowserActivity) getContext()).togglePassthrough();
++                refreshCockpitState();
+             }
+         });
++        mFocusedRow.addView(mBtnMr);
+ 
+-        mBinding.moveWindowRightButton.setOnClickListener(view -> {
+-            view.requestFocusFromTouch();
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
++        mFocusedRow.addView(makePill("?", STYLE_NEUTRAL, 7f, this::showControlsGuide));
++
++        mBtnEndVanish = makePill("End Vanish", STYLE_DANGER, 8f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.exitPrivateMode();
++        });
++        mFocusedRow.addView(mBtnEndVanish);
++
++        mBtnCloseFocused = makePill("✕", STYLE_DANGER, 7.5f, () -> {
++            if (mDelegate != null) mDelegate.onCloseClicked(TopBarWidget.this);
++        });
++        mFocusedRow.addView(mBtnCloseFocused);
++
++        // 2. Unfocused Wing Header Row
++        mWingRow = new LinearLayout(getContext());
++        mWingRow.setOrientation(LinearLayout.HORIZONTAL);
++        mWingRow.setGravity(Gravity.CENTER);
++        mWingRow.setLayoutParams(new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
++
++        mWingBtnToCenter = makePill("★ To Center", STYLE_ACTIVE_BLUE, 10f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null && mAttachedWindow != null) {
++                w.bringWindowToCenter(mAttachedWindow);
+             }
+-            if (mDelegate != null) {
+-                mDelegate.onMoveRightClicked(TopBarWidget.this);
++        });
++        mWingRow.addView(mWingBtnToCenter);
++        mWingRow.addView(makePill("◀", STYLE_NEUTRAL, 9f, () -> {
++            if (mDelegate != null) mDelegate.onMoveLeftClicked(TopBarWidget.this);
++        }));
++        mWingRow.addView(makePill("▶", STYLE_NEUTRAL, 9f, () -> {
++            if (mDelegate != null) mDelegate.onMoveRightClicked(TopBarWidget.this);
++        }));
++        mWingBtnHide = makePill("Hide", STYLE_NEUTRAL, 9f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null && mAttachedWindow != null) {
++                Windows.WindowPlacement p = mAttachedWindow.getWindowPlacement();
++                if (p.isLeftSide()) w.toggleLeftWing();
++                else if (p.isRightSide()) w.toggleRightWing();
++                else w.toggleSideWings();
+             }
+         });
++        mWingRow.addView(mWingBtnHide);
++        mWingRow.addView(makePill("✕", STYLE_DANGER, 9f, () -> {
++            if (mDelegate != null) mDelegate.onCloseClicked(TopBarWidget.this);
++        }));
+ 
+-        mBinding.clearButton.setOnClickListener(view -> {
+-            view.requestFocusFromTouch();
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
++        mRootShell.addView(mFocusedRow);
++        mRootShell.addView(mWingRow);
++        addView(mRootShell);
++
++        refreshCockpitState();
++    }
++
++    private void showControlsGuide() {
++        WindowWidget target = mAttachedWindow;
++        Windows w = getWindowsManager();
++        if (target == null && w != null) target = w.getFocusedWindow();
++        if (target == null) return;
++        String guide =
++                "BARE HANDS & FINGER GESTURES\n" +
++                "• Index Pinch: Click, scroll, drag bottom Move bar\n" +
++                "• Middle-Finger Pinch + Flick L / R: Prev / Next Tab\n" +
++                "• Middle-Finger Pinch + Flick Down / Up: Hide Wings / Park Behind\n" +
++                "• Ring-Finger Pinch + Flick L / R: Move Window Left / Right\n" +
++                "• Double Middle-Pinch: Quick URL & Cue Circles\n" +
++                "• Both Hands Middle-Pinch: Stretch to Resize · Push/Pull Distance\n" +
++                "• Pinky Pinch Hold (0.6s in Vanish): Instant Vanish Boss Exit\n\n" +
++                "1 CONTROLLER (LEFT OR RIGHT)\n" +
++                "• Click Stick (L3/R3): Hide / Show Side Wings\n" +
++                "• A / X Tap: Quick URL & Circles · Hold: Voice Search\n" +
++                "• B / Y Tap: Back · Hold: Recenter Straight In Front\n" +
++                "• Hold Grip + Stick L/R: Prev/Next Tab · Up: New Tab · Down: Park\n" +
++                "• Hold Grip + Trigger: Cycle Window Slot · Grip+A/X: 5 Views · Grip+B/Y: Vanish\n\n" +
++                "2 CONTROLLERS TOGETHER\n" +
++                "• Hold BOTH Grips: Pull apart to Resize · Push/Pull to set Distance\n" +
++                "• Hold Opposite Grip + Trigger Click link: Open in Side Wing";
++        target.showAlert("Cue Quest Controls & Gestures", guide, null);
++    }
++
++    public void refreshCockpitState() {
++        if (mRootShell == null) return;
++        Windows windows = getWindowsManager();
++        boolean isFocused = (windows == null) || (mAttachedWindow == null)
++                || (windows.getFocusedWindow() == mAttachedWindow)
++                || (windows.getCurrentWindows().size() <= 1);
++        boolean isVanish = windows != null && windows.isInPrivateMode();
++
++        mRootShell.setBackground(makeShellDrawable(isVanish));
++
++        if (mRenderedFocusedMode == null || mRenderedFocusedMode != isFocused) {
++            mRenderedFocusedMode = isFocused;
++            mFocusedRow.setVisibility(isFocused ? View.VISIBLE : View.GONE);
++            mWingRow.setVisibility(isFocused ? View.GONE : View.VISIBLE);
++
++            mWidgetPlacement.width = isFocused ? FOCUSED_WIDTH_DP : WING_WIDTH_DP;
++            mWidgetPlacement.height = isFocused ? FOCUSED_HEIGHT_DP : WING_HEIGHT_DP;
++            mWidgetPlacement.worldWidth = mWidgetPlacement.width * WidgetPlacement.worldToDpRatio(getContext());
++            if (mWidgetAdded) {
++                mWidgetManager.updateWidget(TopBarWidget.this);
++            }
++        }
++
++        if (windows == null) return;
++
++        if (isFocused) {
++            int activeMode = windows.getCurrentViewMode();
++            for (int i = 0; i < 5; i++) {
++                stylePill(mViewModeBtns[i], (activeMode == i + 1) ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+             }
+-            if (mDelegate != null) {
+-                mDelegate.onCloseClicked(TopBarWidget.this);
++
++            if (!windows.hasLeftWing()) {
++                mBtnLeftWing.setText("+Left");
++                stylePill(mBtnLeftWing, STYLE_NEUTRAL);
++            } else if (windows.isLeftWingHidden()) {
++                mBtnLeftWing.setText("Show L");
++                stylePill(mBtnLeftWing, STYLE_ACTIVE_AMBER);
++            } else {
++                mBtnLeftWing.setText("Hide L");
++                stylePill(mBtnLeftWing, STYLE_ACTIVE_BLUE);
+             }
+-        });
++
++            boolean anyWingVisible = (windows.hasLeftWing() && !windows.isLeftWingHidden())
++                    || (windows.hasRightWing() && !windows.isRightWingHidden());
++            stylePill(mBtnWings, anyWingVisible ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
++
++            if (!windows.hasRightWing()) {
++                mBtnRightWing.setText("+Right");
++                stylePill(mBtnRightWing, STYLE_NEUTRAL);
++            } else if (windows.isRightWingHidden()) {
++                mBtnRightWing.setText("Show R");
++                stylePill(mBtnRightWing, STYLE_ACTIVE_AMBER);
++            } else {
++                mBtnRightWing.setText("Hide R");
++                stylePill(mBtnRightWing, STYLE_ACTIVE_BLUE);
++            }
++
++            int parked = windows.getParkedCount();
++            if (parked > 0) {
++                mBtnPark.setText("Behind (" + parked + ")");
++                stylePill(mBtnPark, STYLE_ACTIVE_AMBER);
++            } else {
++                mBtnPark.setText("Park");
++                stylePill(mBtnPark, STYLE_NEUTRAL);
++            }
++
++            boolean follow = windows.isFollowMeEnabled();
++            mBtnFollow.setText(follow ? "● Follow" : "○ Pin");
++            stylePill(mBtnFollow, follow ? STYLE_ACTIVE_GREEN : STYLE_NEUTRAL);
++
++            if (getContext() instanceof VRBrowserActivity) {
++                VRBrowserActivity act = (VRBrowserActivity) getContext();
++                mBtnMr.setVisibility(act.isPassthroughSupported() ? View.VISIBLE : View.GONE);
++                boolean mr = act.isPassthroughEnabled();
++                mBtnMr.setText(mr ? "MR ●" : "MR");
++                stylePill(mBtnMr, mr ? STYLE_ACTIVE_GREEN : STYLE_NEUTRAL);
++            }
++
++            mBtnEndVanish.setVisibility(isVanish ? View.VISIBLE : View.GONE);
++            mBtnCloseFocused.setVisibility(windows.getCurrentWindows().size() > 1 ? View.VISIBLE : View.GONE);
++        } else if (mAttachedWindow != null) {
++            Windows.WindowPlacement p = mAttachedWindow.getWindowPlacement();
++            mWingBtnToCenter.setVisibility(p == Windows.WindowPlacement.FRONT ? View.GONE : View.VISIBLE);
++            mWingBtnHide.setVisibility(p == Windows.WindowPlacement.FRONT ? View.GONE : View.VISIBLE);
++        }
+     }
+ 
+     @Override
+     public void onConfigurationChanged(Configuration newConfig) {
+         super.onConfigurationChanged(newConfig);
+-
+         updateUI();
+     }
+ 
+@@ -168,6 +524,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     @Override
+     public void attachToWindow(@NonNull WindowWidget aWindow) {
+         if (mAttachedWindow == aWindow) {
++            refreshCockpitState();
+             return;
+         }
+         detachFromWindow();
+@@ -175,14 +532,11 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mWidgetPlacement.parentHandle = aWindow.getHandle();
+         mAttachedWindow = aWindow;
+ 
+-        // ModelView creation and observers setup
+         mViewModel = new ViewModelProvider(
+-                (VRBrowserActivity)getContext(),
++                (VRBrowserActivity) getContext(),
+                 ViewModelProvider.AndroidViewModelFactory.getInstance(((VRBrowserActivity) getContext()).getApplication()))
+                 .get(String.valueOf(mAttachedWindow.hashCode()), WindowViewModel.class);
+ 
+-        mBinding.setViewmodel(mViewModel);
+-
+         mViewModel.getIsTopBarVisible().observe((VRBrowserActivity) getContext(), mIsVisible);
+         mViewModel.getIsTabsBarVisible().observe((VRBrowserActivity) getContext(), mIsTabsBarVisible);
+ 
+@@ -190,6 +544,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         int tabsLocation = mPrefs.getInt(getContext().getString(R.string.settings_key_tabs_location), SettingsStore.TABS_LOCATION_DEFAULT);
+         mUsesHorizontalTabsBar = (tabsLocation == SettingsStore.TABS_LOCATION_HORIZONTAL);
+         adjustWindowPlacement(mViewModel.getIsTabsBarVisible().getValue().get() && mUsesHorizontalTabsBar);
++        refreshCockpitState();
+     }
+ 
+     public @Nullable WindowWidget getAttachedWindow() {
+@@ -199,13 +554,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     @Override
+     public void releaseWidget() {
+         detachFromWindow();
+-
+         mAttachedWindow = null;
+         super.releaseWidget();
+     }
+ 
+-    private Observer<ObservableBoolean> mIsVisible = isVisible -> {
++    private final Observer<ObservableBoolean> mIsVisible = isVisible -> {
+         mWidgetPlacement.visible = isVisible.get();
++        refreshCockpitState();
+         if (!mWidgetAdded) {
+             mWidgetManager.addWidget(TopBarWidget.this);
+             mWidgetAdded = true;
+@@ -214,7 +569,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         }
+     };
+ 
+-    private Observer<ObservableBoolean> mIsTabsBarVisible = isTabsBarVisible -> {
++    private final Observer<ObservableBoolean> mIsTabsBarVisible = isTabsBarVisible -> {
+         adjustWindowPlacement(isTabsBarVisible.get() && mUsesHorizontalTabsBar);
+     };
+ 
+@@ -223,12 +578,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         if (Objects.equals(key, getContext().getString(R.string.settings_key_tabs_location))) {
+             int tabsLocation = mPrefs.getInt(getContext().getString(R.string.settings_key_tabs_location), SettingsStore.TABS_LOCATION_DEFAULT);
+             mUsesHorizontalTabsBar = tabsLocation == SettingsStore.TABS_LOCATION_HORIZONTAL;
+-            adjustWindowPlacement(mViewModel.getIsTabsBarVisible().getValue().get() && mUsesHorizontalTabsBar);
++            if (mViewModel != null && mViewModel.getIsTabsBarVisible().getValue() != null) {
++                adjustWindowPlacement(mViewModel.getIsTabsBarVisible().getValue().get() && mUsesHorizontalTabsBar);
++            }
+         }
+     }
+ 
+     public void setDelegate(TopBarWidget.Delegate aDelegate) {
+         mDelegate = aDelegate;
+     }
+-
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 3e6e7db..02b1126 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -94,7 +94,14 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     private WindowWidget mFocusedWindow;
+     private static int sIndex;
+     private boolean mPrivateMode = false;
+-    public static final int MAX_WINDOWS = 3;
++    public static final int MAX_WINDOWS = 5;
++    private boolean mLeftWingHidden = false;
++    private boolean mRightWingHidden = false;
++    private int mCurrentViewMode = 1; // 1:Front(Follow), 2:Dual, 3:Studio3, 4:CinemaXL, 5:Command5
++    private boolean mCinemaDimActive = false;
++    private final Object mCinemaBrightnessToken = new Object();
++    private final ArrayList<Session> mParkedRegularSessions = new ArrayList<>();
++    private final ArrayList<Session> mParkedPrivateSessions = new ArrayList<>();
+     private WindowWidget mFullscreenWindow;
+     private WindowPlacement mRegularWindowPlacement;
+     private WindowPlacement mPrivateWindowPlacement;
+@@ -153,7 +160,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     public enum WindowPlacement{
+         FRONT(0),
+         LEFT(1),
+-        RIGHT(2);
++        RIGHT(2),
++        FAR_LEFT(3),
++        FAR_RIGHT(4);
+ 
+         private final int value;
+ 
+@@ -162,6 +171,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+ 
+         public int getValue() { return value; }
++
++        public boolean isLeftSide() { return this == LEFT || this == FAR_LEFT; }
++        public boolean isRightSide() { return this == RIGHT || this == FAR_RIGHT; }
+     }
+ 
+     public interface Delegate {
+@@ -296,33 +308,33 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         WindowWidget frontWindow = getFrontWindow();
+         WindowWidget leftWindow = getLeftWindow();
+         WindowWidget rightWindow = getRightWindow();
++        WindowWidget farLeftWindow = getWindowWithPlacement(WindowPlacement.FAR_LEFT);
++        WindowWidget farRightWindow = getWindowWithPlacement(WindowPlacement.FAR_RIGHT);
+ 
+         WindowWidget newWindow = createWindow(null);
+         WindowWidget focusedWindow = getFocusedWindow();
+ 
+         if (frontWindow == null) {
+-            // First window
+             placeWindow(newWindow, WindowPlacement.FRONT);
+         } else if (leftWindow == null && rightWindow == null) {
+-            // Opening a new window from one window
+-            placeWindow(newWindow, WindowPlacement.FRONT);
+-            placeWindow(frontWindow, WindowPlacement.LEFT);
+-        } else if (leftWindow != null && focusedWindow == leftWindow) {
+-            // Opening a new window from left window
+-            placeWindow(newWindow, WindowPlacement.FRONT);
+-            placeWindow(frontWindow, WindowPlacement.RIGHT);
+-        } else if (leftWindow != null && focusedWindow == frontWindow) {
+-            // Opening a new window from front window
+-            placeWindow(newWindow, WindowPlacement.FRONT);
+-            placeWindow(frontWindow, WindowPlacement.RIGHT);
+-        } else if (rightWindow != null && focusedWindow == rightWindow) {
+-            // Opening a new window from right window
+-            placeWindow(newWindow, WindowPlacement.FRONT);
+-            placeWindow(frontWindow, WindowPlacement.LEFT);
+-        } else if (rightWindow != null && focusedWindow == frontWindow) {
+-            // Opening a new window from right window
++            mLeftWingHidden = false;
+             placeWindow(newWindow, WindowPlacement.FRONT);
+             placeWindow(frontWindow, WindowPlacement.LEFT);
++        } else if (rightWindow == null) {
++            mRightWingHidden = false;
++            placeWindow(newWindow, WindowPlacement.RIGHT);
++        } else if (leftWindow == null) {
++            mLeftWingHidden = false;
++            placeWindow(newWindow, WindowPlacement.LEFT);
++        } else if (farLeftWindow == null && (focusedWindow == leftWindow || farRightWindow != null)) {
++            mLeftWingHidden = false;
++            placeWindow(newWindow, WindowPlacement.FAR_LEFT);
++        } else if (farRightWindow == null) {
++            mRightWingHidden = false;
++            placeWindow(newWindow, WindowPlacement.FAR_RIGHT);
++        } else {
++            mLeftWingHidden = false;
++            placeWindow(newWindow, WindowPlacement.FAR_LEFT);
+         }
+ 
+         updateMaxWindowScales();
+@@ -388,13 +400,32 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+         aWindow.closeLibrary();
+ 
+-        if (leftWindow == aWindow) {
++        WindowWidget farLeftWindow = getWindowWithPlacement(WindowPlacement.FAR_LEFT);
++        WindowWidget farRightWindow = getWindowWithPlacement(WindowPlacement.FAR_RIGHT);
++
++        if (farLeftWindow == aWindow) {
++            removeWindow(farLeftWindow);
++            if (mFocusedWindow == farLeftWindow) {
++                focusWindow(leftWindow != null ? leftWindow : frontWindow);
++            }
++        } else if (farRightWindow == aWindow) {
++            removeWindow(farRightWindow);
++            if (mFocusedWindow == farRightWindow) {
++                focusWindow(rightWindow != null ? rightWindow : frontWindow);
++            }
++        } else if (leftWindow == aWindow) {
+             removeWindow(leftWindow);
++            if (farLeftWindow != null) {
++                placeWindow(farLeftWindow, WindowPlacement.LEFT);
++            }
+             if (mFocusedWindow == leftWindow && frontWindow != null) {
+                 focusWindow(frontWindow);
+             }
+         } else if (rightWindow == aWindow) {
+             removeWindow(rightWindow);
++            if (farRightWindow != null) {
++                placeWindow(farRightWindow, WindowPlacement.RIGHT);
++            }
+             if (mFocusedWindow == rightWindow && frontWindow != null) {
+                 focusWindow(frontWindow);
+             }
+@@ -402,14 +433,15 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             removeWindow(frontWindow);
+             if (rightWindow != null) {
+                 placeWindow(rightWindow, WindowPlacement.FRONT);
++                if (farRightWindow != null) placeWindow(farRightWindow, WindowPlacement.RIGHT);
+             } else if (leftWindow != null) {
+                 placeWindow(leftWindow, WindowPlacement.FRONT);
++                if (farLeftWindow != null) placeWindow(farLeftWindow, WindowPlacement.LEFT);
+             }
+ 
+             if (mFocusedWindow == frontWindow && !getCurrentWindows().isEmpty() && getFrontWindow() != null) {
+                 focusWindow(getFrontWindow());
+             }
+-
+         }
+ 
+         boolean empty = getCurrentWindows().isEmpty();
+@@ -437,21 +469,50 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         WindowWidget frontWindow = getFrontWindow();
+         WindowWidget leftWindow = getLeftWindow();
+         WindowWidget rightWindow = getRightWindow();
+-
+-        if (aWindow == leftWindow && frontWindow != null) {
++        WindowWidget farLeftWindow = getWindowWithPlacement(WindowPlacement.FAR_LEFT);
++        WindowWidget farRightWindow = getWindowWithPlacement(WindowPlacement.FAR_RIGHT);
++
++        if (aWindow == farLeftWindow && leftWindow != null) {
++            mLeftWingHidden = false;
++            placeWindow(farLeftWindow, WindowPlacement.LEFT);
++            placeWindow(leftWindow, WindowPlacement.FAR_LEFT);
++            switchTopBars(farLeftWindow, leftWindow);
++        } else if (aWindow == leftWindow && frontWindow != null) {
+             placeWindow(leftWindow, WindowPlacement.FRONT);
+             placeWindow(frontWindow, WindowPlacement.LEFT);
+             switchTopBars(leftWindow, frontWindow);
+         } else if (aWindow == frontWindow) {
++            mRightWingHidden = false;
+             if (rightWindow != null) {
+                 placeWindow(rightWindow, WindowPlacement.FRONT);
++                placeWindow(frontWindow, WindowPlacement.RIGHT);
+                 switchTopBars(rightWindow, frontWindow);
+-            } else if (leftWindow != null) {
++            } else if (leftWindow != null && !mLeftWingHidden) {
+                 placeWindow(leftWindow, WindowPlacement.FRONT);
++                placeWindow(frontWindow, WindowPlacement.RIGHT);
+                 switchTopBars(leftWindow, frontWindow);
++                if (farLeftWindow != null) placeWindow(farLeftWindow, WindowPlacement.LEFT);
++            } else {
++                // Only 1 active window: keep Center occupied by opening a fresh Center window!
++                WindowWidget freshCenter = createWindow(null);
++                placeWindow(frontWindow, WindowPlacement.RIGHT);
++                placeWindow(freshCenter, WindowPlacement.FRONT);
++                updateMaxWindowScales();
++                mWidgetManager.addWidget(freshCenter);
++                freshCenter.loadHome();
++                focusWindow(freshCenter);
++            }
++        } else if (aWindow == rightWindow) {
++            mRightWingHidden = false;
++            if (farRightWindow != null) {
++                placeWindow(rightWindow, WindowPlacement.FAR_RIGHT);
++                placeWindow(farRightWindow, WindowPlacement.RIGHT);
++                switchTopBars(rightWindow, farRightWindow);
++            } else {
++                placeWindow(rightWindow, WindowPlacement.FAR_RIGHT);
+             }
+-            placeWindow(frontWindow, WindowPlacement.RIGHT);
+         }
++        updateCurvedMode(true);
+         updateViews();
+         if (mDelegate != null) {
+             mDelegate.onWindowsMoved();
+@@ -462,21 +523,50 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         WindowWidget frontWindow = getFrontWindow();
+         WindowWidget leftWindow = getLeftWindow();
+         WindowWidget rightWindow = getRightWindow();
+-
+-        if (aWindow == rightWindow && frontWindow != null) {
++        WindowWidget farLeftWindow = getWindowWithPlacement(WindowPlacement.FAR_LEFT);
++        WindowWidget farRightWindow = getWindowWithPlacement(WindowPlacement.FAR_RIGHT);
++
++        if (aWindow == farRightWindow && rightWindow != null) {
++            mRightWingHidden = false;
++            placeWindow(farRightWindow, WindowPlacement.RIGHT);
++            placeWindow(rightWindow, WindowPlacement.FAR_RIGHT);
++            switchTopBars(farRightWindow, rightWindow);
++        } else if (aWindow == rightWindow && frontWindow != null) {
+             placeWindow(rightWindow, WindowPlacement.FRONT);
+             placeWindow(frontWindow, WindowPlacement.RIGHT);
+             switchTopBars(rightWindow, frontWindow);
+         } else if (aWindow == frontWindow) {
++            mLeftWingHidden = false;
+             if (leftWindow != null) {
+                 placeWindow(leftWindow, WindowPlacement.FRONT);
++                placeWindow(frontWindow, WindowPlacement.LEFT);
+                 switchTopBars(leftWindow, frontWindow);
+-            } else if (rightWindow != null) {
++            } else if (rightWindow != null && !mRightWingHidden) {
+                 placeWindow(rightWindow, WindowPlacement.FRONT);
++                placeWindow(frontWindow, WindowPlacement.LEFT);
+                 switchTopBars(rightWindow, frontWindow);
++                if (farRightWindow != null) placeWindow(farRightWindow, WindowPlacement.RIGHT);
++            } else {
++                // Only 1 active window: keep Center occupied by opening a fresh Center window!
++                WindowWidget freshCenter = createWindow(null);
++                placeWindow(frontWindow, WindowPlacement.LEFT);
++                placeWindow(freshCenter, WindowPlacement.FRONT);
++                updateMaxWindowScales();
++                mWidgetManager.addWidget(freshCenter);
++                freshCenter.loadHome();
++                focusWindow(freshCenter);
++            }
++        } else if (aWindow == leftWindow) {
++            mLeftWingHidden = false;
++            if (farLeftWindow != null) {
++                placeWindow(leftWindow, WindowPlacement.FAR_LEFT);
++                placeWindow(farLeftWindow, WindowPlacement.LEFT);
++                switchTopBars(leftWindow, farLeftWindow);
++            } else {
++                placeWindow(leftWindow, WindowPlacement.FAR_LEFT);
+             }
+-            placeWindow(frontWindow, WindowPlacement.LEFT);
+         }
++        updateCurvedMode(true);
+         updateViews();
+         if (mDelegate != null) {
+             mDelegate.onWindowsMoved();
+@@ -704,6 +794,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     private void endVanish() {
++        mParkedPrivateSessions.clear();
+         for (WindowWidget window : new ArrayList<>(mPrivateWindows)) {
+             removeWindow(window);
+         }
+@@ -956,6 +1047,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 placement.translationZ = WidgetPlacement.getWindowWorldZMeters(mContext);
+                 break;
+             case LEFT:
++            case FAR_LEFT:
+                 placement.anchorX = 1.0f;
+                 placement.anchorY = 0.0f;
+                 placement.parentAnchorX = 0.0f;
+@@ -976,6 +1068,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 placement.translationZ = 0.0f;
+                 break;
+             case RIGHT:
++            case FAR_RIGHT:
+                 placement.anchorX = 0.0f;
+                 placement.anchorY = 0.0f;
+                 placement.parentAnchorX = 1.0f;
+@@ -995,6 +1088,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 placement.translationX = WidgetPlacement.dpDimension(mContext, R.dimen.multi_window_padding);
+                 placement.translationY = 0.0f;
+                 placement.translationZ = 0.0f;
++                break;
+         }
+     }
+ 
+@@ -1075,31 +1169,381 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         WindowWidget frontWindow = getFrontWindow();
+         WindowWidget leftWindow = getLeftWindow();
+         WindowWidget rightWindow = getRightWindow();
+-        // Make sure that left or right window have the correct parent
++        WindowWidget farLeftWindow = getWindowWithPlacement(WindowPlacement.FAR_LEFT);
++        WindowWidget farRightWindow = getWindowWithPlacement(WindowPlacement.FAR_RIGHT);
++
++        if (frontWindow != null) {
++            frontWindow.getPlacement().parentHandle = -1;
++        }
+         if (frontWindow != null && leftWindow != null) {
+             leftWindow.getPlacement().parentHandle = frontWindow.getHandle();
+         }
+-        if (frontWindow != null &&  rightWindow != null) {
++        if (frontWindow != null && rightWindow != null) {
+             rightWindow.getPlacement().parentHandle = frontWindow.getHandle();
+         }
+-        if (frontWindow != null) {
+-            frontWindow.getPlacement().parentHandle = -1;
++        if (farLeftWindow != null) {
++            WindowWidget anchor = (leftWindow != null) ? leftWindow : frontWindow;
++            if (anchor != null) farLeftWindow.getPlacement().parentHandle = anchor.getHandle();
++        }
++        if (farRightWindow != null) {
++            WindowWidget anchor = (rightWindow != null) ? rightWindow : frontWindow;
++            if (anchor != null) farRightWindow.getPlacement().parentHandle = anchor.getHandle();
+         }
+ 
+         ArrayList<WindowWidget> windows = getCurrentWindows();
++        if (mFullscreenWindow == null) {
++            for (WindowWidget w : windows) {
++                WindowPlacement p = w.getWindowPlacement();
++                boolean hidden = (p.isLeftSide() && mLeftWingHidden) || (p.isRightSide() && mRightWingHidden);
++                boolean wantVisible = !hidden;
++                if (w.isVisible() != wantVisible) {
++                    setWindowVisible(w, wantVisible);
++                    if (hidden) w.pauseCompositor();
++                    else if (!mCompositorPaused) w.resumeCompositor();
++                }
++            }
++            if (mFocusedWindow != null && !mFocusedWindow.isVisible() && frontWindow != null) {
++                focusWindow(frontWindow);
++            }
++        }
++
++        int visibleCount = 0;
++        for (WindowWidget w : windows) if (w.isVisible()) visibleCount++;
+         for (WindowWidget window: windows) {
+-            window.setIsOnlyWindow(windows.size() == 1);
++            window.setIsOnlyWindow(visibleCount <= 1 && windows.size() <= 1);
+         }
+ 
+-        // Sort windows so frontWindow is the first one. Required for proper native matrix updates.
+-        windows.sort((o1, o2) -> o1 == frontWindow ? -1 : 0);
++        // Topological sort: FRONT (0) -> LEFT/RIGHT (1) -> FAR_LEFT/FAR_RIGHT (2) so parent transforms update first.
++        windows.sort((o1, o2) -> Integer.compare(placementRank(o1.getWindowPlacement()), placementRank(o2.getWindowPlacement())));
+         for (WindowWidget window: getCurrentWindows()) {
+             mWidgetManager.updateWidget(window);
+-            mWidgetManager.updateWidget(window.getTopBar());
++            if (window.getTopBar() != null) {
++                window.getTopBar().refreshCockpitState();
++                mWidgetManager.updateWidget(window.getTopBar());
++            }
+             mWidgetManager.updateWidget(window.getTitleBar());
+         }
+     }
+ 
++    private static int placementRank(WindowPlacement p) {
++        if (p == WindowPlacement.FRONT) return 0;
++        if (p == WindowPlacement.LEFT || p == WindowPlacement.RIGHT) return 1;
++        return 2;
++    }
++
++    // ---- Cue Spatial Cockpit Controls (5 Views, Wing Hide/Show, Center-Behind Park, Tab & Window Gestures)
++
++    public boolean isLeftWingHidden() { return mLeftWingHidden; }
++    public boolean isRightWingHidden() { return mRightWingHidden; }
++    public boolean hasLeftWing() { return getLeftWindow() != null || getWindowWithPlacement(WindowPlacement.FAR_LEFT) != null; }
++    public boolean hasRightWing() { return getRightWindow() != null || getWindowWithPlacement(WindowPlacement.FAR_RIGHT) != null; }
++    public int getCurrentViewMode() { return mCurrentViewMode; }
++
++    private ArrayList<Session> parkedList() {
++        return mPrivateMode ? mParkedPrivateSessions : mParkedRegularSessions;
++    }
++
++    public int getParkedCount() {
++        parkedList().removeIf(s -> SessionStore.get().getSession(s.getId()) == null);
++        return parkedList().size();
++    }
++
++    public void toggleLeftWing() {
++        if (!hasLeftWing()) {
++            // No left wing yet: open one right on the left!
++            mLeftWingHidden = false;
++            WindowWidget w = createWindow(null);
++            placeWindow(w, WindowPlacement.LEFT);
++            updateMaxWindowScales();
++            mWidgetManager.addWidget(w);
++            w.loadHome();
++            updateCurvedMode(true);
++            updateViews();
++            return;
++        }
++        mLeftWingHidden = !mLeftWingHidden;
++        updateViews();
++    }
++
++    public void toggleRightWing() {
++        if (!hasRightWing()) {
++            mRightWingHidden = false;
++            WindowWidget w = createWindow(null);
++            placeWindow(w, WindowPlacement.RIGHT);
++            updateMaxWindowScales();
++            mWidgetManager.addWidget(w);
++            w.loadHome();
++            updateCurvedMode(true);
++            updateViews();
++            return;
++        }
++        mRightWingHidden = !mRightWingHidden;
++        updateViews();
++    }
++
++    public void toggleSideWings() {
++        if (!hasLeftWing() && !hasRightWing()) {
++            applyViewMode(3);
++            return;
++        }
++        boolean anyVisible = (hasLeftWing() && !mLeftWingHidden) || (hasRightWing() && !mRightWingHidden);
++        mLeftWingHidden = anyVisible;
++        mRightWingHidden = anyVisible;
++        updateViews();
++    }
++
++    public void bringWindowToCenter(@NonNull WindowWidget aWindow) {
++        WindowWidget front = getFrontWindow();
++        if (front == null || aWindow == front) {
++            focusWindow(aWindow);
++            return;
++        }
++        WindowPlacement oldSlot = aWindow.getWindowPlacement();
++        placeWindow(aWindow, WindowPlacement.FRONT);
++        placeWindow(front, oldSlot);
++        switchTopBars(aWindow, front);
++        focusWindow(aWindow);
++        updateViews();
++        if (mDelegate != null) mDelegate.onWindowsMoved();
++    }
++
++    public void swapLeftAndRightWindows() {
++        WindowWidget left = getLeftWindow();
++        WindowWidget right = getRightWindow();
++        if (left == null && right == null) return;
++        mLeftWingHidden = false;
++        mRightWingHidden = false;
++        if (left != null && right != null) {
++            placeWindow(left, WindowPlacement.RIGHT);
++            placeWindow(right, WindowPlacement.LEFT);
++            switchTopBars(left, right);
++        } else if (left != null) {
++            placeWindow(left, WindowPlacement.RIGHT);
++        } else {
++            placeWindow(right, WindowPlacement.LEFT);
++        }
++        updateViews();
++        if (mDelegate != null) mDelegate.onWindowsMoved();
++    }
++
++    /** Tucks the current Center tab into the Behind/Parked shelf, or pulls the last parked tab back to Center. */
++    public void toggleParkCenterBehind() {
++        WindowWidget front = getFrontWindow();
++        if (front == null || front.getSession() == null) return;
++        ArrayList<Session> parked = parkedList();
++        parked.removeIf(s -> SessionStore.get().getSession(s.getId()) == null);
++        // Find another tab not currently displayed on a wing and not already parked.
++        Session current = front.getSession();
++        ArrayList<Session> candidates = new ArrayList<>();
++        for (Session s : SessionStore.get().getSessions(mPrivateMode)) {
++            if (s != current && getWindowWithSession(s) == null && !parked.contains(s)) {
++                candidates.add(s);
++            }
++        }
++        if (!parked.isEmpty() && candidates.isEmpty()) {
++            // Unpark the most recent parked tab back to Center (swapping current into parked if real page).
++            Session restored = parked.remove(parked.size() - 1);
++            String uri = current.getCurrentUri();
++            if (uri != null && !uri.isEmpty() && !UrlUtils.isAboutPage(uri)) {
++                parked.add(0, current);
++            }
++            onTabSelect(restored);
++            focusWindow(front);
++            updateViews();
++            return;
++        }
++        // Park current tab behind and switch Center to next candidate (or a fresh home tab).
++        parked.add(current);
++        if (!candidates.isEmpty()) {
++            onTabSelect(candidates.get(candidates.size() - 1));
++        } else {
++            addTab(front, null);
++        }
++        focusWindow(front);
++        updateViews();
++    }
++
++    public void unparkLatestToCenter() {
++        ArrayList<Session> parked = parkedList();
++        parked.removeIf(s -> SessionStore.get().getSession(s.getId()) == null);
++        if (parked.isEmpty()) {
++            toggleParkCenterBehind();
++            return;
++        }
++        WindowWidget front = getFrontWindow();
++        if (front != null) focusWindow(front);
++        Session restored = parked.remove(parked.size() - 1);
++        onTabSelect(restored);
++        updateViews();
++    }
++
++    /** Cycles through Cue's 5 Spatial View Modes: 1=Focus, 2=Dual, 3=Studio 3-View, 4=Cinema XL, 5=Command 5-View. */
++    public void cycleViewMode() {
++        int next = (mCurrentViewMode % 5) + 1;
++        applyViewMode(next);
++    }
++
++    public void applyViewMode(int mode) {
++        if (mode < 1 || mode > 5) mode = 1;
++        mCurrentViewMode = mode;
++        if (mCinemaDimActive && mode != 4) {
++            mWidgetManager.popWorldBrightness(mCinemaBrightnessToken);
++            mCinemaDimActive = false;
++        }
++        WindowWidget front = getFrontWindow();
++        if (front == null) front = addWindow();
++
++        switch (mode) {
++            case 1: // 1 · Straight Front (Follow Me)
++                mLeftWingHidden = true;
++                mRightWingHidden = true;
++                if (front != null) {
++                    front.resizeByMultiplier(SettingsStore.getInstance(mContext).getWindowAspect(), 1.05f);
++                    focusWindow(front);
++                }
++                SettingsStore.getInstance(mContext).setWindowDistance(0.28f);
++                setFollowMeEnabled(true);
++                mWidgetManager.recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
++                break;
++
++            case 2: // 2 · Dual Split (Center + Right)
++                if (getRightWindow() == null) {
++                    WindowWidget r = createWindow(null);
++                    placeWindow(r, WindowPlacement.RIGHT);
++                    mWidgetManager.addWidget(r);
++                    r.loadHome();
++                }
++                mLeftWingHidden = true;
++                mRightWingHidden = false;
++                updateMaxWindowScales();
++                if (front != null) front.resizeByMultiplier(SettingsStore.getInstance(mContext).getWindowAspect(), 1.0f);
++                break;
++
++            case 3: // 3 · Studio 3-View Cockpit (Left · Center · Right)
++                if (getLeftWindow() == null) {
++                    WindowWidget l = createWindow(null);
++                    placeWindow(l, WindowPlacement.LEFT);
++                    mWidgetManager.addWidget(l);
++                    l.loadHome();
++                }
++                if (getRightWindow() == null) {
++                    WindowWidget r = createWindow(null);
++                    placeWindow(r, WindowPlacement.RIGHT);
++                    mWidgetManager.addWidget(r);
++                    r.loadHome();
++                }
++                mLeftWingHidden = false;
++                mRightWingHidden = false;
++                updateMaxWindowScales();
++                break;
++
++            case 4: // 4 · Cinema XL (Theater screen + dimmed room, wings tucked away)
++                mLeftWingHidden = true;
++                mRightWingHidden = true;
++                SettingsStore.getInstance(mContext).setWindowDistance(0.68f);
++                if (front != null) {
++                    front.resizeByMultiplier(16.0f / 9.0f, 1.65f);
++                    focusWindow(front);
++                }
++                if (!mCinemaDimActive) {
++                    mWidgetManager.pushWorldBrightness(mCinemaBrightnessToken, 0.14f);
++                    mCinemaDimActive = true;
++                }
++                break;
++
++            case 5: // 5 · Command 5-View Panoramic Arc
++                for (WindowPlacement slot : new WindowPlacement[]{
++                        WindowPlacement.LEFT, WindowPlacement.RIGHT,
++                        WindowPlacement.FAR_LEFT, WindowPlacement.FAR_RIGHT}) {
++                    if (getWindowWithPlacement(slot) == null && getCurrentWindows().size() < MAX_WINDOWS) {
++                        WindowWidget w = createWindow(null);
++                        placeWindow(w, slot);
++                        mWidgetManager.addWidget(w);
++                        w.loadHome();
++                    }
++                }
++                mLeftWingHidden = false;
++                mRightWingHidden = false;
++                updateMaxWindowScales();
++                break;
++        }
++        updateCurvedMode(true);
++        updateViews();
++    }
++
++    /** Steps tabs forward (+1) or backward (-1) inside the currently focused window without stealing active wing tabs. */
++    public void selectNextTab(int delta) {
++        WindowWidget target = getFocusedWindow();
++        if (target == null || target.getSession() == null) return;
++        List<Session> all = SessionStore.get().getSessions(mPrivateMode);
++        ArrayList<Session> eligible = new ArrayList<>();
++        Session current = target.getSession();
++        for (Session s : all) {
++            WindowWidget holder = getWindowWithSession(s);
++            if (holder == null || holder == target) {
++                eligible.add(s);
++            }
++        }
++        if (eligible.size() <= 1) return;
++        int idx = eligible.indexOf(current);
++        if (idx < 0) idx = 0;
++        int nextIdx = (idx + delta % eligible.size() + eligible.size()) % eligible.size();
++        onTabSelect(eligible.get(nextIdx));
++        updateViews();
++    }
++
++    public void stepFocusedWindowScale(float delta) {
++        WindowWidget target = getFocusedWindow();
++        if (target == null) return;
++        float current = target.getCurrentScale();
++        float aspect = target.getCurrentAspect();
++        if (aspect <= 0.1f) aspect = SettingsStore.getInstance(mContext).getWindowAspect();
++        float next = Math.max(0.70f, Math.min(2.25f, current + delta));
++        target.resizeByMultiplier(aspect, next);
++        updateViews();
++    }
++
++    public void stepWindowDistance(float delta) {
++        SettingsStore settings = SettingsStore.getInstance(mContext);
++        float next = Math.max(0.0f, Math.min(1.0f, settings.getWindowDistance() + delta));
++        settings.setWindowDistance(next);
++        updateViews();
++    }
++
++    public boolean isFollowMeEnabled() {
++        return SettingsStore.getInstance(mContext).isHeadLockEnabled();
++    }
++
++    public void setFollowMeEnabled(boolean enabled) {
++        SettingsStore.getInstance(mContext).setHeadLockEnabled(enabled);
++        mWidgetManager.setLockMode(enabled ? WidgetManagerDelegate.HEAD_LOCK : WidgetManagerDelegate.NO_LOCK);
++        if (enabled) {
++            mWidgetManager.recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
++        }
++        updateViews();
++    }
++
++    public void toggleFollowMe() {
++        setFollowMeEnabled(!isFollowMeEnabled());
++    }
++
++    public void closeActiveTabInFocusedWindow() {
++        WindowWidget target = getFocusedWindow();
++        if (target != null && target.getSession() != null) {
++            closeTabs(Collections.singletonList(target.getSession()), mPrivateMode, true);
++            updateViews();
++        }
++    }
++
++    /** Hibernates background non-displayed, non-playing tabs on OS memory pressure so Cue never hangs. */
++    public void trimInactiveBackgroundSessions() {
++        for (Session s : SessionStore.get().getSessions(false)) {
++            if (getWindowWithSession(s, false) == null && s.getActiveVideo() == null) {
++                s.setActive(false);
++            }
++        }
++    }
++
+     @NonNull
+     private WindowWidget createWindow(@Nullable Session aSession) {
+         int newWindowId = sIndex++;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 95d1a18..1b8e8ac 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -221,6 +221,8 @@ struct BrowserWorld::State {
+   TrackedKeyboardRendererPtr trackedKeyboardRenderer;
+   float selectThreshold;
+   std::optional<vrb::Quaternion> windowMoveStartOrientation;
++  std::optional<vrb::Quaternion> smoothHeadFollowQuat;
++  bool headFollowGliding = false;
+   std::optional<vrb::Quaternion> windowMoveAnchorRotation;
+   std::optional<vrb::Quaternion> previousWindowRotation;
+   std::chrono::steady_clock::time_point lastTimeWindowDistanceComputation;
+@@ -1265,7 +1267,35 @@ BrowserWorld::StartFrame() {
+     if (m.lockMode != LockMode::NO_LOCK) {
+       OnReorient();
+       auto reorientTransform = m.lockMode == LockMode::HEAD ? m.device->GetHeadTransform() : GetActiveControllerOrientation();
+-      if (m.lockMode == LockMode::CONTROLLER) {
++      if (m.lockMode == LockMode::HEAD) {
++        // Cue Smart Follow-Me: keep the screen rock-steady while your eyes/head scan across the
++        // page (zero micro-jitter), and glide smoothly in front of you whenever you turn your
++        // chair, shift posture, or recline past the comfortable viewing cone.
++        vrb::Quaternion targetQuat(reorientTransform);
++        if (!m.smoothHeadFollowQuat) {
++          m.smoothHeadFollowQuat = targetQuat;
++          m.headFollowGliding = false;
++        } else {
++          float dot = fabsf(m.smoothHeadFollowQuat->x() * targetQuat.x()
++                          + m.smoothHeadFollowQuat->y() * targetQuat.y()
++                          + m.smoothHeadFollowQuat->z() * targetQuat.z()
++                          + m.smoothHeadFollowQuat->w() * targetQuat.w());
++          // ~16 deg start threshold (cos(8 deg) = 0.990f in half-angle quaternion space),
++          // ~2 deg settle threshold (cos(1 deg) = 0.99985f).
++          if (dot < 0.989f) {
++            m.headFollowGliding = true;
++          } else if (dot > 0.9998f) {
++            m.headFollowGliding = false;
++          }
++          if (m.headFollowGliding) {
++            m.smoothHeadFollowQuat = vrb::Quaternion::Slerp(*m.smoothHeadFollowQuat, targetQuat, 0.085f).Normalize();
++            m.reorientRequested = true;
++          }
++        }
++        vrb::Matrix smoothed = vrb::Matrix::Rotation(m.smoothHeadFollowQuat->Inverse());
++        smoothed.TranslateInPlace(reorientTransform.GetTranslation());
++        reorientTransform = smoothed;
++      } else if (m.lockMode == LockMode::CONTROLLER) {
+         // Must run before reorientTransform is replaced below by a rotation-only
+         // matrix, as the distance is derived from the controller's position.
+         ThrottledWindowDistanceComputation(reorientTransform);
+@@ -1301,6 +1331,8 @@ BrowserWorld::StartFrame() {
+         m.windowMoveStartOrientation.reset();
+         m.windowMoveAnchorRotation.reset();
+         m.windowMoveLastExtension.reset();
++        m.smoothHeadFollowQuat.reset();
++        m.headFollowGliding = false;
+     }
+     if (m.reorientRequested)
+       relayoutWidgets = std::exchange(m.reorientRequested, false);
+diff --git a/app/src/main/cpp/WidgetResizer.cpp b/app/src/main/cpp/WidgetResizer.cpp
+index 9195e7a..f46bba5 100644
+--- a/app/src/main/cpp/WidgetResizer.cpp
++++ b/app/src/main/cpp/WidgetResizer.cpp
+@@ -42,12 +42,12 @@ static const float kPadding = 0.04f;
+ #else
+   static const float kBorder = kBarSize * 0.15f;
+ #endif
+-// Radius of resizing handles.
+-static const float kHandleRadius = 0.04f;
++// Radius of resizing handles (Cue: enlarged for effortless bare-hand pinch and controller aim).
++static const float kHandleRadius = 0.056f;
+ // Radius of the hover/click area for the handles is kHandleRadius * kTouchRatio.
+-static const float kTouchRatio = 6.0f;
+-static const vrb::Vector kDefaultMinResize(1.5f, 1.5f, 0.0f);
+-static const vrb::Vector kDefaultMaxResize(8.0f, 4.5f, 0.0f);
++static const float kTouchRatio = 7.2f;
++static const vrb::Vector kDefaultMinResize(1.2f, 1.0f, 0.0f);
++static const vrb::Vector kDefaultMaxResize(9.5f, 5.5f, 0.0f);
+ // Colors for the handles.
+ static vrb::Color kDefaultHandleColor(0xE2E6EBFF);
+ static vrb::Color kHoverHandleColor(0x518FE1FF);
+@@ -314,10 +314,9 @@ struct WidgetResizer::State {
+ 
+     CreateResizeHandle(vrb::Vector(0.0f, 1.0f, 0.0f), ResizeHandle::ResizeMode::Both, {leftTop, topLeft});
+     CreateResizeHandle(vrb::Vector(1.0f, 1.0f, 0.0f), ResizeHandle::ResizeMode::Both, {rightTop, topRight});
+-    //CreateResizeHandle(vrb::Vector(0.0f, 0.0f, 0.0f), ResizeHandle::ResizeMode::Both, {leftBottom, bottomLeft});
+-    //CreateResizeHandle(vrb::Vector(1.0f, 0.0f, 0.0f), ResizeHandle::ResizeMode::Both, {rightBottom, bottomRight}, 1.0f);
++    CreateResizeHandle(vrb::Vector(0.0f, 0.0f, 0.0f), ResizeHandle::ResizeMode::Both, {leftBottom, bottom}, 3.2f);
++    CreateResizeHandle(vrb::Vector(1.0f, 0.0f, 0.0f), ResizeHandle::ResizeMode::Both, {rightBottom, bottom}, 3.2f);
+     CreateResizeHandle(vrb::Vector(0.5f, 1.0f, 0.0f), ResizeHandle::ResizeMode::Horizontal, {topLeft, topRight});
+-    //CreateResizeHandle(vrb::Vector(0.5f, 0.0f, 0.0f), ResizeHandle::ResizeMode::Horizontal, {bottomLeft, bottomRight});
+     CreateResizeHandle(vrb::Vector(0.0f, 0.5f, 0.0f), ResizeHandle::ResizeMode::Vertical, {leftTop, leftBottom});
+     CreateResizeHandle(vrb::Vector(1.0f, 0.5f, 0.0f), ResizeHandle::ResizeMode::Vertical, {rightTop, rightBottom});
+ 
+diff --git a/app/src/main/res/layout/navigation_bar_navigation.xml b/app/src/main/res/layout/navigation_bar_navigation.xml
+index a7eeafb..1d897dd 100644
+--- a/app/src/main/res/layout/navigation_bar_navigation.xml
++++ b/app/src/main/res/layout/navigation_bar_navigation.xml
+@@ -166,13 +166,13 @@
+         <FrameLayout
+             android:clickable="true"
+             android:id="@+id/moveBar"
+-            android:radius="4dp"
++            android:radius="6dp"
+             android:layout_margin="10dp"
+-            android:layout_width="128dp"
+-            android:layout_height="32dp"
++            android:layout_width="180dp"
++            android:layout_height="38dp"
+             android:tooltipText="@string/move_tooltip"
+             android:layout_gravity="center_horizontal"
+-            android:visibility="@{(viewmodel.placement == WindowPlacement.FRONT) ? View.VISIBLE : View.GONE}">
++            android:visibility="visible">
+ 
+             <View
+                 android:layout_width="@dimen/move_bar_width"
+-- 
+2.50.1 (Apple Git-155)
+
