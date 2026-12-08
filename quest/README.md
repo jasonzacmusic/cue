@@ -34,6 +34,35 @@ none of it has been tried by hand on a Quest.**
 - **Shield**: a host a list drops (cleaned up or a false alarm) stops being blocked at the next
   refresh; 0.2.0 kept every host forever. A malformed link no longer makes the shield throw.
 
+### What 0.3.0 adds (patch 0013)
+**0.3.0 status (8-Dec-2026): built in CI (app run 48053065155, engine run 47630041267; compile check
+48053064860 also green) and signed on the studio Mac (sha256
+173ffc71ee2d6aed79c61f0332635db28a25600cfedea916c23e58023f2d8bf4, certificate 1b8b3b81…edb80).
+Not yet installed: the Quest was not connected over USB. Nothing below has been tried on a
+headset; the fingertip distances (press at 6 mm, release at 18 mm) and the default place are
+first guesses to tune by hand.**
+- **Finger-typing keyboard, for sitting up, lying down, or (rarely) standing.** Cue's keyboard is its
+  own (Wolvic's, inside the app; Meta's system keyboard is not used by Cue). With hand tracking, a
+  fingertip at the keys points straight into them and pushing the tip through the surface presses
+  the key; a press only starts from in front of the keys, so a hand coming up from behind does
+  nothing. Controller rays still work. Finger gestures pause while a fingertip is at the keyboard.
+- **Near me** (default): the keyboard opens about 42 cm in front of the eyes and 26 cm below the
+  line of sight, in the head's own frame at that moment. Lying on your back it floats above your
+  chest; on your side it turns with your head; sitting or standing with the head nearly level it
+  is kept level. It stays put after it opens (it does not swim with the head).
+- **⚙ Fit** (first chip on the keyboard): Bigger / Smaller, Wider / Narrower, Up / Down,
+  Closer / Farther, Flatter / Upright, **◎ Here** (bring it in front of you now), Reset, and
+  Under window / Near me. Size and place are remembered across restarts. Only those numbers are
+  stored; nothing typed is ever stored or learned, in Vanish or out.
+- The extras stay: `.com`/`.in`/`.org`/`https://`, Paste & Go, Clear, open-tab chips, a small
+  vibration per key (controllers only; hands cannot vibrate).
+- **Readable bars.** The bar above the window is one row of big buttons (New tab, Side windows,
+  Follow, Views & more, End Vanish, Close window), text 17 dp (was 11.5) and 48 dp targets; the
+  five views, +Left/+Right, move, swap, park, size, distance, passthrough and help are under
+  **Views & more**. The navigation bar is drawn 1.4× bigger, never narrower than 90% of a normal
+  window, address text 18 sp. Removed from it: Wolvic's feedback and What's new buttons and the
+  desktop-mode marker (desktop mode stays in the ☰ menu).
+
 ## Spatial views, Cue Circles, gestures and controller chords (0.2.0, not yet tried on a headset)
 
 - **Five views** from the bar above the focused window: `1·Front`, `2·Split` (centre + right),
@@ -110,8 +139,9 @@ What it does:
 - Downloads in Vanish ask first and say that the file stays on the headset after Vanish ends.
 - Clipboard: when Vanish ends, the clipboard is cleared if it changed during Vanish, or if Android
   will not let Cue read it at that moment. If the app dies with Vanish open, the next start clears it.
-- The address bar asks keyboards not to learn what is typed (`IME_FLAG_NO_PERSONALIZED_LEARNING`);
-  whether Meta's system keyboard honours that is **unverified**.
+- Typing uses Cue's own in-app keyboard, which keeps no dictionary or history of what is typed
+  (it stores only its own size and place). The address bar also asks keyboards not to learn
+  (`IME_FLAG_NO_PERSONALIZED_LEARNING`), for any other keyboard Android might bring up.
 - When the headset screen goes off (taken off, or put to sleep), Vanish ends. **Unverified on a
   headset**: it depends on Horizon OS sending the screen-off broadcast while Cue is running.
 - Embedded sites never get Storage Access in Vanish.
