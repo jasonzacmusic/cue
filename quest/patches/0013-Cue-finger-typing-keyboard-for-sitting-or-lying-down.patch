@@ -1,0 +1,1034 @@
+From 15e514c627555433e60037d40d2a763346f5028d Mon Sep 17 00:00:00 2001
+From: Cue for Quest <cue-quest@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 17:16:40 +0530
+Subject: [PATCH] Cue: finger-typing keyboard for sitting or lying down,
+ readable bars, v0.3.0
+
+- Cue's keyboard is pressed with a fingertip (hand-tracking poke): a fingertip at the keys acts
+  as a pointer straight into them and pushing through the surface is a key press. A press only
+  starts from in front of the keys. Controller rays still work. Finger gestures pause while a
+  fingertip is at the keyboard.
+- "Near me" (default): the keyboard opens at arm's reach in front of the face, in the head's own
+  frame at that moment, so it works sitting, lying on one's back or on one's side (level when
+  the head is nearly level). "Under the window" keeps Wolvic's original place.
+- Fit (on the keyboard): Bigger, Smaller, Wider, Narrower, Up, Down, Closer, Farther, Flatter,
+  Upright, Here (bring it in front of you now), Reset, Under window / Near me. Size and place are
+  remembered; nothing typed is ever stored.
+- Cue's bar above the window: one row of big buttons (New tab, Side windows, Follow,
+  Views & more, End Vanish, Close window); the five views, side-window, move, size, distance,
+  passthrough and help buttons open under "Views & more". Text 17 dp (was 11.5), targets 48 dp.
+- Navigation bar drawn 1.4x bigger and never narrower than 90% of a normal window; Wolvic's
+  feedback and What's new buttons and the desktop-mode marker are gone (desktop mode stays in
+  the menu). Address text 18 sp.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |   2 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 183 ++++++++++++++++++
+ .../ui/widgets/NavigationBarWidget.java       |  12 +-
+ .../wolvic/ui/widgets/TopBarWidget.java       | 164 +++++++++-------
+ .../wolvic/ui/widgets/WidgetPlacement.java    |   3 +
+ app/src/main/cpp/BrowserWorld.cpp             | 149 +++++++++++++-
+ app/src/main/cpp/BrowserWorld.h               |   1 +
+ app/src/main/cpp/Widget.cpp                   |   2 +-
+ app/src/main/cpp/WidgetPlacement.cpp          |   4 +
+ app/src/main/cpp/WidgetPlacement.h            |   1 +
+ .../res/layout/navigation_bar_navigation.xml  |   6 +-
+ app/src/main/res/layout/navigation_url.xml    |   2 +-
+ 13 files changed, 451 insertions(+), 84 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 697d724..f6d4021 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.2.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.3.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index a123553..a593ceb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2202,6 +2202,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         queueRunnable(() -> recenterUIYawNative(aTarget));
+     }
+ 
++    // Cue: put the touch keyboard where the head is pointing now (works sitting, lying down, on one's side).
++    public void cueAnchorKeyboard() {
++        queueRunnable(this::cueAnchorKeyboardNative);
++    }
++
+     @Override
+     public void setCylinderDensity(final float aDensity) {
+         if (mWindows != null && aDensity == 0.0f && mWindows.getWindowsCount() > 1) {
+@@ -2454,6 +2459,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void runCallbackNative(long aCallback);
+     private native void deleteCallbackNative(long aCallback);
+     private native void setCylinderDensityNative(float aDensity);
++    private native void cueAnchorKeyboardNative();
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 1f4700d..4dcaa7e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -123,6 +123,16 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private ViewGroup mKeyboardMoveBar;
+     private ImageButton mKeyboardVoiceButton;
+     private HorizontalScrollView mCueQuickTypeScroll;
++    // Cue touch keyboard: near the hands, pressed with a fingertip, size and place remembered.
++    private static final String CUE_KB_PREFS = "cue_touch_keyboard";
++    private static final float CUE_KB_BASE_WIDTH = 0.60f; // metres, at size 1.0
++    private boolean mCueNear = true;
++    private float mCueSize = 1.0f;
++    private float mCueWidth = 1.0f;
++    private float mCueDrop = 0.26f;   // metres below the line of sight
++    private float mCueDistance = 0.42f; // metres in front of the eyes
++    private float mCueTilt = -38.0f;  // degrees; more negative = flatter, like a desk
++    private boolean mCueAdjusting = false;
+     private LinearLayout mCueQuickTypeRow;
+     private boolean mIsLongPress;
+     private boolean mIsMultiTap;
+@@ -379,6 +389,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mKeyboardVoiceButton.setOnHoverListener(new ControlButtonHoverListener());
+         mCueQuickTypeScroll = findViewById(R.id.cueQuickTypeScroll);
+         mCueQuickTypeRow = findViewById(R.id.cueQuickTypeRow);
++        loadCueKeyboardPrefs();
+         populateCueQuickTypeBar();
+         mKeyWidth = getResources().getDimensionPixelSize(R.dimen.keyboard_key_width);
+         mKeyboardPopupTopMargin  = getResources().getDimensionPixelSize(R.dimen.keyboard_key_pressed_padding) * 2;
+@@ -441,6 +452,111 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     @Override
+     public void updatePlacementTranslationZ() {
+         getPlacement().translationZ = WidgetPlacement.unitFromMeters(getContext(), R.dimen.keyboard_z) - WidgetPlacement.getWindowWorldZMeters(getContext());
++        applyCuePlacement();
++    }
++
++    private void loadCueKeyboardPrefs() {
++        android.content.SharedPreferences p = getContext().getSharedPreferences(CUE_KB_PREFS, Context.MODE_PRIVATE);
++        mCueNear = p.getBoolean("near", true);
++        mCueSize = p.getFloat("size", mCueSize);
++        mCueWidth = p.getFloat("width", mCueWidth);
++        mCueDrop = p.getFloat("drop", mCueDrop);
++        mCueDistance = p.getFloat("distance", mCueDistance);
++        mCueTilt = p.getFloat("tilt", mCueTilt);
++    }
++
++    // Only the keyboard's size and place are kept; nothing that is typed is ever stored.
++    private void saveCueKeyboardPrefs() {
++        getContext().getSharedPreferences(CUE_KB_PREFS, Context.MODE_PRIVATE).edit()
++                .putBoolean("near", mCueNear)
++                .putFloat("size", mCueSize)
++                .putFloat("width", mCueWidth)
++                .putFloat("drop", mCueDrop)
++                .putFloat("distance", mCueDistance)
++                .putFloat("tilt", mCueTilt)
++                .apply();
++    }
++
++    private float cueDefaultWidthRatio() {
++        if (mKeyboards == null || mKeyboards.isEmpty() || mWidgetPlacement.width <= 0) {
++            return 1.0f;
++        }
++        int defaultKeyboardWidth = getKeyboardWidth(mKeyboards.get(0).getAlphabeticKeyboardWidth());
++        return defaultKeyboardWidth > 0 ? (float) mWidgetPlacement.width / (float) defaultKeyboardWidth : 1.0f;
++    }
++
++    // Near me: the keyboard floats at arm's reach in front of the face, in the head's own frame at
++    // the moment it opened (see BrowserWorld::CueAnchorKeyboard), so it works lying down too.
++    // Under the window: Wolvic's original place, for controller rays.
++    private void applyCuePlacement() {
++        WidgetPlacement pl = mWidgetPlacement;
++        if (pl == null) {
++            return;
++        }
++        Context context = getContext();
++        if (mCueNear) {
++            pl.parentHandle = -1;
++            pl.name = "CueTouchKeyboard";
++            pl.anchorX = 0.5f;
++            pl.anchorY = 0.5f;
++            pl.horizontalOffset = 0.0f;
++            pl.verticalOffset = 0.0f;
++            pl.translationX = 0.0f;
++            pl.translationY = WidgetPlacement.unitFromMeters(-mCueDrop);
++            pl.translationZ = WidgetPlacement.unitFromMeters(-mCueDistance);
++            pl.rotationAxisX = 1.0f;
++            pl.rotationAxisY = 0.0f;
++            pl.rotationAxisZ = 0.0f;
++            pl.rotation = (float) Math.toRadians(mCueTilt);
++            pl.worldWidth = CUE_KB_BASE_WIDTH * mCueSize * mCueWidth * cueDefaultWidthRatio();
++            pl.heightScale = 1.0f / mCueWidth;
++            pl.cylinder = false;
++        } else {
++            pl.name = null;
++            pl.heightScale = 1.0f;
++            if (mAttachedWindow != null) {
++                pl.parentHandle = mAttachedWindow.getHandle();
++            }
++            pl.anchorX = 0.5f;
++            pl.anchorY = 0.0f;
++            pl.parentAnchorY = 0.0f;
++            pl.translationX = WidgetPlacement.unitFromMeters(context, R.dimen.keyboard_x);
++            if (mCurrentKeyboard != null) {
++                pl.translationY = mCurrentKeyboard.getKeyboardTranslateYInWorld() -
++                        WidgetPlacement.unitFromMeters(context, R.dimen.window_world_y);
++                pl.worldWidth = mCurrentKeyboard.getKeyboardWorldWidth() * cueDefaultWidthRatio();
++            } else {
++                pl.translationY = WidgetPlacement.unitFromMeters(context, R.dimen.keyboard_y) - WidgetPlacement.unitFromMeters(context, R.dimen.window_world_y);
++                pl.worldWidth = WidgetPlacement.floatDimension(context, R.dimen.keyboard_world_width);
++            }
++            pl.translationZ = WidgetPlacement.unitFromMeters(context, R.dimen.keyboard_z) - WidgetPlacement.getWindowWorldZMeters(context);
++            pl.rotationAxisX = 1.0f;
++            pl.rotationAxisY = 0.0f;
++            pl.rotationAxisZ = 0.0f;
++            pl.rotation = (float) Math.toRadians(WidgetPlacement.floatDimension(context, R.dimen.keyboard_world_rotation));
++        }
++        if (mKeyboardMoveBar != null) {
++            // Wolvic's drag bar moves the keyboard relative to the window; near me uses Fit instead.
++            mKeyboardMoveBar.setVisibility(mCueNear ? View.INVISIBLE : View.VISIBLE);
++        }
++    }
++
++    private void cueAnchorToHead() {
++        if (mCueNear && getContext() instanceof com.igalia.wolvic.VRBrowserActivity) {
++            ((com.igalia.wolvic.VRBrowserActivity) getContext()).cueAnchorKeyboard();
++        }
++    }
++
++    private void cueAdjust(Runnable aChange) {
++        aChange.run();
++        mCueSize = Math.max(0.5f, Math.min(2.2f, mCueSize));
++        mCueWidth = Math.max(0.7f, Math.min(1.5f, mCueWidth));
++        mCueDrop = Math.max(-0.15f, Math.min(0.65f, mCueDrop));
++        mCueDistance = Math.max(0.20f, Math.min(1.40f, mCueDistance));
++        mCueTilt = Math.max(-85.0f, Math.min(15.0f, mCueTilt));
++        saveCueKeyboardPrefs();
++        applyCuePlacement();
++        mWidgetManager.updateWidget(this);
+     }
+ 
+     @Override
+@@ -463,6 +579,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mAttachedWindow = aWindow;
+         mAttachedWindow.addWindowListener(this);
+         mWidgetPlacement.parentHandle = aWindow.getHandle();
++        applyCuePlacement();
+ 
+         mSession = aWindow.getSession();
+         if (mSession != null) {
+@@ -566,7 +683,14 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+                 mWidgetManager.keyboardDismissed();
+             }
+             getPlacement().visible = showKeyboard;
++            if (showKeyboard) {
++                mCueAdjusting = false;
++                applyCuePlacement();
++            }
+             mWidgetManager.updateWidget(this);
++            if (showKeyboard) {
++                cueAnchorToHead();
++            }
+         }
+ 
+         mCurrentKeyboard.clear();
+@@ -1021,6 +1145,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             float defaultWorldWidth = mCurrentKeyboard.getKeyboardWorldWidth();
+             int defaultKeyboardWidth = getKeyboardWidth(mKeyboards.get(0).getAlphabeticKeyboardWidth());
+             mWidgetPlacement.worldWidth = defaultWorldWidth * ((float) width / (float) defaultKeyboardWidth);
++            applyCuePlacement();
+             mWidgetManager.updateWidget(this);
+             ViewGroup.LayoutParams params = mKeyboardContainer.getLayoutParams();
+             params.width = WidgetPlacement.convertDpToPixel(getContext(), mCurrentKeyboard.getAlphabeticKeyboardWidth());
+@@ -1370,6 +1495,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     private void setAutoCompletionVisible(boolean aVisible) {
++        if (mCueAdjusting) {
++            aVisible = false; // keep the Fit buttons in view while adjusting
++        }
+         mAutoCompletionView.setVisibility(aVisible ? View.VISIBLE : View.GONE);
+         if (mCueQuickTypeScroll != null) {
+             mCueQuickTypeScroll.setVisibility(aVisible ? View.GONE : View.VISIBLE);
+@@ -1414,6 +1542,21 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         if (mCueQuickTypeRow == null) return;
+         mCueQuickTypeRow.removeAllViews();
+         final boolean isUrlBar = (mFocusedView instanceof EditText);
++        if (mCueQuickTypeScroll != null) {
++            mCueQuickTypeScroll.scrollTo(0, 0);
++        }
++
++        if (mCueAdjusting) {
++            populateCueFitBar();
++            return;
++        }
++
++        // 0. Fit: make the keyboard bigger, smaller, wider, move it, tilt it
++        mCueQuickTypeRow.addView(makeCueChip(
++                "⚙ Fit", Color.parseColor("#E6B45309"), Color.parseColor("#99FBBF24"), v -> {
++                    mCueAdjusting = true;
++                    populateCueQuickTypeBar();
++                }));
+ 
+         // 1. Paste & Go / Paste
+         mCueQuickTypeRow.addView(makeCueChip(
+@@ -1487,6 +1630,46 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         }
+     }
+ 
++    private void populateCueFitBar() {
++        final int adj = Color.parseColor("#D91E293B");
++        final int adjBorder = Color.parseColor("#7794A3B8");
++        mCueQuickTypeRow.addView(makeCueChip("✓ Done", Color.parseColor("#E6065F46"), Color.parseColor("#9934D399"), v -> {
++            mCueAdjusting = false;
++            populateCueQuickTypeBar();
++        }));
++        if (mCueNear) {
++            mCueQuickTypeRow.addView(makeCueChip("＋ Bigger", adj, adjBorder, v -> cueAdjust(() -> mCueSize *= 1.1f)));
++            mCueQuickTypeRow.addView(makeCueChip("－ Smaller", adj, adjBorder, v -> cueAdjust(() -> mCueSize /= 1.1f)));
++            mCueQuickTypeRow.addView(makeCueChip("⟷ Wider", adj, adjBorder, v -> cueAdjust(() -> mCueWidth += 0.08f)));
++            mCueQuickTypeRow.addView(makeCueChip("→← Narrower", adj, adjBorder, v -> cueAdjust(() -> mCueWidth -= 0.08f)));
++            mCueQuickTypeRow.addView(makeCueChip("▲ Up", adj, adjBorder, v -> cueAdjust(() -> mCueDrop -= 0.03f)));
++            mCueQuickTypeRow.addView(makeCueChip("▼ Down", adj, adjBorder, v -> cueAdjust(() -> mCueDrop += 0.03f)));
++            mCueQuickTypeRow.addView(makeCueChip("● Closer", adj, adjBorder, v -> cueAdjust(() -> mCueDistance -= 0.04f)));
++            mCueQuickTypeRow.addView(makeCueChip("○ Farther", adj, adjBorder, v -> cueAdjust(() -> mCueDistance += 0.04f)));
++            mCueQuickTypeRow.addView(makeCueChip("▱ Flatter", adj, adjBorder, v -> cueAdjust(() -> mCueTilt -= 6.0f)));
++            mCueQuickTypeRow.addView(makeCueChip("▯ Upright", adj, adjBorder, v -> cueAdjust(() -> mCueTilt += 6.0f)));
++            mCueQuickTypeRow.addView(makeCueChip("◎ Here", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"),
++                    v -> cueAnchorToHead()));
++            mCueQuickTypeRow.addView(makeCueChip("↺ Reset", adj, adjBorder, v -> cueAdjust(() -> {
++                mCueSize = 1.0f;
++                mCueWidth = 1.0f;
++                mCueDrop = 0.26f;
++                mCueDistance = 0.42f;
++                mCueTilt = -38.0f;
++            })));
++            mCueQuickTypeRow.addView(makeCueChip("🖥 Under window", adj, adjBorder, v -> {
++                cueAdjust(() -> mCueNear = false);
++                populateCueQuickTypeBar();
++            }));
++        } else {
++            mCueQuickTypeRow.addView(makeCueChip("✋ Near me (finger typing)", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"), v -> {
++                cueAdjust(() -> mCueNear = true);
++                cueAnchorToHead();
++                populateCueQuickTypeBar();
++            }));
++        }
++    }
++
+     // Must be called in the input thread, see postInputCommand.
+     enum ComposingAction {
+         FINISH,
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+index c145102..a832289 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+@@ -89,6 +89,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         SharedPreferences.OnSharedPreferenceChangeListener, SuggestionsWidget.URLBarPopupDelegate,
+         TrayListener, WindowWidget.WindowListener {
+ 
++    // Cue: how much bigger the navigation bar is drawn than Wolvic's (text, buttons and spacing).
++    private static final float CUE_NAV_SCALE = 1.4f;
++
+     protected final String LOGTAG = SystemUtils.createLogtag(this.getClass());
+ 
+     private static final int TAB_ADDED_NOTIFICATION_ID = 0;
+@@ -546,7 +549,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+ 
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+-        aPlacement.width = WidgetPlacement.dpDimension(getContext(), R.dimen.navigation_bar_width);
++        // Cue: lay the bar out in fewer dp than its world width, so every button and the address
++        // text are CUE_NAV_SCALE times bigger at headset distance.
++        aPlacement.width = (int) (WidgetPlacement.dpDimension(getContext(), R.dimen.navigation_bar_width) / CUE_NAV_SCALE);
+         aPlacement.worldWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.window_world_width);
+         aPlacement.height = WidgetPlacement.dpDimension(getContext(), R.dimen.navigation_bar_height);
+         aPlacement.anchorX = 0.5f;
+@@ -1097,13 +1102,14 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         float targetWidth = mAttachedWindow.getPlacement().worldWidth;
+         float defaultWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.window_world_width);
+         float maxWidth = defaultWidth * 1.5f;
+-        float minWidth = defaultWidth * 0.5f;
++        // Cue: never narrower than this, even under a small side-by-side window, so it never squeezes.
++        float minWidth = defaultWidth * 0.9f;
+         targetWidth = Math.max(targetWidth, minWidth);
+         targetWidth = Math.min(targetWidth, maxWidth);
+ 
+         float ratio = targetWidth / defaultWidth;
+         mWidgetPlacement.worldWidth = targetWidth;
+-        mWidgetPlacement.width = (int) (WidgetPlacement.dpDimension(getContext(), R.dimen.navigation_bar_width) * ratio);
++        mWidgetPlacement.width = (int) (WidgetPlacement.dpDimension(getContext(), R.dimen.navigation_bar_width) * ratio / CUE_NAV_SCALE);
+         mWidgetManager.updateWidget(this);
+         postInvalidate();
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 3143776..4530530 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -45,10 +45,15 @@ import java.util.Objects;
+  */
+ public class TopBarWidget extends UIWidget implements SharedPreferences.OnSharedPreferenceChangeListener {
+ 
+-    private static final int FOCUSED_WIDTH_DP = 960;
+-    private static final int FOCUSED_HEIGHT_DP = 50;
+-    private static final int WING_WIDTH_DP = 410;
+-    private static final int WING_HEIGHT_DP = 46;
++    // Readable at headset distance: big text, big targets, few buttons; the rest under "More".
++    private static final int FOCUSED_WIDTH_DP = 1000;
++    private static final int ROW_HEIGHT_DP = 62;
++    private static final int FOCUSED_HEIGHT_DP = ROW_HEIGHT_DP + 12;
++    private static final int FOCUSED_MORE_HEIGHT_DP = ROW_HEIGHT_DP * 3 + 12;
++    private static final int WING_WIDTH_DP = 600;
++    private static final int WING_HEIGHT_DP = ROW_HEIGHT_DP + 12;
++    private static final float PILL_TEXT_DP = 17f;
++    private static final int PILL_HEIGHT_DP = 48;
+ 
+     private static final int COLOR_BAR_BG = Color.parseColor("#EB0F172A");
+     private static final int COLOR_BAR_BORDER = Color.parseColor("#38FFFFFF");
+@@ -72,7 +77,12 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+ 
+     private FrameLayout mRootShell;
+     private LinearLayout mFocusedRow;
++    private LinearLayout mMoreRowViews;
++    private LinearLayout mMoreRowLayout;
++    private LinearLayout mMainRow;
+     private LinearLayout mWingRow;
++    private boolean mMoreOpen = false;
++    private TextView mBtnMore;
+ 
+     private final TextView[] mViewModeBtns = new TextView[5];
+     private TextView mBtnLeftWing;
+@@ -158,7 +168,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private void stylePill(TextView tv, int style) {
+         GradientDrawable d = new GradientDrawable();
+         d.setShape(GradientDrawable.RECTANGLE);
+-        d.setCornerRadius(dp(15));
++        d.setCornerRadius(dp(PILL_HEIGHT_DP / 2f));
+         int bg;
+         int stroke;
+         int fg = Color.WHITE;
+@@ -195,19 +205,20 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private TextView makePill(String label, int style, float padHdp, Runnable onClick) {
+         TextView tv = new TextView(getContext());
+         tv.setText(label);
+-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
++        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, PILL_TEXT_DP);
+         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+         tv.setGravity(Gravity.CENTER);
+         tv.setSingleLine(true);
+         tv.setEllipsize(TextUtils.TruncateAt.END);
+-        tv.setPadding(dp(padHdp), dp(4), dp(padHdp), dp(4));
++        tv.setPadding(dp(padHdp * 1.8f), dp(4), dp(padHdp * 1.8f), dp(4));
++        tv.setMinWidth(dp(PILL_HEIGHT_DP));
+         tv.setClickable(true);
+         tv.setFocusable(true);
+         stylePill(tv, style);
+ 
+         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+-        lp.setMargins(dp(2), 0, dp(2), 0);
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(PILL_HEIGHT_DP));
++        lp.setMargins(dp(5), 0, dp(5), 0);
+         tv.setLayoutParams(lp);
+ 
+         tv.setOnClickListener(v -> {
+@@ -225,13 +236,22 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+ 
+     private View makeDivider() {
+         View div = new View(getContext());
+-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(20));
+-        lp.setMargins(dp(4), 0, dp(4), 0);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(1, dp(1.5f)), dp(30));
++        lp.setMargins(dp(8), 0, dp(8), 0);
+         div.setLayoutParams(lp);
+         div.setBackgroundColor(Color.parseColor("#30FFFFFF"));
+         return div;
+     }
+ 
++    private LinearLayout makeRow() {
++        LinearLayout row = new LinearLayout(getContext());
++        row.setOrientation(LinearLayout.HORIZONTAL);
++        row.setGravity(Gravity.CENTER);
++        row.setLayoutParams(new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP)));
++        return row;
++    }
++
+     private @Nullable Windows getWindowsManager() {
+         if (getContext() instanceof VRBrowserActivity) {
+             return ((VRBrowserActivity) getContext()).getWindows();
+@@ -247,57 +267,82 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         FrameLayout.LayoutParams rootLp = new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+         mRootShell.setLayoutParams(rootLp);
+-        mRootShell.setPadding(dp(8), dp(4), dp(8), dp(4));
++        mRootShell.setPadding(dp(12), dp(6), dp(12), dp(6));
+         mRootShell.setBackground(makeShellDrawable(false));
+ 
+-        // 1. Focused Cockpit Row
++        // 1. Focused window: one row of big buttons; "More" opens two rows above it with the rest.
+         mFocusedRow = new LinearLayout(getContext());
+-        mFocusedRow.setOrientation(LinearLayout.HORIZONTAL);
++        mFocusedRow.setOrientation(LinearLayout.VERTICAL);
+         mFocusedRow.setGravity(Gravity.CENTER);
+         mFocusedRow.setLayoutParams(new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+-
+-        mFocusedRow.addView(makePill("◎", STYLE_ACTIVE_BLUE, 7.5f, () -> {
++        mMoreRowViews = makeRow();
++        mMoreRowLayout = makeRow();
++        mMainRow = makeRow();
++        mFocusedRow.addView(mMoreRowViews);
++        mFocusedRow.addView(mMoreRowLayout);
++        mFocusedRow.addView(mMainRow);
++
++        // Main row: the everyday ones.
++        mMainRow.addView(makePill("＋ New tab", STYLE_ACTIVE_BLUE, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null && w.getFocusedWindow() != null) {
+                 w.addTab(w.getFocusedWindow(), null);
+             }
+         }));
++        mBtnWings = makePill("Side windows", STYLE_NEUTRAL, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleSideWings();
++        });
++        mMainRow.addView(mBtnWings);
++        mBtnFollow = makePill("● Follow", STYLE_ACTIVE_GREEN, 7.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.toggleFollowMe();
++        });
++        mMainRow.addView(mBtnFollow);
++        mBtnMore = makePill("☰ Views & more", STYLE_NEUTRAL, 7.5f, () -> {
++            mMoreOpen = !mMoreOpen;
++            mRenderedFocusedMode = null;
++            refreshCockpitState();
++        });
++        mMainRow.addView(mBtnMore);
++        mBtnEndVanish = makePill("End Vanish", STYLE_DANGER, 8f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.exitPrivateMode();
++        });
++        mMainRow.addView(mBtnEndVanish);
++        mBtnCloseFocused = makePill("✕ Close window", STYLE_DANGER, 7.5f, () -> {
++            if (mDelegate != null) mDelegate.onCloseClicked(TopBarWidget.this);
++        });
++        mMainRow.addView(mBtnCloseFocused);
+ 
+-        String[] modeLabels = new String[]{"1·Front", "2·Split", "3·Studio", "4·Cinema", "5·Arc"};
++        // More, row 1: the five views and the side windows.
++        String[] modeLabels = new String[]{"1 Front", "2 Split", "3 Studio", "4 Cinema", "5 Arc"};
+         for (int i = 0; i < 5; i++) {
+             final int mode = i + 1;
+             mViewModeBtns[i] = makePill(modeLabels[i], STYLE_NEUTRAL, 7.5f, () -> {
+                 Windows w = getWindowsManager();
+                 if (w != null) w.applyViewMode(mode);
+             });
+-            mFocusedRow.addView(mViewModeBtns[i]);
++            mMoreRowViews.addView(mViewModeBtns[i]);
+         }
+-
+-        mFocusedRow.addView(makeDivider());
+-
++        mMoreRowViews.addView(makeDivider());
+         mBtnLeftWing = makePill("+Left", STYLE_NEUTRAL, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.toggleLeftWing();
+         });
+-        mBtnWings = makePill("Wings", STYLE_NEUTRAL, 7.5f, () -> {
+-            Windows w = getWindowsManager();
+-            if (w != null) w.toggleSideWings();
+-        });
+         mBtnRightWing = makePill("+Right", STYLE_NEUTRAL, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.toggleRightWing();
+         });
+-        mFocusedRow.addView(mBtnLeftWing);
+-        mFocusedRow.addView(mBtnWings);
+-        mFocusedRow.addView(mBtnRightWing);
+-
+-        mFocusedRow.addView(makeDivider());
++        mMoreRowViews.addView(mBtnLeftWing);
++        mMoreRowViews.addView(mBtnRightWing);
+ 
+-        mFocusedRow.addView(makePill("◀", STYLE_NEUTRAL, 7f, () -> {
++        // More, row 2: move, size, distance, passthrough, help.
++        mMoreRowLayout.addView(makePill("◀", STYLE_NEUTRAL, 7f, () -> {
+             if (mDelegate != null) mDelegate.onMoveLeftClicked(TopBarWidget.this);
+         }));
+-        mFocusedRow.addView(makePill("⇄", STYLE_NEUTRAL, 7f, () -> {
++        mMoreRowLayout.addView(makePill("⇄ Swap", STYLE_NEUTRAL, 7f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.swapLeftAndRightWindows();
+         }));
+@@ -305,56 +350,36 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             Windows w = getWindowsManager();
+             if (w != null) w.toggleParkCenterBehind();
+         });
+-        mFocusedRow.addView(mBtnPark);
+-        mFocusedRow.addView(makePill("▶", STYLE_NEUTRAL, 7f, () -> {
++        mMoreRowLayout.addView(mBtnPark);
++        mMoreRowLayout.addView(makePill("▶", STYLE_NEUTRAL, 7f, () -> {
+             if (mDelegate != null) mDelegate.onMoveRightClicked(TopBarWidget.this);
+         }));
+-
+-        mFocusedRow.addView(makeDivider());
+-
+-        mFocusedRow.addView(makePill("−", STYLE_NEUTRAL, 7.5f, () -> {
++        mMoreRowLayout.addView(makeDivider());
++        mMoreRowLayout.addView(makePill("− Size", STYLE_NEUTRAL, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.stepFocusedWindowScale(-0.15f);
+         }));
+-        mFocusedRow.addView(makePill("+", STYLE_NEUTRAL, 7.5f, () -> {
++        mMoreRowLayout.addView(makePill("+ Size", STYLE_NEUTRAL, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.stepFocusedWindowScale(0.15f);
+         }));
+-        mFocusedRow.addView(makePill("Near", STYLE_NEUTRAL, 6.5f, () -> {
++        mMoreRowLayout.addView(makePill("Nearer", STYLE_NEUTRAL, 6.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.stepWindowDistance(-0.12f);
+         }));
+-        mFocusedRow.addView(makePill("Far", STYLE_NEUTRAL, 6.5f, () -> {
++        mMoreRowLayout.addView(makePill("Farther", STYLE_NEUTRAL, 6.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.stepWindowDistance(0.12f);
+         }));
+-
+-        mBtnFollow = makePill("● Follow", STYLE_ACTIVE_GREEN, 7.5f, () -> {
+-            Windows w = getWindowsManager();
+-            if (w != null) w.toggleFollowMe();
+-        });
+-        mFocusedRow.addView(mBtnFollow);
+-
++        mMoreRowLayout.addView(makeDivider());
+         mBtnMr = makePill("MR", STYLE_NEUTRAL, 6.5f, () -> {
+             if (getContext() instanceof VRBrowserActivity) {
+                 ((VRBrowserActivity) getContext()).togglePassthrough();
+                 refreshCockpitState();
+             }
+         });
+-        mFocusedRow.addView(mBtnMr);
+-
+-        mFocusedRow.addView(makePill("?", STYLE_NEUTRAL, 7f, this::showControlsGuide));
+-
+-        mBtnEndVanish = makePill("End Vanish", STYLE_DANGER, 8f, () -> {
+-            Windows w = getWindowsManager();
+-            if (w != null) w.exitPrivateMode();
+-        });
+-        mFocusedRow.addView(mBtnEndVanish);
+-
+-        mBtnCloseFocused = makePill("✕", STYLE_DANGER, 7.5f, () -> {
+-            if (mDelegate != null) mDelegate.onCloseClicked(TopBarWidget.this);
+-        });
+-        mFocusedRow.addView(mBtnCloseFocused);
++        mMoreRowLayout.addView(mBtnMr);
++        mMoreRowLayout.addView(makePill("? Help", STYLE_NEUTRAL, 7f, this::showControlsGuide));
+ 
+         // 2. Unfocused Wing Header Row
+         mWingRow = new LinearLayout(getContext());
+@@ -363,7 +388,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mWingRow.setLayoutParams(new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+ 
+-        mWingBtnToCenter = makePill("★ To Center", STYLE_ACTIVE_BLUE, 10f, () -> {
++        mWingBtnToCenter = makePill("★ To centre", STYLE_ACTIVE_BLUE, 10f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null && mAttachedWindow != null) {
+                 w.bringWindowToCenter(mAttachedWindow);
+@@ -410,7 +435,9 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 "• Ring-Finger Pinch + Flick L / R: Move Window Left / Right\n" +
+                 "• Double Middle-Pinch: Quick URL & Cue Circles\n" +
+                 "• Both Hands Middle-Pinch: Stretch to Resize · Push/Pull Distance\n" +
+-                "• Pinky Pinch Hold (1 second, other fingers open): Open Vanish · In Vanish: asks before closing it\n\n" +
++                "• Pinky Pinch Hold (1 second, other fingers open): Open Vanish · In Vanish: asks before closing it\n" +
++                "• Keyboard: press the keys with a fingertip. ⚙ Fit on the keyboard makes it bigger, wider,\n" +
++                "  raises, moves it nearer or tilts it; ◎ Here brings it in front of you (sitting or lying down)\n\n" +
+                 "1 CONTROLLER (LEFT OR RIGHT)\n" +
+                 "• Click Stick (L3/R3): Hide / Show Side Wings\n" +
+                 "• A / X Tap: Quick URL & Circles · Hold: Voice Search\n" +
+@@ -438,8 +465,12 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             mFocusedRow.setVisibility(isFocused ? View.VISIBLE : View.GONE);
+             mWingRow.setVisibility(isFocused ? View.GONE : View.VISIBLE);
+ 
++            mMoreRowViews.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
++            mMoreRowLayout.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
++            mBtnMore.setText(mMoreOpen ? "▾ Less" : "☰ Views & more");
++            stylePill(mBtnMore, mMoreOpen ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+             mWidgetPlacement.width = isFocused ? FOCUSED_WIDTH_DP : WING_WIDTH_DP;
+-            mWidgetPlacement.height = isFocused ? FOCUSED_HEIGHT_DP : WING_HEIGHT_DP;
++            mWidgetPlacement.height = isFocused ? (mMoreOpen ? FOCUSED_MORE_HEIGHT_DP : FOCUSED_HEIGHT_DP) : WING_HEIGHT_DP;
+             mWidgetPlacement.worldWidth = mWidgetPlacement.width * WidgetPlacement.worldToDpRatio(getContext());
+             if (mWidgetAdded) {
+                 mWidgetManager.updateWidget(TopBarWidget.this);
+@@ -467,6 +498,9 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+ 
+             boolean anyWingVisible = (windows.hasLeftWing() && !windows.isLeftWingHidden())
+                     || (windows.hasRightWing() && !windows.isRightWingHidden());
++            boolean anyWing = windows.hasLeftWing() || windows.hasRightWing();
++            mBtnWings.setVisibility(anyWing ? View.VISIBLE : View.GONE);
++            mBtnWings.setText(anyWingVisible ? "Hide side windows" : "Show side windows");
+             stylePill(mBtnWings, anyWingVisible ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+ 
+             if (!windows.hasRightWing()) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index 119e07e..e2c3d47 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -85,6 +85,8 @@ public class WidgetPlacement {
+     // Translation offset (in world dimensions), applied after anchors.
+     public float horizontalOffset;
+     public float verticalOffset;
++    // Cue: world height = world width / aspect * heightScale (lets the touch keyboard be wider or narrower)
++    public float heightScale = 1.0f;
+ 
+     public WidgetPlacement clone() {
+         WidgetPlacement w = new WidgetPlacement();
+@@ -126,6 +128,7 @@ public class WidgetPlacement {
+         this.cylinderMapRadius = w.cylinderMapRadius;
+         this.horizontalOffset = w.horizontalOffset;
+         this.verticalOffset = w.verticalOffset;
++        this.heightScale = w.heightScale;
+     }
+ 
+     public void updateCylinderMapRadius() {
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 935203a..cc3d5da 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -291,6 +291,16 @@ struct BrowserWorld::State {
+   float lastTwoHandGripDepth = 0.0f;
+   bool wasOppositeGripActive = false;
+ 
++  // Cue's touch keyboard: pressed with a fingertip (hand tracking poke) and anchored to where the
++  // head pointed when it opened, so it works sitting, lying down or on one's side.
++  std::array<bool, 4> cuePokeNear{};
++  std::array<bool, 4> cuePokeDown{};
++  std::array<bool, 4> cuePokeArmed{};
++  vrb::Matrix cueKeyboardAnchor = vrb::Matrix::Identity();
++  bool cueKeyboardAnchored = false;
++  WidgetPtr FindCueTouchKeyboard() const;
++  void CueAnchorKeyboardToHead();
++
+   State() : paused(true), glInitialized(false), modelsLoaded(false), env(nullptr), cylinderDensity(0.0f), nearClip(0.1f),
+             farClip(300.0f), activity(nullptr), windowsInitialized(false), exitImmersiveRequested(false), loaderDelay(0) {
+     context = RenderContext::Create();
+@@ -487,6 +497,47 @@ BrowserWorld::State::UpdateGazeModeState() {
+   }
+ }
+ 
++WidgetPtr
++BrowserWorld::State::FindCueTouchKeyboard() const {
++  for (const WidgetPtr& w: widgets) {
++    if (w && w->GetPlacement() && w->GetPlacement()->visible && w->GetPlacement()->parentHandle < 0 &&
++        w->GetPlacement()->name == "CueTouchKeyboard") {
++      return w;
++    }
++  }
++  return nullptr;
++}
++
++void
++BrowserWorld::State::CueAnchorKeyboardToHead() {
++  const vrb::Matrix head = device->GetHeadTransform();
++  const vrb::Vector pos = head.GetTranslation();
++  vrb::Vector fwd = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f)).Normalize();
++  vrb::Vector right = head.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f)).Normalize();
++  // Sitting or standing with the head nearly level: drop the small roll so the keyboard is level.
++  // Lying on one's back (looking up) or on one's side: keep the head's own orientation, so the
++  // keyboard sits "below the eyes" in the direction of the chest.
++  if (fabsf(fwd.y()) < 0.8f) {
++    vrb::Vector level = fwd.Cross(vrb::Vector(0.0f, 1.0f, 0.0f));
++    if (level.Magnitude() > 0.001f) {
++      level = level.Normalize();
++      if (level.Dot(right) > 0.906f /* cos 25 degrees */) {
++        right = level;
++      }
++    }
++  }
++  const vrb::Vector up = right.Cross(fwd).Normalize();
++  right = fwd.Cross(up).Normalize();
++  const vrb::Vector back = fwd * -1.0f;
++  vrb::Matrix world = vrb::Matrix::Identity();
++  world.At(0, 0) = right.x(); world.At(0, 1) = right.y(); world.At(0, 2) = right.z();
++  world.At(1, 0) = up.x();    world.At(1, 1) = up.y();    world.At(1, 2) = up.z();
++  world.At(2, 0) = back.x();  world.At(2, 1) = back.y();  world.At(2, 2) = back.z();
++  world.At(3, 0) = pos.x();   world.At(3, 1) = pos.y();   world.At(3, 2) = pos.z();
++  cueKeyboardAnchor = rootTransparent->GetTransform().AfineInverse().PostMultiply(world);
++  cueKeyboardAnchored = true;
++}
++
+ void
+ BrowserWorld::State::UpdateCueInputs() {
+   if (externalVR->IsPresenting()) {
+@@ -527,7 +578,8 @@ BrowserWorld::State::UpdateCueInputs() {
+     }
+     if (c.mode == ControllerMode::Hand) {
+       const int maxJoint = std::max(std::max(thumbIdx, indexIdx), std::max(middleIdx, std::max(ringIdx, pinkyIdx)));
+-      if (maxJoint >= 0 && static_cast<int>(c.handJointTransforms.size()) > maxJoint && !c.handActionEnabled) {
++      if (maxJoint >= 0 && static_cast<int>(c.handJointTransforms.size()) > maxJoint && !c.handActionEnabled &&
++          !cuePokeNear[c.index]) {
+         const vrb::Vector thumbP = c.handJointTransforms[thumbIdx].GetTranslation();
+         const vrb::Vector indexP = c.handJointTransforms[indexIdx].GetTranslation();
+         const vrb::Vector middleP = c.handJointTransforms[middleIdx].GetTranslation();
+@@ -638,7 +690,8 @@ BrowserWorld::State::UpdateCueInputs() {
+     if (c.mode == ControllerMode::Hand && !twoHandPinchActive) {
+       CueHandState& hs = cueHands[c.index];
+       const int maxJoint = std::max(std::max(thumbIdx, indexIdx), std::max(middleIdx, std::max(ringIdx, pinkyIdx)));
+-      if (maxJoint < 0 || static_cast<int>(c.handJointTransforms.size()) <= maxJoint || c.handActionEnabled) {
++      if (maxJoint < 0 || static_cast<int>(c.handJointTransforms.size()) <= maxJoint || c.handActionEnabled ||
++          cuePokeNear[c.index]) {
+         hs.middlePinching = false;
+         hs.ringPinching = false;
+         hs.pinkyPinching = false;
+@@ -910,11 +963,67 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+ 
+     const bool squeezeNow = (controller.buttonState & ControllerDelegate::BUTTON_SQUEEZE) != 0;
+     const bool squeezeWas = (controller.lastButtonState & ControllerDelegate::BUTTON_SQUEEZE) != 0;
+-    const bool pressed = ((controller.buttonState & ControllerDelegate::BUTTON_TRIGGER) && !squeezeNow) ||
++    bool pressed = ((controller.buttonState & ControllerDelegate::BUTTON_TRIGGER) && !squeezeNow) ||
+                          (controller.buttonState & ControllerDelegate::BUTTON_TOUCHPAD);
+-    const bool wasPressed = ((controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER) && !squeezeWas) ||
++    bool wasPressed = ((controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER) && !squeezeWas) ||
+                             (controller.lastButtonState & ControllerDelegate::BUTTON_TOUCHPAD);
+ 
++    vrb::Vector start = controller.StartPoint();
++    vrb::Vector direction = controller.Direction();
++
++    // Cue's touch keyboard: a fingertip at the keyboard acts as a pointer straight into it, and
++    // pushing the tip through the keys' surface is a press. Hand tracking only; rays still work.
++    if (controller.index >= 0 && controller.index < 4) {
++      const int ci = controller.index;
++      bool pokeNear = false;
++      bool pokeDown = false;
++      bool pokeArmed = false;
++      const int tipIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::IndexTip);
++      WidgetPtr kb = (controller.mode == ControllerMode::Hand && !controller.handActionEnabled &&
++                      !externalVR->IsPresenting() && tipIdx >= 0 &&
++                      static_cast<int>(controller.handJointTransforms.size()) > tipIdx)
++                     ? FindCueTouchKeyboard() : nullptr;
++      if (kb) {
++        const vrb::Matrix& tipM = controller.handJointTransforms[tipIdx];
++        if (tipM.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f)).Magnitude() > 0.1f) {
++          const vrb::Vector tip = tipM.GetTranslation();
++          const vrb::Matrix kbWorld = rootTransparent->GetTransform().PostMultiply(kb->GetTransform());
++          vrb::Vector n = kbWorld.MultiplyDirection(vrb::Vector(0.0f, 0.0f, 1.0f));
++          if (n.Magnitude() > 0.001f) {
++            n = n.Normalize();
++            const float kProbe = 0.10f;
++            const vrb::Vector probeStart = tip + n * kProbe;
++            const vrb::Vector probeDir = n * -1.0f;
++            vrb::Vector result, normal;
++            bool inside = false;
++            float dist = 0.0f;
++            if (kb->TestControllerIntersection(probeStart, probeDir, result, normal, false, inside, dist) && inside) {
++              const float signedDist = dist - kProbe; // > 0: in front of the keys; < 0: pushed through
++              if (signedDist < 0.06f && signedDist > -0.05f) {
++                pokeNear = true;
++                if (cuePokeDown[ci]) {
++                  pokeDown = signedDist < 0.018f;
++                } else {
++                  pokeDown = cuePokeArmed[ci] && signedDist < 0.006f;
++                }
++                // A press only starts from in front of the keys, never from a hand coming up behind them.
++                pokeArmed = pokeDown || signedDist >= 0.006f || cuePokeArmed[ci];
++                start = probeStart;
++                direction = probeDir;
++              }
++            }
++          }
++        }
++      }
++      if (pokeNear || cuePokeDown[ci]) {
++        wasPressed = cuePokeDown[ci];
++        pressed = pokeDown;
++      }
++      cuePokeNear[ci] = pokeNear;
++      cuePokeDown[ci] = pokeDown;
++      cuePokeArmed[ci] = pokeNear && pokeArmed;
++    }
++
+     if (!controller.focused) {
+       const bool focusRequested = pressed && !wasPressed;
+       if (focusRequested) {
+@@ -922,9 +1031,6 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       }
+     }
+ 
+-    const vrb::Vector start = controller.StartPoint();
+-    const vrb::Vector direction = controller.Direction();
+-
+     WidgetPtr hitWidget;
+     float hitDistance = farClip;
+     vrb::Vector hitPoint;
+@@ -1926,7 +2032,7 @@ BrowserWorld::AddWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement) {
+   const int32_t textureHeight = aPlacement->GetTextureHeight();
+ 
+   const float aspect = (float)textureWidth / (float)textureHeight;
+-  const float worldHeight = worldWidth / aspect;
++  const float worldHeight = worldWidth / aspect * aPlacement->heightScale;
+ 
+   WidgetPtr widget;
+   if (aPlacement->cylinder && m.cylinderDensity > 0) {
+@@ -1983,7 +2089,9 @@ BrowserWorld::UpdateWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement
+ 
+   float newWorldWidth = aPlacement->GetWorldWidth();
+ 
+-  if (newWorldWidth != worldWidth || oldWidth != aPlacement->width || oldHeight != aPlacement->height) {
++  if (newWorldWidth != worldWidth || oldWidth != aPlacement->width || oldHeight != aPlacement->height ||
++      (aPlacement->heightScale != 1.0f &&
++       fabsf(worldHeight - newWorldWidth / std::max(0.001f, (float)aPlacement->GetTextureWidth() / (float)std::max(1, aPlacement->GetTextureHeight())) * aPlacement->heightScale) > 0.0005f)) {
+     widget->SetWorldWidth(newWorldWidth);
+   }
+ 
+@@ -2192,7 +2300,12 @@ BrowserWorld::LayoutWidget(int32_t aHandle) {
+   if (!parent) {
+     translation = transform.GetTranslation();
+   }
+-  widget->SetTransform(parent ? parent->GetTransform().PostMultiply(transform) : transform);
++  if (!parent && m.cueKeyboardAnchored && aPlacement->name == "CueTouchKeyboard") {
++    // Offsets, tilt and size are in the head's frame at the moment the keyboard was placed.
++    widget->SetTransform(m.cueKeyboardAnchor.PostMultiply(transform));
++  } else {
++    widget->SetTransform(parent ? parent->GetTransform().PostMultiply(transform) : transform);
++  }
+ 
+   if (!widget->GetCylinder()) {
+     widget->LayoutQuadWithCylinderParent(parent);
+@@ -2283,6 +2396,17 @@ BrowserWorld::RecenterUIYaw(const YawTarget aTarget) {
+   UpdateVisibleWidgets();
+ }
+ 
++void
++BrowserWorld::CueAnchorKeyboard() {
++  ASSERT_ON_RENDER_THREAD();
++  m.CueAnchorKeyboardToHead();
++  for (const WidgetPtr& w: m.widgets) {
++    if (w && w->GetPlacement() && w->GetPlacement()->name == "CueTouchKeyboard") {
++      LayoutWidget(w->GetHandle());
++    }
++  }
++}
++
+ void
+ BrowserWorld::SetCylinderDensity(const float aDensity) {
+   m.cylinderDensity = aDensity;
+@@ -2760,6 +2884,11 @@ JNI_METHOD(void, recenterUIYawNative)
+   crow::BrowserWorld::Instance().RecenterUIYaw(value);
+ }
+ 
++JNI_METHOD(void, cueAnchorKeyboardNative)
++(JNIEnv*, jobject) {
++  crow::BrowserWorld::Instance().CueAnchorKeyboard();
++}
++
+ JNI_METHOD(void, setCylinderDensityNative)
+ (JNIEnv*, jobject, jfloat aDensity) {
+   crow::BrowserWorld::Instance().SetCylinderDensity(aDensity);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index 20f4364..fc56a9c 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -74,6 +74,7 @@ public:
+   enum class YawTarget { ALL, WIDGETS };
+   void RecenterUIYaw(const YawTarget aTarget);
+   void SetCylinderDensity(const float aDensity);
++  void CueAnchorKeyboard();
+   enum class WebXRInterstialState { FORCED, ALLOW_DISMISS, HIDDEN };
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
+   void SetIsServo(const bool aIsServo);
+diff --git a/app/src/main/cpp/Widget.cpp b/app/src/main/cpp/Widget.cpp
+index 12985c0..6884c55 100644
+--- a/app/src/main/cpp/Widget.cpp
++++ b/app/src/main/cpp/Widget.cpp
+@@ -319,7 +319,7 @@ Widget::SetWorldWidth(float aWorldWidth) const {
+     aspect *= 2.0f;
+   }
+ 
+-  const float worldHeight = aWorldWidth / aspect;
++  const float worldHeight = aWorldWidth / aspect * (m.placement ? m.placement->heightScale : 1.0f);
+ 
+   const float oldWidth = m.max.x() - m.min.x();
+   const float oldHeight = m.max.y() - m.min.y();
+diff --git a/app/src/main/cpp/WidgetPlacement.cpp b/app/src/main/cpp/WidgetPlacement.cpp
+index 46213d9..dd239cf 100644
+--- a/app/src/main/cpp/WidgetPlacement.cpp
++++ b/app/src/main/cpp/WidgetPlacement.cpp
+@@ -78,6 +78,10 @@ WidgetPlacement::FromJava(JNIEnv* aEnv, jobject& aObject) {
+   GET_INT_FIELD(clearColor);
+   GET_FLOAT_FIELD(horizontalOffset, "horizontalOffset");
+   GET_FLOAT_FIELD(verticalOffset, "verticalOffset");
++  GET_FLOAT_FIELD(heightScale, "heightScale");
++  if (result->heightScale <= 0.0f) {
++    result->heightScale = 1.0f;
++  }
+ 
+   return result;
+ }
+diff --git a/app/src/main/cpp/WidgetPlacement.h b/app/src/main/cpp/WidgetPlacement.h
+index cbd2c0b..4810105 100644
+--- a/app/src/main/cpp/WidgetPlacement.h
++++ b/app/src/main/cpp/WidgetPlacement.h
+@@ -50,6 +50,7 @@ struct WidgetPlacement {
+   int clearColor;
+   float horizontalOffset;
+   float verticalOffset;
++  float heightScale = 1.0f; // Cue: world height = width / aspect * heightScale
+ 
+   int32_t GetTextureWidth() const;
+   int32_t GetTextureHeight() const;
+diff --git a/app/src/main/res/layout/navigation_bar_navigation.xml b/app/src/main/res/layout/navigation_bar_navigation.xml
+index 1d897dd..1acda0c 100644
+--- a/app/src/main/res/layout/navigation_bar_navigation.xml
++++ b/app/src/main/res/layout/navigation_bar_navigation.xml
+@@ -113,7 +113,7 @@
+             android:src="@drawable/baseline_contact_support_24"
+             android:tooltipText="@string/user_feedback_tooltip"
+             app:privateMode="@{viewmodel.isPrivateSession}"
+-            app:visibleGone="@{!viewmodel.isKioskMode}" />
++            app:visibleGone="@{false}" />
+ 
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/desktopModeButton"
+@@ -124,7 +124,7 @@
+             android:src="@drawable/ic_icon_ua_desktop"
+             android:tooltipText="@string/hamburger_menu_switch_to_desktop"
+             app:privateMode="@{viewmodel.isPrivateSession}"
+-            app:visibleGone="@{viewmodel.isDesktopMode &amp;&amp; !viewmodel.isKioskMode}" />
++            app:visibleGone="@{false}" />
+ 
+         <RelativeLayout
+             android:layout_width="@dimen/nav_button_size"
+@@ -133,7 +133,7 @@
+             android:layout_marginStart="@dimen/nav_button_margin"
+             android:scaleType="fitCenter"
+             android:layout_gravity="center_vertical"
+-            app:visibleGone="@{settingsmodel.isWhatsNewVisible &amp;&amp; viewmodel.width > 640 &amp;&amp; !viewmodel.isKioskMode}">
++            app:visibleGone="@{false}">
+ 
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/whatsNew"
+diff --git a/app/src/main/res/layout/navigation_url.xml b/app/src/main/res/layout/navigation_url.xml
+index 67463d4..1dae2c8 100644
+--- a/app/src/main/res/layout/navigation_url.xml
++++ b/app/src/main/res/layout/navigation_url.xml
+@@ -197,7 +197,7 @@
+                 android:textColor="@color/fog"
+                 android:textColorHighlight="@color/azure"
+                 android:textIsSelectable="true"
+-                android:textSize="16sp"
++                android:textSize="18sp"
+                 android:text="@{viewmodel.navigationBarUrl}"
+                 app:visibleGone="@{!viewmodel.isFindInPage}"
+                 app:autocompleteBackgroundColor="@color/azure" />
+-- 
+2.50.1 (Apple Git-155)
+
