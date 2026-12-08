@@ -1,0 +1,179 @@
+From 87070bb5974c9839004e11d2bedec7ffa68c90ca Mon Sep 17 00:00:00 2001
+From: Cue for Quest <cue-quest@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 17:29:27 +0530
+Subject: [PATCH] Cue: the touch keyboard follows you to a new posture, v0.3.1
+
+When the keyboard has been more than ~80 degrees out of view for 2 seconds (sitting up to lying
+down, turning onto one's side), it comes back in front of the face. Never while a fingertip is at
+it; glancing at the page while typing stays inside that angle. Fit has Follows me / Stays put
+(remembered).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |  2 +-
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 10 +++-
+ app/src/main/cpp/BrowserWorld.cpp             | 51 +++++++++++++++++--
+ 3 files changed, 58 insertions(+), 5 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index f6d4021..965dc4f 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.3.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.3.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 4dcaa7e..b27d031 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -133,6 +133,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private float mCueDistance = 0.42f; // metres in front of the eyes
+     private float mCueTilt = -38.0f;  // degrees; more negative = flatter, like a desk
+     private boolean mCueAdjusting = false;
++    private boolean mCueFollow = true; // re-centre in front of you after a change of posture
+     private LinearLayout mCueQuickTypeRow;
+     private boolean mIsLongPress;
+     private boolean mIsMultiTap;
+@@ -463,6 +464,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mCueDrop = p.getFloat("drop", mCueDrop);
+         mCueDistance = p.getFloat("distance", mCueDistance);
+         mCueTilt = p.getFloat("tilt", mCueTilt);
++        mCueFollow = p.getBoolean("follow", true);
+     }
+ 
+     // Only the keyboard's size and place are kept; nothing that is typed is ever stored.
+@@ -474,6 +476,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+                 .putFloat("drop", mCueDrop)
+                 .putFloat("distance", mCueDistance)
+                 .putFloat("tilt", mCueTilt)
++                .putBoolean("follow", mCueFollow)
+                 .apply();
+     }
+ 
+@@ -496,7 +499,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         Context context = getContext();
+         if (mCueNear) {
+             pl.parentHandle = -1;
+-            pl.name = "CueTouchKeyboard";
++            pl.name = mCueFollow ? "CueTouchKeyboard" : "CueTouchKeyboard.stays";
+             pl.anchorX = 0.5f;
+             pl.anchorY = 0.5f;
+             pl.horizontalOffset = 0.0f;
+@@ -1648,6 +1651,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             mCueQuickTypeRow.addView(makeCueChip("○ Farther", adj, adjBorder, v -> cueAdjust(() -> mCueDistance += 0.04f)));
+             mCueQuickTypeRow.addView(makeCueChip("▱ Flatter", adj, adjBorder, v -> cueAdjust(() -> mCueTilt -= 6.0f)));
+             mCueQuickTypeRow.addView(makeCueChip("▯ Upright", adj, adjBorder, v -> cueAdjust(() -> mCueTilt += 6.0f)));
++            mCueQuickTypeRow.addView(makeCueChip(mCueFollow ? "↻ Follows me" : "📌 Stays put",
++                    mCueFollow ? Color.parseColor("#E6065F46") : adj, mCueFollow ? Color.parseColor("#9934D399") : adjBorder, v -> {
++                cueAdjust(() -> mCueFollow = !mCueFollow);
++                populateCueQuickTypeBar();
++            }));
+             mCueQuickTypeRow.addView(makeCueChip("◎ Here", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"),
+                     v -> cueAnchorToHead()));
+             mCueQuickTypeRow.addView(makeCueChip("↺ Reset", adj, adjBorder, v -> cueAdjust(() -> {
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index cc3d5da..0fa3c7d 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -298,6 +298,8 @@ struct BrowserWorld::State {
+   std::array<bool, 4> cuePokeArmed{};
+   vrb::Matrix cueKeyboardAnchor = vrb::Matrix::Identity();
+   bool cueKeyboardAnchored = false;
++  double cueKeyboardAwaySince = -1.0;
++  void CueKeepKeyboardInView();
+   WidgetPtr FindCueTouchKeyboard() const;
+   void CueAnchorKeyboardToHead();
+ 
+@@ -501,7 +503,7 @@ WidgetPtr
+ BrowserWorld::State::FindCueTouchKeyboard() const {
+   for (const WidgetPtr& w: widgets) {
+     if (w && w->GetPlacement() && w->GetPlacement()->visible && w->GetPlacement()->parentHandle < 0 &&
+-        w->GetPlacement()->name == "CueTouchKeyboard") {
++        w->GetPlacement()->name.rfind("CueTouchKeyboard", 0) == 0) {
+       return w;
+     }
+   }
+@@ -538,6 +540,46 @@ BrowserWorld::State::CueAnchorKeyboardToHead() {
+   cueKeyboardAnchored = true;
+ }
+ 
++// "Follows me": when the keyboard has been far out of view for 2 seconds (the head turned more
++// than ~80 degrees away, e.g. sitting up -> lying down), bring it back in front. Never while a
++// fingertip is at it. Glancing at the page while typing stays well inside that angle.
++void
++BrowserWorld::State::CueKeepKeyboardInView() {
++  WidgetPtr kb = FindCueTouchKeyboard();
++  if (!kb || !cueKeyboardAnchored || kb->GetPlacement()->name != "CueTouchKeyboard") {
++    cueKeyboardAwaySince = -1.0;
++    return;
++  }
++  for (bool near: cuePokeNear) {
++    if (near) {
++      cueKeyboardAwaySince = -1.0;
++      return;
++    }
++  }
++  const double now = context->GetTimestamp();
++  const vrb::Matrix head = device->GetHeadTransform();
++  const vrb::Vector fwd = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f)).Normalize();
++  const vrb::Matrix kbWorld = rootTransparent->GetTransform().PostMultiply(kb->GetTransform());
++  vrb::Vector to = kbWorld.GetTranslation() - head.GetTranslation();
++  if (to.Magnitude() < 0.01f) {
++    return;
++  }
++  if (to.Normalize().Dot(fwd) < 0.17f) {
++    if (cueKeyboardAwaySince < 0.0) {
++      cueKeyboardAwaySince = now;
++    } else if (now - cueKeyboardAwaySince > 2.0) {
++      cueKeyboardAwaySince = -1.0;
++      CueAnchorKeyboardToHead();
++      std::shared_ptr<BrowserWorld> world = self.lock();
++      if (world) {
++        world->LayoutWidget(kb->GetHandle());
++      }
++    }
++  } else {
++    cueKeyboardAwaySince = -1.0;
++  }
++}
++
+ void
+ BrowserWorld::State::UpdateCueInputs() {
+   if (externalVR->IsPresenting()) {
+@@ -926,6 +968,9 @@ void
+ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+   EnsureControllerFocused();
+   UpdateCueInputs();
++  if (!externalVR->IsPresenting()) {
++    CueKeepKeyboardInView();
++  }
+   int leftBatteryLevel = -1;
+   int rightBatteryLevel = -1;
+   for (Controller& controller: controllers->GetControllers()) {
+@@ -2300,7 +2345,7 @@ BrowserWorld::LayoutWidget(int32_t aHandle) {
+   if (!parent) {
+     translation = transform.GetTranslation();
+   }
+-  if (!parent && m.cueKeyboardAnchored && aPlacement->name == "CueTouchKeyboard") {
++  if (!parent && m.cueKeyboardAnchored && aPlacement->name.rfind("CueTouchKeyboard", 0) == 0) {
+     // Offsets, tilt and size are in the head's frame at the moment the keyboard was placed.
+     widget->SetTransform(m.cueKeyboardAnchor.PostMultiply(transform));
+   } else {
+@@ -2401,7 +2446,7 @@ BrowserWorld::CueAnchorKeyboard() {
+   ASSERT_ON_RENDER_THREAD();
+   m.CueAnchorKeyboardToHead();
+   for (const WidgetPtr& w: m.widgets) {
+-    if (w && w->GetPlacement() && w->GetPlacement()->name == "CueTouchKeyboard") {
++    if (w && w->GetPlacement() && w->GetPlacement()->name.rfind("CueTouchKeyboard", 0) == 0) {
+       LayoutWidget(w->GetHandle());
+     }
+   }
+-- 
+2.50.1 (Apple Git-155)
+
