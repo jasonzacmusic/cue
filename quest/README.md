@@ -164,7 +164,11 @@ build and the Quest app build.
 | Installs (0.1.0, sha256 2f530c61…, Quest 3, Horizon OS UP1A.231005.007.A1, API 34; 7 Dec 2026) | yes | |
 | Installs (0.2.1, sha256 da615d45…; 8 Dec 2026) | yes | |
 | Starts: OpenXR, Gecko, tab processes, no crash (launched over adb, headset asleep) | yes | |
-| Opens from Library > Unknown Sources, page visible in the headset | not yet | |
+| Pages drawn in the headset: start page, YouTube plays, 7 tabs (screenshots over adb, wear sensor off) | yes | |
+| Netflix, Prime Video (trailer plays), JioHotstar home pages load; signed-in playback | load / not yet | not yet |
+| Shield: IDN look-alike (xn--80ak6aa92e.com) shows the warning page | yes | not yet |
+| `user@host` links: Gecko drops the user part before the shield sees it; the bar shows the real host | noted | |
+| Opens from Library > Unknown Sources by hand | not yet | |
 | Trace test (`test/device-test.sh trace`), after closing | not yet (control) | not yet |
 | ... after a forced stop and after a restart of the headset | | not yet |
 | Second headset user sees nothing | | not yet |
