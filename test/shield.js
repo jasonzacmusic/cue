@@ -149,8 +149,8 @@ module.exports = async function run(c) {
   const cached = path.join(ud, 'danger-hosts.txt');
   check('dangerous sites: kept on disk so it works offline next time', fs.existsSync(cached));
   const lines = fs.readFileSync(cached, 'utf8').split('\n').filter(Boolean);
-  const phish = (lines.find((l) => l.endsWith('\tphishing')) || '').split('\t')[0];
-  const mal = (lines.find((l) => l.endsWith('\tmalware')) || '').split('\t')[0];
+  const phish = (lines.find((l) => l.split('\t')[1] === 'phishing') || '').split('\t')[0];
+  const mal = (lines.find((l) => l.split('\t')[1] === 'malware') || '').split('\t')[0];
   check('dangerous sites: both kinds are known', !!phish && !!mal, { phish: !!phish, malware: !!mal });
   check('dangerous sites: a listed host is recognised', shield.verdict(`https://${phish}/pay`) === 'phishing', { host: phish });
   check('dangerous sites: so is anything under it', shield.verdict(`https://login.${phish}/`) === 'phishing');

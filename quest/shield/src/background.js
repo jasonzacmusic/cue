@@ -10,7 +10,7 @@
 import { WebExtensionBlocker } from '@ghostery/adblocker-webextension';
 import {
   COSMETIC_OFF, DANGER_LISTS, IPV4_RE, LOCAL_HOST_RE,
-  deceptiveUrl, downloadThreat, parseHosts,
+  combineFeeds, deceptiveUrl, downloadThreat, parseHosts,
 } from './rules.js';
 
 const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
@@ -90,48 +90,58 @@ function connect(tries = 0) {
 }
 connect();
 
-// ---- Dangerous sites: bundled offline baseline + public 3-day refresh, checked locally
-async function loadBaselineIfEmpty() {
-  if (danger.size) return;
+// ---- Dangerous sites: bundled offline baseline + public 3-day refresh, checked locally.
+// Each feed keeps only its own hosts (storage "dangerFeeds": feedId -> [host]), so a host a list
+// drops stops being blocked at the next refresh. The baseline only stands in for feeds not yet fetched.
+let baseline = null;
+async function readBaseline() {
+  if (baseline) return baseline;
+  baseline = new Map();
   try {
     const res = await fetch(browser.runtime.getURL('danger-baseline.txt'));
-    if (!res.ok) return;
-    const text = await res.text();
-    const map = new Map();
-    for (const line of text.split('\n')) {
-      const [host, kind] = line.split('\t');
-      if (host) map.set(host, kind === 'malware' ? 'malware' : 'phishing');
+    if (res.ok) {
+      for (const line of (await res.text()).split('\n')) {
+        const [host, kind] = line.split('\t');
+        if (host) baseline.set(host, kind === 'malware' ? 'malware' : 'phishing');
+      }
     }
-    if (map.size && !danger.size) danger = map;
   } catch (e) { /* test or minimal bundle without baseline file */ }
+  return baseline;
+}
+const complete = (feeds) => DANGER_LISTS.every((l) => feeds[l.id] && feeds[l.id].length);
+async function rebuild(feeds) {
+  danger = combineFeeds(feeds, DANGER_LISTS, complete(feeds) ? null : await readBaseline());
 }
 
 async function loadDanger() {
-  const { dangerHosts, dangerAt, etags } = await browser.storage.local.get(['dangerHosts', 'dangerAt', 'etags']);
-  if (dangerHosts && dangerHosts.length) danger = new Map(dangerHosts);
-  else await loadBaselineIfEmpty();
+  const { dangerFeeds, dangerHosts, dangerAt, etags } = await browser.storage.local.get(['dangerFeeds', 'dangerHosts', 'dangerAt', 'etags']);
+  const feeds = { ...(dangerFeeds || {}) };
+  if (!dangerFeeds && dangerHosts && dangerHosts.length) {
+    // 0.2.0 kept one merged list; sort it back into feeds by kind until the next refresh replaces it.
+    for (const [h, k] of dangerHosts) { const id = k === 'malware' ? 'urlhaus' : 'phishing'; (feeds[id] = feeds[id] || []).push(h); }
+  }
+  await rebuild(feeds);
   if (Date.now() - (dangerAt || 0) < THREE_DAYS && danger.size) return;
-  const tags = etags || {};
-  const fresh = new Map(danger);
+  const tags = { ...(etags || {}) };
   let got = 0;
   let changed = false;
-  for (const { kind, url } of DANGER_LISTS) {
+  for (const { id, url } of DANGER_LISTS) {
     try {
-      const res = await fetch(url, { credentials: 'omit', cache: 'no-store', headers: tags[url] ? { 'If-None-Match': tags[url] } : {} });
-      if (res.status === 304 && danger.size) { got++; continue; }
+      const have = feeds[id] && feeds[id].length;
+      const res = await fetch(url, { credentials: 'omit', cache: 'no-store', headers: have && tags[url] ? { 'If-None-Match': tags[url] } : {} });
+      if (res.status === 304 && have) { got++; continue; }
       if (!res.ok) continue;
       const hosts = parseHosts(await res.text());
       if (!hosts.length) continue;
       tags[url] = res.headers.get('ETag') || '';
-      for (const h of hosts) fresh.set(h, kind);
+      feeds[id] = hosts;
       got++;
       changed = true;
     } catch (e) { /* keep what we had */ }
   }
-  if (got) {
-    if (changed && fresh.size) danger = fresh;
-    await browser.storage.local.set({ dangerHosts: [...danger], dangerAt: Date.now(), etags: tags });
-  }
+  if (changed) await rebuild(feeds);
+  if (got && dangerHosts && browser.storage.local.remove) await browser.storage.local.remove('dangerHosts');
+  if (got) await browser.storage.local.set({ dangerFeeds: feeds, dangerAt: got === DANGER_LISTS.length ? Date.now() : (dangerAt || 0), etags: tags });
 }
 
 // ---- Blocked count telemetry back to Cue's own window bar (never leaves the headset)

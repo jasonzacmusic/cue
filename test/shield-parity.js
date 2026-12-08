@@ -127,6 +127,37 @@ async function quest() {
   await cold.start({});
   check('desktop: cold offline launch carries bundled baseline threats (>10,000 hosts)', cold.status().dangerous > 10000, cold.status().dangerous);
 
+  // A malformed %-escape in the user part of a link must not throw out of a navigation handler.
+  let threw = null;
+  try { d.shield.verdict('https://a%E0%A4@example.com/'); } catch (e) { threw = e.name; }
+  check('desktop: a malformed escaped link does not crash the shield', threw === null, threw);
+
+  // A host a feed drops stops being blocked at the next refresh; the baseline steps aside once every feed has arrived.
+  const DL = require('../src/main/shield.js').DANGER_LISTS;
+  let round = 0;
+  const feedFetch = async (u) => {
+    const list = DL.find((l) => l.url === u);
+    const body = list.id === 'phishing' ? (round === 0 ? '0.0.0.0 old-bad.invalid\n0.0.0.0 still-bad.invalid\n' : '0.0.0.0 still-bad.invalid\n') : `0.0.0.0 ${list.id}-r${round}.invalid\n`;
+    return { ok: true, status: 200, headers: { get: () => `"${list.id}${round}"` }, text: async () => body };
+  };
+  const feedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-shield-feed-'));
+  const fed = createShield({ dir: feedDir, fetchImpl: feedFetch, log: () => {} });
+  await fed.start({});
+  await fed.refreshDanger();
+  check('desktop: a listed host is blocked after a refresh', fed.verdict('https://old-bad.invalid/') === 'phishing');
+  check('desktop: once every feed has arrived the bundled snapshot steps aside', fed.status().dangerous < 100, fed.status().dangerous);
+  round = 1;
+  await fed.refreshDanger();
+  check('desktop: a host the list drops is no longer blocked', fed.verdict('https://old-bad.invalid/') === null);
+  check('desktop: a host the list keeps is still blocked', fed.verdict('https://still-bad.invalid/') === 'phishing');
+  const again = createShield({ dir: feedDir, fetchImpl: () => Promise.reject(new Error('offline')), log: () => {} });
+  await again.start({});
+  check('desktop: after a restart offline, the dropped host stays unblocked', again.verdict('https://old-bad.invalid/') === null && again.verdict('https://still-bad.invalid/') === 'phishing');
+
+  // The same on the Quest, through the extension's own combineFeeds (generated into rules.js).
+  const rules = fs.readFileSync(path.join(__dirname, '../quest/shield/src/rules.js'), 'utf8');
+  check('quest: the extension carries the same feed logic as desktop', rules.includes(require('../src/main/shield.js').combineFeeds.toString()));
+
   const failed = results.filter((x) => !x).length;
   console.log(`[shield-parity] ${results.length - failed}/${results.length} passed`);
   process.exit(failed ? 1 : 0);

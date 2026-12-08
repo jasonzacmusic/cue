@@ -8,7 +8,7 @@ const esbuild = require('esbuild');
 const { WebExtensionBlocker } = require('@ghostery/adblocker-webextension');
 const {
   NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS,
-  decodePunycode, deceptiveUrl, downloadThreat, parseHosts,
+  combineFeeds, decodePunycode, deceptiveUrl, downloadThreat, parseHosts,
 } = require('../../src/main/shield.js');
 
 const root = path.join(__dirname, '..', '..');
@@ -44,6 +44,7 @@ const sharedThreatSrc = [
   `export ${deceptiveUrl.toString()}`,
   `export ${downloadThreat.toString()}`,
   `export ${parseHosts.toString()}`,
+  `export ${combineFeeds.toString()}`,
 ].join('\n');
 fs.writeFileSync(path.join(__dirname, 'src/rules.js'), `${sharedThreatSrc}\n`);
 

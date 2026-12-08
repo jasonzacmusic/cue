@@ -169,7 +169,9 @@ function deceptiveUrl(url) {
   const host = u.hostname.replace(/^www\./, '').toLowerCase();
   if (!host || LOCAL_HOST_RE.test(host) || host.endsWith('.local')) return null;
   if (u.username || u.password) {
-    const auth = decodeURIComponent(`${u.username}:${u.password}`);
+    // A malformed %-escape must not throw: verdict() runs inside navigation handlers.
+    let auth = `${u.username}:${u.password}`;
+    try { auth = decodeURIComponent(auth); } catch { /* keep it raw */ }
     if (u.username.includes('.') || CRED_LURE_RE.test(auth)) return 'phishing';
   }
   if (host.includes('xn--')) {
@@ -202,6 +204,17 @@ function downloadThreat(filename, urls = [], verdictFn = null) {
     }
   }
   return null;
+}
+
+// Every feed keeps only its own hosts, so a host that a list drops (cleaned up, or a false
+// alarm) stops being blocked at the next refresh. The bundled baseline snapshot stands in only
+// until every feed has arrived at least once. feeds: { feedId: [host, ...] }.
+function combineFeeds(feeds, lists, baseline) {
+  const out = new Map();
+  const complete = lists.every((l) => feeds[l.id] && feeds[l.id].length);
+  if (!complete && baseline) for (const [h, k] of baseline) out.set(h, k);
+  for (const l of lists) for (const h of (feeds[l.id] || [])) out.set(h, l.kind);
+  return out;
 }
 
 // "0.0.0.0 bad.example" or "185.x.x.x" -> "bad.example" / "185.x.x.x", comments and private IPs dropped.
@@ -311,53 +324,64 @@ function createShield({ dir, fetchImpl, log }) {
   }
 
   // ------------------------------------------------------------ dangerous sites
+  // danger-hosts.txt holds "host<TAB>kind<TAB>feed" so each feed can be replaced on its own.
   const bundledDanger = path.join(__dirname, '../../assets/shield/danger-baseline.txt.gz');
-  function parseDangerLines(lines) {
-    const map = new Map();
-    for (const line of lines) {
-      const [host, kind] = line.split('\t');
-      if (host) map.set(host, kind === 'malware' ? 'malware' : 'phishing');
-    }
-    return map;
-  }
-  function loadDangerCache() {
-    try {
-      if (fs.existsSync(dangerPath)) {
-        const map = parseDangerLines(fs.readFileSync(dangerPath, 'utf8').split('\n'));
-        if (map.size) { danger = map; return; }
-      }
-    } catch {}
-    // Cold start or offline first launch: start immediately with the bundled baseline snapshot
-    // so there is never a zero-protection window before fetchDanger() completes.
+  let feeds = {};          // feedId -> [host, ...]
+  let baseline = null;     // Map host -> kind, from the bundled snapshot, read once
+  const legacyFeed = (kind) => (kind === 'malware' ? 'urlhaus' : 'phishing');
+  function readBaseline() {
+    if (baseline) return baseline;
+    baseline = new Map();
     try {
       if (fs.existsSync(bundledDanger)) {
         const text = require('node:zlib').gunzipSync(fs.readFileSync(bundledDanger)).toString('utf8');
-        const map = parseDangerLines(text.split('\n'));
-        if (map.size) danger = map;
+        for (const line of text.split('\n')) {
+          const [host, kind] = line.split('\t');
+          if (host) baseline.set(host, kind === 'malware' ? 'malware' : 'phishing');
+        }
       }
     } catch {}
+    return baseline;
+  }
+  function rebuildDanger() {
+    const complete = DANGER_LISTS.every((l) => feeds[l.id] && feeds[l.id].length);
+    danger = combineFeeds(feeds, DANGER_LISTS, complete ? null : readBaseline());
+  }
+  function loadDangerCache() {
+    feeds = {};
+    try {
+      if (fs.existsSync(dangerPath)) {
+        for (const line of fs.readFileSync(dangerPath, 'utf8').split('\n')) {
+          const [host, kind, feed] = line.split('\t');
+          if (!host) continue;
+          const id = feed || legacyFeed(kind);
+          (feeds[id] = feeds[id] || []).push(host);
+        }
+      }
+    } catch {}
+    // Cold start or offline first launch: the bundled baseline covers any feed not yet on disk,
+    // so there is never a zero-protection window before fetchDanger() completes.
+    rebuildDanger();
   }
 
   async function fetchDanger() {
     const tags = stamp().dangerTags || {};
     const nextTags = { ...tags };
-    const byFeed = stamp().dangerByFeed || {};
-    const nextByFeed = { ...byFeed };
     let changed = false;
     let reached = 0;
     for (const list of DANGER_LISTS) {
-      const key = list.id || list.kind;
+      const key = list.id;
       try {
-        const prevTag = tags[key] || tags[list.kind];
-        const headers = prevTag ? { 'If-None-Match': prevTag } : {};
+        // Only ask "has it changed?" when this feed's hosts are actually on disk.
+        const have = feeds[key] && feeds[key].length;
+        const headers = have && tags[key] ? { 'If-None-Match': tags[key] } : {};
         const res = await fetcher(list.url, { headers, signal: AbortSignal.timeout(20000) });
-        if (res.status === 304 && danger.size) { reached++; continue; }          // nothing new; a few hundred bytes spent
+        if (res.status === 304 && have) { reached++; continue; }          // nothing new; a few hundred bytes spent
         if (!res.ok) continue;
         const hosts = parseHosts(await res.text());
         if (!hosts.length) continue;
         reached++;
-        nextByFeed[key] = { kind: list.kind, count: hosts.length };
-        nextByFeed[`hosts:${key}`] = hosts;
+        feeds[key] = hosts;                                                  // replaces only this feed's hosts
         nextTags[key] = res.headers.get('etag') || '';
         changed = true;
       } catch (e) { note({ tool: 'shield', error: `${key}: ${e.message}` }); }
@@ -366,28 +390,26 @@ function createShield({ dir, fetchImpl, log }) {
       if (reached === DANGER_LISTS.length) putStamp({ dangerAt: Date.now() });  // asked, nothing new - do not ask again tomorrow
       return;
     }
-    // Merge existing cache with every feed that freshly arrived in this run.
-    const got = new Map(danger);
-    for (const list of DANGER_LISTS) {
-      const key = list.id || list.kind;
-      const hosts = nextByFeed[`hosts:${key}`];
-      delete nextByFeed[`hosts:${key}`];
-      if (hosts) for (const h of hosts) got.set(h, list.kind);
-    }
-    danger = got;
-    putStamp({ ...(reached === DANGER_LISTS.length ? { dangerAt: Date.now() } : {}), dangerTags: nextTags, dangerByFeed: nextByFeed });
+    const before = new Set(danger.keys());
+    rebuildDanger();
+    const counts = {};
+    for (const l of DANGER_LISTS) counts[l.id] = (feeds[l.id] || []).length;
+    putStamp({ ...(reached === DANGER_LISTS.length ? { dangerAt: Date.now() } : {}), dangerTags: nextTags, dangerByFeed: counts });
     try {
-      fs.writeFileSync(dangerPath, [...danger].map(([h, k]) => `${h}\t${k}`).join('\n'));
+      const lines = [];
+      for (const l of DANGER_LISTS) for (const h of (feeds[l.id] || [])) lines.push(`${h}\t${l.kind}\t${l.id}`);
+      fs.writeFileSync(dangerPath, lines.join('\n'));
     } catch (e) { note({ tool: 'shield', error: e.message }); }
-    feedDangerToEngine();
+    feedDangerToEngine(before);
   }
 
   // The warning page stops you walking in the front door. These filters stop a
   // page you trust from quietly pulling a file off one of those hosts.
-  function feedDangerToEngine() {
+  function feedDangerToEngine(before) {
     if (!blocker || !danger.size) return;
     try {
-      blocker.updateFromDiff({ added: [...danger.keys()].map((h) => `||${h}^$all`) });
+      const removed = before ? [...before].filter((h) => !danger.has(h)).map((h) => `||${h}^$all`) : [];
+      blocker.updateFromDiff({ added: [...danger.keys()].map((h) => `||${h}^$all`), removed });
     } catch (e) { note({ tool: 'shield', error: `feed: ${e.message}` }); }
   }
 
@@ -477,4 +499,4 @@ function createShield({ dir, fetchImpl, log }) {
   };
 }
 
-module.exports = { createShield, parseHosts, deceptiveUrl, downloadThreat, decodePunycode, NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS }; // shared with the Quest build (quest/shield)
+module.exports = { createShield, parseHosts, combineFeeds, deceptiveUrl, downloadThreat, decodePunycode, NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS }; // shared with the Quest build (quest/shield)
