@@ -34,6 +34,25 @@ none of it has been tried by hand on a Quest.**
 - **Shield**: a host a list drops (cleaned up or a false alarm) stops being blocked at the next
   refresh; 0.2.0 kept every host forever. A malformed link no longer makes the shield throw.
 
+### What 0.3.3 adds (patch 0016, from Jason's first go with 0.3.2)
+- **✕ Close** is always on the bar above the window, also when only one window is open (it was
+  hidden then). Closing the last normal window leaves a fresh home page; closing the last Vanish
+  window ends Vanish.
+- **🗂 Windows** opens one row for normal and Vanish together: ＋ Window, ＋ Vanish window,
+  ＋ Vanish tab, Hide Vanish / Show Vanish (n), End Vanish. Hidden Vanish keeps running behind the
+  normal windows until it is ended; taking the headset off, the screen going off, End Vanish or
+  losing the VPN (when required) still ends it. The two sets are not shown side by side: one is in
+  front at a time, and the button flips between them.
+- **Pointer**: a small plain ring by default. Wolvic's large hover circle (about four times
+  bigger, over the keys being typed) is now "Big pointer" under ☰ More, off unless turned on.
+- **Keyboard**: a typing line under the keys shows the last words typed into the field (dots in
+  password fields; on screen only, never stored). Finger presses count 8 mm in front of the key,
+  let go after lifting 1.4 cm (was 1.8), a held press stays on the key it started on even if the
+  finger drifts, a 70 ms guard stops doubled letters, and the default size is 15% bigger.
+- App run 48067239814 (engine run 47630041267). Signed APK sha256
+  d601953eba7e646b82f2594897953de2ceb8b4b793ec70b7c0811cf22cd4ff74, Cue's certificate. Installed
+  on the Quest 3 on 8 Dec. Not yet tried in the headset; the distances are still first guesses.
+
 ### What 0.3.1 adds (patch 0014)
 - The touch keyboard follows you to a new posture: if it has been more than ~80° out of view for
   2 seconds (sitting up to lying down, turning onto one's side) it comes back in front of the face;
@@ -218,7 +237,9 @@ build and the Quest app build.
 | Installs (0.2.1, sha256 da615d45…; 8 Dec 2026) | yes | |
 | Installs (0.3.0, sha256 173ffc71…; 8 Dec 2026) | yes | |
 | Installs (0.3.1, sha256 be8778be…, app run 48055085769; over Wi-Fi adb, 8 Dec 2026) | yes | |
-| 0.3.0 finger keyboard (poke, Near me lying down, Fit) and bigger bars, seen in the headset | not yet | not yet |
+| 0.3.0 finger keyboard (poke, Near me lying down, Fit) and bigger bars, seen in the headset | tried by Jason on 0.3.2: hard to type, Close missing | |
+| Installs (0.3.3, sha256 d601953e…, app run 48067239814; over Wi-Fi adb, 8 Dec 2026) | yes | |
+| 0.3.3 Close, Windows & Vanish row, plain pointer, typing line | not yet | not yet |
 | Starts: OpenXR, Gecko, tab processes, no crash (launched over adb, headset asleep) | yes | |
 | Pages drawn in the headset: start page, YouTube plays, 7 tabs (screenshots over adb, wear sensor off) | yes | |
 | Netflix, Prime Video (trailer plays), JioHotstar home pages load; signed-in playback | load / not yet | not yet |
