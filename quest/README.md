@@ -34,6 +34,16 @@ none of it has been tried by hand on a Quest.**
 - **Shield**: a host a list drops (cleaned up or a false alarm) stops being blocked at the next
   refresh; 0.2.0 kept every host forever. A malformed link no longer makes the shield throw.
 
+### What 0.3.1 adds (patch 0014)
+- The touch keyboard follows you to a new posture: if it has been more than ~80° out of view for
+  2 seconds (sitting up to lying down, turning onto one's side) it comes back in front of the face;
+  never while a fingertip is at it. Fit has Follows me / Stays put. Signed APK sha256
+  be8778be4dab3e4f844e5811670867d7c9c70a8a798c851cc813c094ea26e748, installed 8 Dec.
+- Dark rooms: Horizon OS shows "Finding position in room / Continue without tracking" when its
+  cameras cannot see the room. That is Meta's screen, not Cue's; the same cameras track the
+  fingers, so finger typing needs some light. Horizon OS has Lying Down Mode (Settings >
+  Accessibility > Mobility) for use in bed.
+
 ### What 0.3.0 adds (patch 0013)
 **0.3.0 status (8-Dec-2026): built in CI (app run 48053065155, engine run 47630041267; compile check
 48053064860 also green) and signed on the studio Mac (sha256
@@ -195,6 +205,7 @@ build and the Quest app build.
 | Installs (0.1.0, sha256 2f530c61…, Quest 3, Horizon OS UP1A.231005.007.A1, API 34; 7 Dec 2026) | yes | |
 | Installs (0.2.1, sha256 da615d45…; 8 Dec 2026) | yes | |
 | Installs (0.3.0, sha256 173ffc71…; 8 Dec 2026) | yes | |
+| Installs (0.3.1, sha256 be8778be…, app run 48055085769; over Wi-Fi adb, 8 Dec 2026) | yes | |
 | 0.3.0 finger keyboard (poke, Near me lying down, Fit) and bigger bars, seen in the headset | not yet | not yet |
 | Starts: OpenXR, Gecko, tab processes, no crash (launched over adb, headset asleep) | yes | |
 | Pages drawn in the headset: start page, YouTube plays, 7 tabs (screenshots over adb, wear sensor off) | yes | |
