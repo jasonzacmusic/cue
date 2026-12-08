@@ -1,0 +1,327 @@
+From ad896ab883e0694da41cea05b8906702c64af8cf Mon Sep 17 00:00:00 2001
+From: Cue for Quest <cue-quest@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 15:25:48 +0530
+Subject: [PATCH] Cue: close the Vanish gaps and make gestures safe, v0.2.1
+
+- Storage Access is granted only in normal tabs and only to embedded sign-in providers
+  (Google, Apple, Microsoft, Meta, GitHub); never in Vanish. 0.2.0 allowed it everywhere.
+- Vanish ends on the headset's screen-off broadcast, not only in onStop.
+- Clipboard: when Android will not let Cue read it, Cue clears it rather than skipping; a
+  marker file makes the next start clear it if Vanish was open when the app died.
+- Pinky hold is 1 second with the other fingers clearly open. A gesture or Grip+B/Y opens
+  Vanish at once but asks before closing it. Grip+stick-down close-tab needs 0.9 s.
+  Removing a custom Cue Circle asks first. Controls guide matches the code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |  2 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 39 +++++++++++++++-
+ .../wolvic/browser/PermissionDelegate.java    | 25 +++++++++-
+ .../wolvic/ui/views/CueCirclesDeckView.java   | 10 +++-
+ .../wolvic/ui/widgets/TopBarWidget.java       |  6 +--
+ .../com/igalia/wolvic/vanish/Vanish.java      | 46 +++++++++++++++----
+ app/src/main/cpp/BrowserWorld.cpp             | 12 +++--
+ 7 files changed, 117 insertions(+), 23 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index a56d1cf..697d724 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.2.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.2.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 426b000..a123553 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -303,6 +303,17 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // Cue: before Gecko starts, remove anything a Vanish session could have left after a crash,
+         // kill or reboot.
+         com.igalia.wolvic.vanish.Vanish.sweepAtStartup(this);
++        // Cue: end Vanish the moment the headset screen goes off (taken off the head or put to
++        // sleep). onStop alone is not enough: the screen can still read as interactive there.
++        mCueScreenOffReceiver = new BroadcastReceiver() {
++            @Override
++            public void onReceive(Context context, Intent intent) {
++                if (mWindows != null && mWindows.isInPrivateMode()) {
++                    mWindows.exitPrivateMode();
++                }
++            }
++        };
++        registerReceiver(mCueScreenOffReceiver, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+ 
+         mFragmentController = FragmentController.createController(new FragmentControllerCallbacks(this, new Handler(Looper.getMainLooper()), 0));
+         mFragmentController.attachHost(null);
+@@ -711,8 +722,14 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         getLifecycleRegistry().setCurrentState(Lifecycle.State.RESUMED);
+     }
+ 
++    private BroadcastReceiver mCueScreenOffReceiver;
++
+     @Override
+     protected void onDestroy() {
++        if (mCueScreenOffReceiver != null) {
++            try { unregisterReceiver(mCueScreenOffReceiver); } catch (IllegalArgumentException ignored) {}
++            mCueScreenOffReceiver = null;
++        }
+         ((VRBrowserApplication)getApplication()).onActivityDestroy();
+         SettingsStore.getInstance(getBaseContext()).setPid(0);
+         mSearchEngineWrapper.unregisterForUpdates();
+@@ -1006,6 +1023,22 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     }
+ 
++    // Cue: a gesture or a button chord can fire by accident, and leaving Vanish closes every Vanish
++    // tab for good, so a gesture only leaves Vanish after a yes.
++    private void confirmLeaveVanish() {
++        WindowWidget window = mWindows.getFocusedWindow();
++        if (window == null) return;
++        window.showConfirmPrompt(
++                "Close Vanish?",
++                "Every Vanish tab closes and nothing from it is kept.",
++                new String[]{ "Keep Vanish", "Close Vanish" },
++                (index, isChecked) -> {
++                    if (index == PromptDialogWidget.POSITIVE && mWindows.isInPrivateMode()) {
++                        mWindows.exitPrivateMode();
++                    }
++                });
++    }
++
+     private void showAppExitDialog() {
+         mWindows.getFocusedWindow().showConfirmPrompt(
+             getString(R.string.app_name),
+@@ -1297,7 +1330,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                         return;
+                     case CueGestureToggleVanish:
+                         triggerHapticFeedback(0);
+-                        mWindows.onPrivateBrowsingClicked();
++                        if (!mWindows.isInPrivateMode()) {
++                            mWindows.onPrivateBrowsingClicked();
++                        } else {
++                            confirmLeaveVanish();
++                        }
+                         return;
+                     case CueGestureScaleUpStep:
+                         mWindows.stepFocusedWindowScale(0.06f);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index d2d2fcf..d34440d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -265,8 +265,13 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             }
+             return result;
+         } else if (perm.permission == PERMISSION_STORAGE_ACCESS) {
+-            // Allow Storage Access API so embedded OAuth / SSO sign-in flows (Google, JioHotstar, Prime, Instagram) succeed cleanly.
+-            return WResult.fromValue(ContentPermission.VALUE_ALLOW);
++            // Storage Access lets an embedded site use its own cookies on someone else's page, which is
++            // exactly what trackers want. Cue grants it only in normal tabs, and only to the sign-in
++            // providers that embedded sign-in buttons need. Never in Vanish or a private session.
++            boolean vanish = perm.privateMode || com.igalia.wolvic.vanish.Vanish.isActive()
++                    || (aSession != null && aSession.getSettings() != null && aSession.getSettings().getUsePrivateMode());
++            boolean signIn = isSignInProvider(perm.thirdPartyOrigin);
++            return WResult.fromValue(!vanish && signIn ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+         } else if (perm.permission == PERMISSION_PERSISTENT_STORAGE) {
+             // Allow IndexedDB persistent storage in regular tabs (e.g. WhatsApp Web linked device), never in Vanish.
+             boolean vanish = com.igalia.wolvic.vanish.Vanish.isActive()
+@@ -451,4 +456,20 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         }
+ 
+     }
++
++    // Embedded sign-in providers that need their own cookies inside another site's page.
++    private static final String[] CUE_SIGN_IN_PROVIDERS = {
++            "accounts.google.com", "accounts.youtube.com", "appleid.apple.com", "login.microsoftonline.com",
++            "login.live.com", "www.facebook.com", "facebook.com", "www.instagram.com", "github.com",
++    };
++
++    private static boolean isSignInProvider(@Nullable String origin) {
++        if (origin == null) return false;
++        String host;
++        try { host = android.net.Uri.parse(origin).getHost(); } catch (Exception e) { return false; }
++        if (host == null) return false;
++        if (!origin.startsWith("https://")) return false;
++        for (String p : CUE_SIGN_IN_PROVIDERS) if (host.equalsIgnoreCase(p)) return true;
++        return false;
++    }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+index 86e927c..34dd4f6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+@@ -518,7 +518,15 @@ public class CueCirclesDeckView extends LinearLayout {
+         cell.setOnLongClickListener(v -> {
+             feedback(v);
+             if (item.custom) {
+-                removeCustomCircle(item.url);
++                WindowWidget focused = windows != null ? windows.getFocusedWindow() : null;
++                if (focused == null) return true;
++                focused.showConfirmPrompt("Remove this circle?", item.url,
++                        new String[]{ "Keep", "Remove" },
++                        (index, isChecked) -> {
++                            if (index == com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget.POSITIVE) {
++                                removeCustomCircle(item.url);
++                            }
++                        });
+             } else {
+                 launchTargetUrl(item.url, true);
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 9a85f6d..3143776 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -410,13 +410,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 "• Ring-Finger Pinch + Flick L / R: Move Window Left / Right\n" +
+                 "• Double Middle-Pinch: Quick URL & Cue Circles\n" +
+                 "• Both Hands Middle-Pinch: Stretch to Resize · Push/Pull Distance\n" +
+-                "• Pinky Pinch Hold (0.6s in Vanish): Instant Vanish Boss Exit\n\n" +
++                "• Pinky Pinch Hold (1 second, other fingers open): Open Vanish · In Vanish: asks before closing it\n\n" +
+                 "1 CONTROLLER (LEFT OR RIGHT)\n" +
+                 "• Click Stick (L3/R3): Hide / Show Side Wings\n" +
+                 "• A / X Tap: Quick URL & Circles · Hold: Voice Search\n" +
+                 "• B / Y Tap: Back · Hold: Recenter Straight In Front\n" +
+-                "• Hold Grip + Stick L/R: Prev/Next Tab · Up: New Tab · Down: Park\n" +
+-                "• Hold Grip + Trigger: Cycle Window Slot · Grip+A/X: 5 Views · Grip+B/Y: Vanish\n\n" +
++                "• Hold Grip + Stick L/R: Prev/Next Tab · Up: New Tab · Down: Park · Hold Down 1s: Close Tab\n" +
++                "• Hold Grip + Trigger: Cycle Window Slot · Grip+A/X: 5 Views · Grip+B/Y: Vanish (asks before closing)\n\n" +
+                 "2 CONTROLLERS TOGETHER\n" +
+                 "• Hold BOTH Grips: Pull apart to Resize · Push/Pull to set Distance\n" +
+                 "• Hold Opposite Grip + Trigger Click link: Open in Side Wing";
+diff --git a/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java b/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+index 794421d..22dc68d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
++++ b/app/src/common/shared/com/igalia/wolvic/vanish/Vanish.java
+@@ -52,8 +52,13 @@ public final class Vanish {
+     public static void onEnter(Context context) {
+         sActive = true;
+         sClipBeforeVanish = currentClipText(context);
++        // A marker on disk survives a crash or kill, so the next start knows Vanish was open
++        // and scrubs the clipboard then.
++        try { new File(context.getFilesDir(), VANISH_MARKER).createNewFile(); } catch (Exception ignored) {}
+     }
+ 
++    private static final String VANISH_MARKER = "cue-vanish-open";
++
+     /**
+      * Runs in the main process before Gecko starts. Gecko keeps private IndexedDB and Cache API
+      * data encrypted under storage/private with a key held only in memory, and deletes it when the
+@@ -70,12 +75,19 @@ public final class Vanish {
+             }
+         }
+         deleteCrashDumps(context);
++        File marker = new File(context.getFilesDir(), VANISH_MARKER);
++        if (marker.exists()) {
++            // Vanish was open when the app last died: whatever is on the clipboard may be from it.
++            clearClipboard(context);
++            marker.delete();
++        }
+     }
+ 
+     /** After the last Vanish tab closes: wipe any clipboard text copied during Vanish and sweep dumps. */
+     public static void afterEnd(Context context) {
+         scrubClipboardIfChanged(context);
+         deleteCrashDumps(context);
++        new File(context.getFilesDir(), VANISH_MARKER).delete();
+     }
+ 
+     /** True when the headset screen went non-interactive (taken off head / put to sleep). */
+@@ -103,30 +115,44 @@ public final class Vanish {
+         return EXECUTABLE_EXT.matcher(filename.trim().toLowerCase(Locale.ROOT)).find();
+     }
+ 
++    /** The clipboard's text, or null when Android will not let Cue read it (Cue not in focus). */
++    @Nullable
+     private static String currentClipText(Context context) {
+         try {
+             ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+-            if (cm == null || !cm.hasPrimaryClip()) return "";
++            if (cm == null) return null;
++            if (!cm.hasPrimaryClip()) return "";
+             ClipData clip = cm.getPrimaryClip();
+-            if (clip == null || clip.getItemCount() == 0) return "";
++            if (clip == null) return null;              // Android 10+: reading is refused in the background
++            if (clip.getItemCount() == 0) return "";
+             CharSequence cs = clip.getItemAt(0).getText();
+             return cs == null ? "" : cs.toString();
+         } catch (Exception e) {
+-            return "";
++            return null;
++        }
++    }
++
++    private static void clearClipboard(Context context) {
++        try {
++            ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
++            if (cm == null) return;
++            if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
++            else cm.setPrimaryClip(ClipData.newPlainText("", ""));
++        } catch (Exception ignored) {
+         }
+     }
+ 
++    /**
++     * Clears the clipboard when Vanish ends if it changed during Vanish. When Android will not let
++     * Cue read it (the headset asleep, Cue in the background), Cue cannot tell, so it clears it:
++     * losing an ordinary copy is better than leaving a Vanish one behind.
++     */
+     private static void scrubClipboardIfChanged(Context context) {
+         try {
+             String now = currentClipText(context);
+-            if (!now.isEmpty() && !now.equals(sClipBeforeVanish)) {
+-                ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+-                if (cm != null) {
+-                    if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
+-                    else cm.setPrimaryClip(ClipData.newPlainText("", ""));
+-                }
++            if (now == null || (!now.isEmpty() && !now.equals(sClipBeforeVanish))) {
++                clearClipboard(context);
+             }
+-        } catch (Exception ignored) {
+         } finally {
+             sClipBeforeVanish = null;
+         }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index a46a511..935203a 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -732,17 +732,19 @@ BrowserWorld::State::UpdateCueInputs() {
+         }
+       }
+ 
+-      // Pinky + Thumb Pinch Held 0.55s: Toggle Vanish / Instant Boss-Cloak Exit
++      // Pinky + Thumb Pinch Held 1.0s: Vanish (entering is instant; leaving asks first, in Java).
++      // The other fingers must be clearly open, so a loose fist or a forming index pinch never counts.
+       if (!hs.pinkyPinching) {
+-        if (!hs.middlePinching && !hs.ringPinching && pnkDist < 0.024f && rngDist > 0.028f && now >= hs.cooldownUntil) {
++        if (!hs.middlePinching && !hs.ringPinching && pnkDist < 0.024f && rngDist > 0.032f
++            && midDist > 0.040f && idxDist > 0.045f && now >= hs.cooldownUntil) {
+           hs.pinkyPinching = true;
+           hs.pinkyConsumed = false;
+           hs.pinkyStartTime = now;
+         }
+       } else {
+-        if (pnkDist > 0.035f) {
++        if (pnkDist > 0.035f || idxDist < 0.035f || midDist < 0.030f) {
+           hs.pinkyPinching = false;
+-        } else if (!hs.pinkyConsumed && (now - hs.pinkyStartTime) >= 0.55) {
++        } else if (!hs.pinkyConsumed && (now - hs.pinkyStartTime) >= 1.0) {
+           VRBrowser::HandleGesture(CueGestureToggleVanish);
+           hs.pinkyConsumed = true;
+           hs.cooldownUntil = now + 0.65;
+@@ -814,7 +816,7 @@ BrowserWorld::State::UpdateCueInputs() {
+             cs.stickDownHeld = true;
+             cs.stickDownCloseFired = false;
+             cs.stickDownStart = now;
+-          } else if (!cs.stickDownCloseFired && (now - cs.stickDownStart) >= 0.55) {
++          } else if (!cs.stickDownCloseFired && (now - cs.stickDownStart) >= 0.9) {
+             VRBrowser::HandleGesture(CueGestureCloseTab);
+             cs.stickDownCloseFired = true;
+           }
+-- 
+2.56.1
+

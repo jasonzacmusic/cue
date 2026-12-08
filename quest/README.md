@@ -4,38 +4,63 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
-**Status (6-Dec-2026): built and tested on the Mac and in CI; not yet tested on a headset.**
+**Status (8-Dec-2026): 0.2.1 is built in CI and not yet signed. No 0.2.x has been installed on a
+headset. Everything in the feature list below is in the code and compiles, but none of it has
+been tried on a Quest. Only 0.1.0 has ever been installed (7 Dec), and it was not confirmed to open.**
 
-Current build: Cue for Quest 0.2.0 on GeckoView 153.8.0esr (engine run 47630041267, engine zip
-sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba; app run 48008539303).
-Signed APK sha256 6a65db440a52b512ffaa7a32db8809e32682d271aeaf4ccc5dba461b511ee23f
-(audit copy 9428afbb65176d0b42ef096440ddaeaf3f5b76d7228e079525e38dfc6fbb1628), certificate
-SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
-Nothing below the "Proven on a headset" line has been checked on a real Quest yet.
+- 0.2.1: patch 0012 fixes what an independent review of 0.2.0 found (below). The app run and the
+  signed APK's sha256 are recorded here once the studio Mac signs it.
+- 0.2.0 (superseded, do not install): GeckoView 153.8.0esr, engine run 47630041267 (engine zip
+  sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba), app run 48008539303,
+  signed APK sha256 6a65db440a52b512ffaa7a32db8809e32682d271aeaf4ccc5dba461b511ee23f.
+- Signing certificate SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
+  Every Cue for Quest must be signed with this key, on the studio Mac (`sign.sh`).
 
-## Spatial Multi-View, Cue Circles, Gestures & Controller Chords (0.2.0)
+### What 0.2.1 changed from 0.2.0
+- **Storage Access** (embedded sites using their own cookies on another site's page) was granted
+  to every site, in every tab including Vanish. Now: normal tabs only, and only for embedded
+  sign-in providers (Google, Apple, Microsoft, Meta, GitHub).
+- **Headset sleep** ends Vanish on Android's screen-off broadcast. 0.2.0 checked only in `onStop`,
+  where the screen can still read as on, so the wipe could silently not happen.
+- **Clipboard**: Android 10+ will not let a background app read the clipboard, so 0.2.0's scrub
+  saw nothing and skipped. Now, if Cue cannot read it when Vanish ends, it clears it; and if the
+  app dies with Vanish open, the next start clears it.
+- **Gestures**: the pinky hold is 1 second with the other fingers clearly open (was 0.55 s, any
+  hand shape). A gesture or Grip+B/Y opens Vanish at once, but asks before closing it, since
+  closing loses every Vanish tab. Grip + stick-down close-tab needs 0.9 s. Removing a custom Cue
+  Circle asks first.
+- **Shield**: a host a list drops (cleaned up or a false alarm) stops being blocked at the next
+  refresh; 0.2.0 kept every host forever. A malformed link no longer makes the shield throw.
 
-- **5 Spatial Views + Always-In-Front Smart Follow-Me**:
-  - Launches straight in front of your gaze (`1·Front`) with smooth ±16° deadzone Smart Follow-Me (zero reading micro-jitter; glides smoothly in front of you when turning your chair or reclining, and toggles to `○ Pin` in 1 tap).
-  - 5 instant presets on the **Cue Spatial Cockpit Bar** above the focused window: `1·Front` (Focus), `2·Split` (Center + Right), `3·Studio` (Left + Center + Right), `4·Cinema` (16:9 theater screen + dimmed room, wings tucked away), and `5·Arc` (5-window panoramic arc: Far-Left, Left, Center, Right, Far-Right).
-  - **1-tap Left/Right Wing Hide & Show** (`Hide L`, `Wings`, `Hide R` or Thumbstick Click L3/R3 or Middle-Pinch Flick Down), pausing hidden wing compositors so Cue never lags.
-  - **Center-Behind Tab Parking** (`Park` / `Behind (N)`), **1-tap Wing → Center promotion** (`★ To Center`), **Left ↔ Right Swap** (`⇄`), and visible within-window `HorizontalTabsBar` enabled by default.
-  - **12x Easier Resize & Distance**: 1-tap `−`/`+` scale and `Near`/`Far` distance buttons, enlarged bottom Move handle (`180dp × 38dp`), enlarged 4-corner + 4-edge drag handles, AND live two-hand / dual-grip 3D stretch-to-resize and push/pull depth.
-- **Cue Circles & Multi-Account Containers**:
-  - Signature circular quick-links on the Spatial Start Deck (`Netflix`, `Prime Video`, `JioHotstar`, `WhatsApp`, `Instagram`, `YouTube`, `Gmail`, `YT Studio`, `NSM Portal`, `NSM Apps`, plus `+ Pin Open Site`), with glowing emerald rings on already-open tabs and long-press / opposite-grip dealing straight into a Side Wing.
-  - Isolated GeckoView `contextId` Account Containers (`Personal`, `School`, `Studio`) so separate WhatsApp, Google, and Instagram logins run side-by-side across VR windows.
-  - Out-of-the-box Desktop Mode, Widevine EME CDM, and Storage Access SSO permissions for Prime Video, JioHotstar, WhatsApp Web QR, Instagram, YouTube, and Google sign-in.
-- **Bare-Hand Finger Gestures (`XR_EXT_hand_tracking` 26-joint)**:
-  - **Index + Thumb Pinch**: Click, scroll, type, drag Move bar & Resize handles.
-  - **Middle-Finger + Thumb Pinch + Flick Left / Right**: Previous / Next Tab.
-  - **Middle-Finger + Thumb Pinch + Flick Down / Up**: Hide/Show Side Wings / Park Center Behind.
-  - **Double Middle-Pinch Tap**: Focus Quick URL Bar & VR Keyboard.
-  - **Ring-Finger + Thumb Pinch + Flick Left / Right / Up**: Move Window Left / Right / Cycle 5 View Modes.
-  - **Both Hands Middle-Pinch Simultaneously**: Pull apart/together to Resize; push/pull to adjust Distance.
-  - **Pinky + Thumb Pinch Hold (0.55s)**: Toggle Vanish / Instant Boss-Cloak Exit.
-- **1-Controller & 2-Controller Super-Controls**:
-  - **1 Controller (Left or Right)**: Click Stick (`L3`/`R3`) = Hide/Show Wings; `A`/`X` Tap = Quick URL, Hold = Voice Search; `B`/`Y` Tap = Back, Hold = Recenter Straight In Front; **Hold Grip + Stick L/R** = Prev/Next Tab (auto-repeats); **Grip + Stick Up** = New Tab + Type; **Grip + Stick Down** = Tap to Park Behind / Hold to Close Tab; **Grip + Trigger** = Cycle Window Slot; **Grip + A/X** = Cycle 5 Views; **Grip + B/Y** = Toggle / Boss-Exit Vanish.
-  - **2 Controllers Together**: **Hold BOTH Grips** = Stretch apart to Resize & Push/Pull to set Distance; **Hold Opposite Grip + Trigger Click** on any Circle = Open directly in Side Wing; **Dual-Laser Haptic Typing** with Quick-Domain (`.com`, `.in`, `.org`, `https://`), `Paste & Go`, `Clear`, and live `↹ Open Tab` jump chips on the VR Keyboard.
+## Spatial views, Cue Circles, gestures and controller chords (0.2.0, not yet tried on a headset)
+
+- **Five views** from the bar above the focused window: `1·Front`, `2·Split` (centre + right),
+  `3·Studio` (left + centre + right), `4·Cinema` (16:9 screen, dimmed room) and `5·Arc` (five
+  windows). Up to five windows at once (Wolvic allows three); a hidden side window pauses drawing.
+  `1·Front` follows your gaze outside a ±16° dead zone; `○ Pin` stops that. Note: `1·Front` and
+  `4·Cinema` set the window distance and it stays set.
+- Hide/show side windows, park the centre window behind you, promote a side window to the centre,
+  swap left and right. Bigger move bar, four corner handles and two-handed resize.
+- **Cue Circles**: round quick links on the new-tab page (Netflix, Prime Video, JioHotstar,
+  WhatsApp, Instagram, YouTube, Gmail, YT Studio, NSM Portal, NSM Apps, plus your own pinned sites).
+- **Account containers** (`Personal`, `School`, `Studio`): each has its own cookies and site
+  storage, so two Google or WhatsApp sign-ins can be open side by side. History, bookmarks, top
+  sites and the shield's site switches are shared across containers, and the chosen container is
+  not remembered across restarts.
+- Desktop mode is the default user agent; autoplay and DRM prompts default to on. Widevine on
+  Quest is certified only for Meta's browser, so protected video may still refuse (see below).
+- **Hand gestures** (Quest hand tracking; Cue reads the thumb and the four fingertips):
+  index pinch = click/scroll/drag; middle pinch + flick left/right = previous/next tab, down/up =
+  hide side windows / park behind, double middle pinch = address bar; ring pinch + flick
+  left/right = move window, up = next view; both hands middle pinch = resize and distance;
+  pinky pinch held 1 s with the other fingers open = Vanish (asks before closing it).
+  The distances are first guesses and need tuning on a headset.
+- **Controllers**: stick click = hide/show side windows; A/X tap = address bar, hold = voice;
+  B/Y tap = back, hold = recentre; hold Grip + stick left/right = tabs, up = new tab, down = park
+  (hold 0.9 s = close tab); Grip + trigger = next window slot; Grip + A/X = next view;
+  Grip + B/Y = Vanish (asks before closing). Both grips = resize and distance; opposite grip +
+  trigger on a circle = open it in a side window. The keyboard has `.com`/`.in`/`.org`/`https://`,
+  Paste & Go, Clear and open-tab chips, with a small vibration per key.
 
 ## Why it is built on Wolvic
 
@@ -81,9 +106,13 @@ What it does:
   immersive view is **unverified**.
 - Telemetry is never collected (Cue has no telemetry server), and is stopped during Vanish anyway.
 - Downloads in Vanish ask first and say that the file stays on the headset after Vanish ends.
-- The system clipboard is snapshotted on entering Vanish and scrubbed on exit if modified during Vanish.
-- The URL bar enforces `IME_FLAG_NO_PERSONALIZED_LEARNING` so keyboards do not learn typed queries.
-- Taking the headset off / headset screen sleep (`onStop` when non-interactive) immediately destroys an active Vanish session.
+- Clipboard: when Vanish ends, the clipboard is cleared if it changed during Vanish, or if Android
+  will not let Cue read it at that moment. If the app dies with Vanish open, the next start clears it.
+- The address bar asks keyboards not to learn what is typed (`IME_FLAG_NO_PERSONALIZED_LEARNING`);
+  whether Meta's system keyboard honours that is **unverified**.
+- When the headset screen goes off (taken off, or put to sleep), Vanish ends. **Unverified on a
+  headset**: it depends on Horizon OS sending the screen-off broadcast while Cue is running.
+- Embedded sites never get Storage Access in Vanish.
 - Vanish downloads omit filename logcat lines, omit Android `DownloadManager` database registration, block Unicode BiDi / double-extension Trojan filenames, and require explicit confirmation for executables/APKs.
 - Media is cached in memory only in Vanish; DNS-over-HTTPS is off (the system's, or the VPN's,
   resolver is used); WebRTC shows only the default route.
@@ -102,14 +131,13 @@ What it does not do (say this plainly to anyone):
 
 ## Cue's shield
 
-The same lists and exceptions as desktop Cue (now 10x upgraded across both Desktop and Quest):
-EasyList + EasyPrivacy + a bundled offline danger baseline (`assets/shield/danger-baseline.txt.gz`,
-18,741 active malware, phishing, PUP/scareware, and abuse.ch Feodo Trojan C2 hosts & IPs so cold
-offline launches are protected immediately), refreshed from URLhaus, Feodo C2, PUP, and phishing
-lists every three days with per-feed ETag caching, plus RFC 3492 Punycode mixed-script/skeleton IDN
-homograph phishing detection, `@`-authority credential-spoof blocking, full redirect-chain download
-inspection, Unicode BiDi/RLO and double-extension Trojan executable blocking, and sender-verified
-isolated Vanish warning bypasses. A dangerous page
+The same lists and exceptions as desktop Cue: EasyList + EasyPrivacy, and dangerous sites from
+URLhaus (malware), abuse.ch Feodo Tracker (botnet servers, by IP), the PUP list and the phishing
+list, refreshed every three days. Each list replaces only its own hosts, so a site a list drops is
+unblocked at the next refresh. Until every list has arrived once, a bundled snapshot
+(`assets/shield/danger-baseline.txt.gz`, 18,741 hosts) protects a first launch offline. Cue also
+catches look-alike addresses (Cyrillic or Greek letters posing as a brand, `google.com@other.site`
+links) and disguised downloads (`invoice.pdf.exe`, right-to-left filename tricks). A dangerous page
 gets Cue's warning with Go back / Open it anyway. The site switch in the address bar turns the
 shield off for one site: kept in normal tabs, forgotten when Vanish ends. Google Safe Browsing is
 **not** included: it needs a Google API key and Google's terms, which is Jason's decision.
