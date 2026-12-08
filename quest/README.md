@@ -38,8 +38,9 @@ none of it has been tried by hand on a Quest.**
 **0.3.0 status (8-Dec-2026): built in CI (app run 48053065155, engine run 47630041267; compile check
 48053064860 also green) and signed on the studio Mac (sha256
 173ffc71ee2d6aed79c61f0332635db28a25600cfedea916c23e58023f2d8bf4, certificate 1b8b3b81…edb80).
-Not yet installed: the Quest was not connected over USB. Nothing below has been tried on a
-headset; the fingertip distances (press at 6 mm, release at 18 mm) and the default place are
+Installed on the Quest 3 over USB on 8 Dec (over 0.2.1, data kept). Not yet seen running: the
+headset was off-head in a dark room, so Horizon OS held the launch at its "Finding position in
+room" prompt (screenshot over adb). Nothing below has been tried on a headset; the fingertip distances (press at 6 mm, release at 18 mm) and the default place are
 first guesses to tune by hand.**
 - **Finger-typing keyboard, for sitting up, lying down, or (rarely) standing.** Cue's keyboard is its
   own (Wolvic's, inside the app; Meta's system keyboard is not used by Cue). With hand tracking, a
@@ -193,6 +194,8 @@ build and the Quest app build.
 |---|---|---|
 | Installs (0.1.0, sha256 2f530c61…, Quest 3, Horizon OS UP1A.231005.007.A1, API 34; 7 Dec 2026) | yes | |
 | Installs (0.2.1, sha256 da615d45…; 8 Dec 2026) | yes | |
+| Installs (0.3.0, sha256 173ffc71…; 8 Dec 2026) | yes | |
+| 0.3.0 finger keyboard (poke, Near me lying down, Fit) and bigger bars, seen in the headset | not yet | not yet |
 | Starts: OpenXR, Gecko, tab processes, no crash (launched over adb, headset asleep) | yes | |
 | Pages drawn in the headset: start page, YouTube plays, 7 tabs (screenshots over adb, wear sensor off) | yes | |
 | Netflix, Prime Video (trailer plays), JioHotstar home pages load; signed-in playback | load / not yet | not yet |
