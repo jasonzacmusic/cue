@@ -1,0 +1,736 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: cue <cue@localhost>
+Date: Tue, 8 Dec 2026 18:40:08 +0530
+Subject: [PATCH] Cue: Close on every window, Windows & Vanish menu, plain
+ pointer, easier finger keyboard, v0.3.3
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- ✕ Close is always on the bar, also with one window open.
+- 🗂 Windows: new window, new Vanish window, new Vanish tab, hide or show Vanish, end Vanish.
+  Hidden Vanish keeps running behind the normal windows; headset off or End Vanish ends it.
+- The pointer is a small plain ring by default; Wolvic's big hover circle is an option (More).
+- Keyboard: a typing line under the keys (dots for passwords), presses register 8 mm before
+  the key, let go after 1.4 cm, a held key stays on the key it began on, 70 ms double-press
+  guard, slightly bigger default size.
+---
+ app/build.gradle                              |   2 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  23 +++-
+ .../wolvic/ui/widgets/KeyboardWidget.java     |  81 ++++++++++++-
+ .../wolvic/ui/widgets/TopBarWidget.java       | 111 +++++++++++++++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  82 ++++++++++++-
+ app/src/main/cpp/BrowserWorld.cpp             |  44 ++++++-
+ app/src/main/cpp/BrowserWorld.h               |   1 +
+ app/src/main/res/layout/keyboard.xml          |  18 +++
+ 8 files changed, 343 insertions(+), 19 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index f0e4e9c..e27330f 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.3.2' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.3.3' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index a593ceb..5bdaf6f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -308,7 +308,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mCueScreenOffReceiver = new BroadcastReceiver() {
+             @Override
+             public void onReceive(Context context, Intent intent) {
+-                if (mWindows != null && mWindows.isInPrivateMode()) {
++                if (mWindows != null && mWindows.hasVanish()) {
+                     mWindows.exitPrivateMode();
+                 }
+             }
+@@ -457,6 +457,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         // Windows
+         mWindows = new Windows(this);
++        cueApplyBigPointer();
+         mWindows.setDelegate(new Windows.Delegate() {
+             @Override
+             public void onFocusedWindowChanged(@NonNull WindowWidget aFocusedWindow, @Nullable WindowWidget aPrevFocusedWindow) {
+@@ -643,7 +644,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     protected void onStop() {
+         // Cue Vanish: if the headset screen turns off (taken off head / put to sleep), destroy
+         // Vanish immediately so the next person putting on the headset never sees private tabs.
+-        if (mWindows != null && mWindows.isInPrivateMode()
++        if (mWindows != null && mWindows.hasVanish()
+                 && com.igalia.wolvic.vanish.Vanish.isHeadsetAsleep(this)) {
+             mWindows.exitPrivateMode();
+         }
+@@ -1033,7 +1034,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 "Every Vanish tab closes and nothing from it is kept.",
+                 new String[]{ "Keep Vanish", "Close Vanish" },
+                 (index, isChecked) -> {
+-                    if (index == PromptDialogWidget.POSITIVE && mWindows.isInPrivateMode()) {
++                    if (index == PromptDialogWidget.POSITIVE && mWindows.hasVanish()) {
+                         mWindows.exitPrivateMode();
+                     }
+                 });
+@@ -2203,6 +2204,21 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     }
+ 
+     // Cue: put the touch keyboard where the head is pointing now (works sitting, lying down, on one's side).
++    // Cue: Wolvic's big hover circle is off unless asked for; the choice is kept.
++    public boolean cueIsBigPointer() {
++        return getSharedPreferences("cue_pointer", MODE_PRIVATE).getBoolean("big", false);
++    }
++
++    public void cueSetBigPointer(boolean aBig) {
++        getSharedPreferences("cue_pointer", MODE_PRIVATE).edit().putBoolean("big", aBig).apply();
++        cueApplyBigPointer();
++    }
++
++    private void cueApplyBigPointer() {
++        final boolean big = cueIsBigPointer();
++        queueRunnable(() -> cueSetBigPointerNative(big));
++    }
++
+     public void cueAnchorKeyboard() {
+         queueRunnable(this::cueAnchorKeyboardNative);
+     }
+@@ -2460,6 +2476,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void deleteCallbackNative(long aCallback);
+     private native void setCylinderDensityNative(float aDensity);
+     private native void cueAnchorKeyboardNative();
++    private native void cueSetBigPointerNative(boolean aBig);
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index b27d031..000a9df 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -127,7 +127,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private static final String CUE_KB_PREFS = "cue_touch_keyboard";
+     private static final float CUE_KB_BASE_WIDTH = 0.60f; // metres, at size 1.0
+     private boolean mCueNear = true;
+-    private float mCueSize = 1.0f;
++    private float mCueSize = 1.15f;
+     private float mCueWidth = 1.0f;
+     private float mCueDrop = 0.26f;   // metres below the line of sight
+     private float mCueDistance = 0.42f; // metres in front of the eyes
+@@ -135,6 +135,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private boolean mCueAdjusting = false;
+     private boolean mCueFollow = true; // re-centre in front of you after a change of posture
+     private LinearLayout mCueQuickTypeRow;
++    private TextView mCueTypingPreview;
++    private final Runnable mCueRefreshPreview = this::cueRefreshPreviewNow;
+     private boolean mIsLongPress;
+     private boolean mIsMultiTap;
+     private boolean mIsCapsLock;
+@@ -390,6 +392,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mKeyboardVoiceButton.setOnHoverListener(new ControlButtonHoverListener());
+         mCueQuickTypeScroll = findViewById(R.id.cueQuickTypeScroll);
+         mCueQuickTypeRow = findViewById(R.id.cueQuickTypeRow);
++        mCueTypingPreview = findViewById(R.id.cueTypingPreview);
+         loadCueKeyboardPrefs();
+         populateCueQuickTypeBar();
+         mKeyWidth = getResources().getDimensionPixelSize(R.dimen.keyboard_key_width);
+@@ -542,6 +545,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             // Wolvic's drag bar moves the keyboard relative to the window; near me uses Fit instead.
+             mKeyboardMoveBar.setVisibility(mCueNear ? View.INVISIBLE : View.VISIBLE);
+         }
++        if (mCueTypingPreview != null) {
++            // Near me, the page you are typing into is far away: show the words on the keyboard.
++            mCueTypingPreview.setVisibility(mCueNear ? View.VISIBLE : View.GONE);
++            cueRefreshPreview();
++        }
+     }
+ 
+     private void cueAnchorToHead() {
+@@ -701,6 +709,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         updateSpecialKeyLabels();
+         if (showKeyboard) {
+             populateCueQuickTypeBar();
++            cueRefreshPreview();
+         }
+     }
+ 
+@@ -833,6 +842,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     @Override
+     public void onKey(int primaryCode, int[] keyCodes, boolean hasPopup) {
+         Log.d(LOGTAG, "Keyboard onPress++ " + primaryCode);
++        cueRefreshPreview();
+         switch (primaryCode) {
+             case Keyboard.KEYCODE_MODE_CHANGE:
+                 handleModeChange();
+@@ -884,6 +894,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void onText(CharSequence text) {
++        cueRefreshPreview();
+         if (!mIsLongPress) {
+             handleText(text.toString());
+         }
+@@ -1537,10 +1548,76 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             if (mAudioEngine != null) mAudioEngine.playSound(AudioEngine.Sound.KEYBOARD);
+             mWidgetManager.triggerHapticFeedback(0);
+             onClick.onClick(v);
++            cueRefreshPreview();
+         });
+         return tv;
+     }
+ 
++    // Cue: the typing line. Shown on the keyboard only, never stored, so it is safe in Vanish;
++    // password fields show dots.
++    private void cueRefreshPreview() {
++        if (mCueTypingPreview == null || getHandler() == null) return;
++        getHandler().removeCallbacks(mCueRefreshPreview);
++        getHandler().postDelayed(mCueRefreshPreview, 120);
++    }
++
++    private void cueRefreshPreviewNow() {
++        if (mCueTypingPreview == null) return;
++        final boolean secret = cueIsSecretField();
++        if (mFocusedView instanceof EditText) {
++            cueShowPreview(((EditText) mFocusedView).getText().toString(), secret);
++            return;
++        }
++        final InputConnection connection = mInputConnection;
++        if (connection == null) {
++            cueShowPreview("", secret);
++            return;
++        }
++        postInputCommand(() -> {
++            CharSequence before = null;
++            try {
++                before = connection.getTextBeforeCursor(90, 0);
++            } catch (Exception ignored) {
++            }
++            final String text = before == null ? "" : before.toString();
++            postUICommand(() -> cueShowPreview(text, secret));
++        });
++    }
++
++    private void cueShowPreview(String aText, boolean aSecret) {
++        if (mCueTypingPreview == null) return;
++        String shown = aText.replace('\n', ' ');
++        if (aSecret) {
++            StringBuilder dots = new StringBuilder();
++            for (int i = 0; i < Math.min(aText.length(), 40); i++) dots.append('\u2022');
++            shown = dots.toString();
++        }
++        if (shown.length() > 64) {
++            shown = "\u2026" + shown.substring(shown.length() - 64);
++        }
++        if (shown.isEmpty()) {
++            mCueTypingPreview.setText("Your typing shows here");
++            mCueTypingPreview.setAlpha(0.55f);
++        } else {
++            mCueTypingPreview.setText(shown + "\u258F");
++            mCueTypingPreview.setAlpha(1.0f);
++        }
++    }
++
++    private boolean cueIsSecretField() {
++        if (mEditorInfo == null) return false;
++        int t = mEditorInfo.inputType;
++        int cls = t & android.text.InputType.TYPE_MASK_CLASS;
++        int var = t & android.text.InputType.TYPE_MASK_VARIATION;
++        if (cls == android.text.InputType.TYPE_CLASS_TEXT) {
++            return var == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
++                    || var == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
++                    || var == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
++        }
++        return cls == android.text.InputType.TYPE_CLASS_NUMBER
++                && var == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD;
++    }
++
+     private void populateCueQuickTypeBar() {
+         if (mCueQuickTypeRow == null) return;
+         mCueQuickTypeRow.removeAllViews();
+@@ -1659,7 +1736,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             mCueQuickTypeRow.addView(makeCueChip("◎ Here", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"),
+                     v -> cueAnchorToHead()));
+             mCueQuickTypeRow.addView(makeCueChip("↺ Reset", adj, adjBorder, v -> cueAdjust(() -> {
+-                mCueSize = 1.0f;
++                mCueSize = 1.15f;
+                 mCueWidth = 1.0f;
+                 mCueDrop = 0.26f;
+                 mCueDistance = 0.42f;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 4530530..5380087 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -50,6 +50,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private static final int ROW_HEIGHT_DP = 62;
+     private static final int FOCUSED_HEIGHT_DP = ROW_HEIGHT_DP + 12;
+     private static final int FOCUSED_MORE_HEIGHT_DP = ROW_HEIGHT_DP * 3 + 12;
++    private static final int FOCUSED_WINDOWS_HEIGHT_DP = ROW_HEIGHT_DP * 2 + 12;
+     private static final int WING_WIDTH_DP = 600;
+     private static final int WING_HEIGHT_DP = ROW_HEIGHT_DP + 12;
+     private static final float PILL_TEXT_DP = 17f;
+@@ -82,6 +83,12 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private LinearLayout mMainRow;
+     private LinearLayout mWingRow;
+     private boolean mMoreOpen = false;
++    private boolean mWindowsOpen = false;
++    private LinearLayout mWindowsRow;
++    private TextView mBtnWindows;
++    private TextView mBtnVanishShowHide;
++    private TextView mBtnEndVanishAll;
++    private TextView mBtnBigPointer;
+     private TextView mBtnMore;
+ 
+     private final TextView[] mViewModeBtns = new TextView[5];
+@@ -278,9 +285,11 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+         mMoreRowViews = makeRow();
+         mMoreRowLayout = makeRow();
++        mWindowsRow = makeRow();
+         mMainRow = makeRow();
+         mFocusedRow.addView(mMoreRowViews);
+         mFocusedRow.addView(mMoreRowLayout);
++        mFocusedRow.addView(mWindowsRow);
+         mFocusedRow.addView(mMainRow);
+ 
+         // Main row: the everyday ones.
+@@ -290,6 +299,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 w.addTab(w.getFocusedWindow(), null);
+             }
+         }));
++        mBtnWindows = makePill("🗂 Windows", STYLE_NEUTRAL, 9f, () -> {
++            mWindowsOpen = !mWindowsOpen;
++            if (mWindowsOpen) mMoreOpen = false;
++            mRenderedFocusedMode = null;
++            refreshCockpitState();
++        });
++        mMainRow.addView(mBtnWindows);
+         mBtnWings = makePill("Side windows", STYLE_NEUTRAL, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.toggleSideWings();
+@@ -300,8 +316,9 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             if (w != null) w.toggleFollowMe();
+         });
+         mMainRow.addView(mBtnFollow);
+-        mBtnMore = makePill("☰ Views & more", STYLE_NEUTRAL, 7.5f, () -> {
++        mBtnMore = makePill("☰ More", STYLE_NEUTRAL, 7.5f, () -> {
+             mMoreOpen = !mMoreOpen;
++            if (mMoreOpen) mWindowsOpen = false;
+             mRenderedFocusedMode = null;
+             refreshCockpitState();
+         });
+@@ -311,11 +328,42 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             if (w != null) w.exitPrivateMode();
+         });
+         mMainRow.addView(mBtnEndVanish);
+-        mBtnCloseFocused = makePill("✕ Close window", STYLE_DANGER, 7.5f, () -> {
++        mBtnCloseFocused = makePill("✕ Close", STYLE_DANGER, 6.5f, () -> {
+             if (mDelegate != null) mDelegate.onCloseClicked(TopBarWidget.this);
+         });
+         mMainRow.addView(mBtnCloseFocused);
+ 
++        // Windows & Vanish: one place for normal and Vanish windows, new, hide, show and end.
++        mWindowsRow.addView(makePill("＋ Window", STYLE_ACTIVE_BLUE, 7f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueNewWindow();
++            cueRefreshSoon();
++        }));
++        mWindowsRow.addView(makePill("＋ Vanish window", STYLE_ACTIVE_AMBER, 9f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueNewVanishWindow();
++            cueRefreshSoon();
++        }));
++        mWindowsRow.addView(makePill("＋ Vanish tab", STYLE_ACTIVE_AMBER, 8f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueNewVanishTab();
++            cueRefreshSoon();
++        }));
++        mWindowsRow.addView(makeDivider());
++        mBtnVanishShowHide = makePill("Hide Vanish", STYLE_NEUTRAL, 9f, () -> {
++            Windows w = getWindowsManager();
++            if (w == null) return;
++            if (w.isInPrivateMode()) w.hideVanish(); else w.enterPrivateMode();
++            cueRefreshSoon();
++        });
++        mWindowsRow.addView(mBtnVanishShowHide);
++        mBtnEndVanishAll = makePill("End Vanish", STYLE_DANGER, 7f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.exitPrivateMode();
++            cueRefreshSoon();
++        });
++        mWindowsRow.addView(mBtnEndVanishAll);
++
+         // More, row 1: the five views and the side windows.
+         String[] modeLabels = new String[]{"1 Front", "2 Split", "3 Studio", "4 Cinema", "5 Arc"};
+         for (int i = 0; i < 5; i++) {
+@@ -337,6 +385,15 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         });
+         mMoreRowViews.addView(mBtnLeftWing);
+         mMoreRowViews.addView(mBtnRightWing);
++        mMoreRowViews.addView(makeDivider());
++        mBtnBigPointer = makePill("Big pointer: off", STYLE_NEUTRAL, 8f, () -> {
++            if (getContext() instanceof VRBrowserActivity) {
++                VRBrowserActivity act = (VRBrowserActivity) getContext();
++                act.cueSetBigPointer(!act.cueIsBigPointer());
++                refreshCockpitState();
++            }
++        });
++        mMoreRowViews.addView(mBtnBigPointer);
+ 
+         // More, row 2: move, size, distance, passthrough, help.
+         mMoreRowLayout.addView(makePill("◀", STYLE_NEUTRAL, 7f, () -> {
+@@ -428,6 +485,11 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         if (target == null && w != null) target = w.getFocusedWindow();
+         if (target == null) return;
+         String guide =
++                "THE BAR ABOVE THE WINDOW\n" +
++                "• ✕ Close: closes this window (the last one leaves a fresh home page)\n" +
++                "• 🗂 Windows: new window, new Vanish window, new Vanish tab, hide or show Vanish, end Vanish.\n" +
++                "  Hidden Vanish keeps running until you end it; taking the headset off ends it.\n" +
++                "• ☰ More: views, side windows, size and distance, Big pointer on or off\n\n" +
+                 "BARE HANDS & FINGER GESTURES\n" +
+                 "• Index Pinch: Click, scroll, drag bottom Move bar\n" +
+                 "• Middle-Finger Pinch + Flick L / R: Prev / Next Tab\n" +
+@@ -437,7 +499,8 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 "• Both Hands Middle-Pinch: Stretch to Resize · Push/Pull Distance\n" +
+                 "• Pinky Pinch Hold (1 second, other fingers open): Open Vanish · In Vanish: asks before closing it\n" +
+                 "• Keyboard: press the keys with a fingertip. ⚙ Fit on the keyboard makes it bigger, wider,\n" +
+-                "  raises, moves it nearer or tilts it; ◎ Here brings it in front of you (sitting or lying down)\n\n" +
++                "  raises, moves it nearer or tilts it; ◎ Here brings it in front of you (sitting or lying down).\n" +
++                "  The line under the keys shows what you are typing (dots for passwords).\n\n" +
+                 "1 CONTROLLER (LEFT OR RIGHT)\n" +
+                 "• Click Stick (L3/R3): Hide / Show Side Wings\n" +
+                 "• A / X Tap: Quick URL & Circles · Hold: Voice Search\n" +
+@@ -450,6 +513,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         target.showAlert("Cue Quest Controls & Gestures", guide, null);
+     }
+ 
++    private void cueRefreshSoon() {
++        postDelayed(() -> {
++            mRenderedFocusedMode = null;
++            refreshCockpitState();
++        }, 150);
++    }
++
+     public void refreshCockpitState() {
+         if (mRootShell == null) return;
+         Windows windows = getWindowsManager();
+@@ -467,10 +537,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+ 
+             mMoreRowViews.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
+             mMoreRowLayout.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
+-            mBtnMore.setText(mMoreOpen ? "▾ Less" : "☰ Views & more");
++            mWindowsRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
++            mBtnMore.setText(mMoreOpen ? "▾ Less" : "☰ More");
+             stylePill(mBtnMore, mMoreOpen ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+             mWidgetPlacement.width = isFocused ? FOCUSED_WIDTH_DP : WING_WIDTH_DP;
+-            mWidgetPlacement.height = isFocused ? (mMoreOpen ? FOCUSED_MORE_HEIGHT_DP : FOCUSED_HEIGHT_DP) : WING_HEIGHT_DP;
++            mWidgetPlacement.height = isFocused
++                    ? (mMoreOpen ? FOCUSED_MORE_HEIGHT_DP : (mWindowsOpen ? FOCUSED_WINDOWS_HEIGHT_DP : FOCUSED_HEIGHT_DP))
++                    : WING_HEIGHT_DP;
+             mWidgetPlacement.worldWidth = mWidgetPlacement.width * WidgetPlacement.worldToDpRatio(getContext());
+             if (mWidgetAdded) {
+                 mWidgetManager.updateWidget(TopBarWidget.this);
+@@ -536,7 +609,33 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             }
+ 
+             mBtnEndVanish.setVisibility(isVanish ? View.VISIBLE : View.GONE);
+-            mBtnCloseFocused.setVisibility(windows.getCurrentWindows().size() > 1 ? View.VISIBLE : View.GONE);
++            // Cue: Close is always there. Closing the last normal window leaves a fresh home page;
++            // closing the last Vanish window ends Vanish.
++            mBtnCloseFocused.setVisibility(View.VISIBLE);
++
++            boolean anyVanish = windows.hasVanish();
++            boolean vanishHidden = anyVanish && !isVanish;
++            mBtnVanishShowHide.setVisibility(anyVanish ? View.VISIBLE : View.GONE);
++            mBtnVanishShowHide.setText(isVanish
++                    ? "↩ Hide Vanish, show normal"
++                    : "🕶 Show Vanish (" + windows.getVanishWindowCount() + ")");
++            stylePill(mBtnVanishShowHide, isVanish ? STYLE_NEUTRAL : STYLE_ACTIVE_AMBER);
++            mBtnEndVanishAll.setVisibility(anyVanish ? View.VISIBLE : View.GONE);
++            if (mWindowsOpen) {
++                mBtnWindows.setText("▾ Windows");
++                stylePill(mBtnWindows, STYLE_ACTIVE_BLUE);
++            } else if (vanishHidden) {
++                mBtnWindows.setText("🗂 Windows 🕶");
++                stylePill(mBtnWindows, STYLE_ACTIVE_AMBER);
++            } else {
++                mBtnWindows.setText("🗂 Windows");
++                stylePill(mBtnWindows, STYLE_NEUTRAL);
++            }
++            if (getContext() instanceof VRBrowserActivity) {
++                boolean big = ((VRBrowserActivity) getContext()).cueIsBigPointer();
++                mBtnBigPointer.setText(big ? "Big pointer: on" : "Big pointer: off");
++                stylePill(mBtnBigPointer, big ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
++            }
+         } else if (mAttachedWindow != null) {
+             Windows.WindowPlacement p = mAttachedWindow.getWindowPlacement();
+             mWingBtnToCenter.setVisibility(p == Windows.WindowPlacement.FRONT ? View.GONE : View.VISIBLE);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 617a59a..7350e59 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -718,6 +718,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         if (mPrivateMode) {
+             return;
+         }
++        if (!mPrivateWindows.isEmpty()) {
++            // Cue: Vanish is already running behind the normal windows; just bring it forward.
++            enterPrivateView();
++            return;
++        }
+         // Cue: with "Require a VPN for Vanish" on, no Vanish page is created unless Cue's own
+         // network is a VPN at this moment.
+         if (SettingsStore.getInstance(mContext).isVanishVpnRequired() && !VanishVpn.cueIsOnVpn(mContext)) {
+@@ -733,7 +738,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         TelemetryService.stop();
+         if (SettingsStore.getInstance(mContext).isVanishVpnRequired()) {
+             VanishVpn.watch(mContext, () -> {
+-                if (!mPrivateMode) return;
++                if (!hasVanish()) return;
+                 exitPrivateMode();
+                 if (mFocusedWindow != null) {
+                     mFocusedWindow.showAlert(mContext.getString(R.string.vanish_vpn_lost_title),
+@@ -742,6 +747,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             });
+         }
+ 
++        enterPrivateView();
++    }
++
++    private void enterPrivateView() {
++        mPrivateMode = true;
+         if (mFocusedWindow != null) {
+             mRegularWindowPlacement = mFocusedWindow.getWindowPlacement();
+             // Make sure we close the library before entering private mode. Otherwise we would
+@@ -787,12 +797,79 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+      */
+     public void exitPrivateMode() {
+         if (!mPrivateMode) {
++            if (!mPrivateWindows.isEmpty()) {
++                // Cue: Vanish was hidden behind the normal windows; end it all the same.
++                endVanish();
++                updateViews();
++            }
+             return;
+         }
+         leavePrivateView();
+         endVanish();
+     }
+ 
++    /** Cue: true while any Vanish window exists, shown or hidden. */
++    public boolean hasVanish() {
++        return mPrivateMode || !mPrivateWindows.isEmpty();
++    }
++
++    public int getVanishWindowCount() {
++        return mPrivateWindows.size();
++    }
++
++    public int getNormalWindowCount() {
++        return mRegularWindows.size();
++    }
++
++    /** Cue: back to the normal windows; the Vanish ones keep running, unseen, until ended. */
++    public void hideVanish() {
++        if (mPrivateMode) {
++            leavePrivateView();
++        }
++    }
++
++    /** Cue: a new window in whichever set is in front (normal or Vanish). */
++    public void cueNewWindow() {
++        WindowWidget window = addWindow();
++        if (window != null) {
++            window.loadHome();
++        } else if (mFocusedWindow != null) {
++            mFocusedWindow.showAlert("Five windows is the limit",
++                    "Close a window first, then make a new one.", null);
++        }
++    }
++
++    public void cueNewNormalWindow() {
++        if (mPrivateMode) {
++            leavePrivateView();
++        }
++        cueNewWindow();
++    }
++
++    public void cueNewVanishWindow() {
++        if (!mPrivateMode) {
++            boolean existed = !mPrivateWindows.isEmpty();
++            enterPrivateMode();
++            if (!mPrivateMode || !existed) {
++                return; // refused (VPN rule), or entering made its first Vanish window already
++            }
++        }
++        cueNewWindow();
++    }
++
++    public void cueNewVanishTab() {
++        if (!mPrivateMode) {
++            boolean existed = !mPrivateWindows.isEmpty();
++            enterPrivateMode();
++            if (!mPrivateMode || !existed) {
++                return; // a fresh Vanish window already opens on a new tab
++            }
++        }
++        if (mFocusedWindow != null) {
++            addTab(mFocusedWindow, null);
++        }
++    }
++
+     private void endVanish() {
+         mParkedPrivateSessions.clear();
+         for (WindowWidget window : new ArrayList<>(mPrivateWindows)) {
+@@ -810,6 +887,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     private void leavePrivateView() {
++        if (!mPrivateMode) {
++            return;
++        }
+         mPrivateMode = false;
+ 
+         if (mFocusedWindow != null) {
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 0fa3c7d..eb9e175 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -296,6 +296,9 @@ struct BrowserWorld::State {
+   std::array<bool, 4> cuePokeNear{};
+   std::array<bool, 4> cuePokeDown{};
+   std::array<bool, 4> cuePokeArmed{};
++  std::array<vrb::Vector, 4> cuePokeLockStart{};
++  std::array<double, 4> cuePokeLastPress{};
++  bool cueBigPointer = false;
+   vrb::Matrix cueKeyboardAnchor = vrb::Matrix::Identity();
+   bool cueKeyboardAnchored = false;
+   double cueKeyboardAwaySince = -1.0;
+@@ -1044,16 +1047,25 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+             float dist = 0.0f;
+             if (kb->TestControllerIntersection(probeStart, probeDir, result, normal, false, inside, dist) && inside) {
+               const float signedDist = dist - kProbe; // > 0: in front of the keys; < 0: pushed through
+-              if (signedDist < 0.06f && signedDist > -0.05f) {
++              if (signedDist < 0.08f && signedDist > -0.08f) {
+                 pokeNear = true;
++                const double now = context->GetTimestamp();
+                 if (cuePokeDown[ci]) {
+-                  pokeDown = signedDist < 0.018f;
++                  // Lifting the finger 1.4 cm lets go, so the next key comes quickly.
++                  pokeDown = signedDist < 0.014f;
+                 } else {
+-                  pokeDown = cuePokeArmed[ci] && signedDist < 0.006f;
++                  // The tip joint sits under the nail; 8 mm in front is the pad touching the key.
++                  // A new press waits 70 ms after the last one so tracking jitter cannot double a letter.
++                  pokeDown = cuePokeArmed[ci] && signedDist < 0.008f && (now - cuePokeLastPress[ci]) > 0.07;
++                  if (pokeDown) {
++                    cuePokeLastPress[ci] = now;
++                    cuePokeLockStart[ci] = probeStart;
++                  }
+                 }
+                 // A press only starts from in front of the keys, never from a hand coming up behind them.
+-                pokeArmed = pokeDown || signedDist >= 0.006f || cuePokeArmed[ci];
+-                start = probeStart;
++                pokeArmed = pokeDown || signedDist >= 0.008f || cuePokeArmed[ci];
++                // While a key is held, the finger may drift sideways: the press stays on the key it began on.
++                start = (cuePokeDown[ci] || pokeDown) ? cuePokeLockStart[ci] : probeStart;
+                 direction = probeDir;
+               }
+             }
+@@ -1063,6 +1075,10 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       if (pokeNear || cuePokeDown[ci]) {
+         wasPressed = cuePokeDown[ci];
+         pressed = pokeDown;
++        if (!pokeNear && cuePokeDown[ci]) {
++          // Released by leaving the keys: let go on the key the press began on.
++          start = cuePokeLockStart[ci];
++        }
+       }
+       cuePokeNear[ci] = pokeNear;
+       cuePokeDown[ci] = pokeDown;
+@@ -1143,7 +1159,12 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+         controller.pointer->SetTransform(reorient.AfineInverse().PostMultiply(translation).PostMultiply(localRotation));
+ 
+         const float scale = (hitPoint - device->GetHeadTransform().MultiplyPosition(vrb::Vector(0.0f, 0.0f, 0.0f))).Magnitude();
+-        controller.pointer->SetScale(scale + kPointerSize - controller.selectFactor * kPointerSize);
++        // Cue: a plain, small pointer by default; Wolvic's big hover circle hid the keys.
++        if (cueBigPointer) {
++          controller.pointer->SetScale(scale + kPointerSize - controller.selectFactor * kPointerSize);
++        } else {
++          controller.pointer->SetScale(scale * (1.0f - 0.3f * controller.selectFactor));
++        }
+         if (controller.selectFactor >= device->GetSelectThreshold(controller.index))
+           controller.pointer->SetPointerColor(kPointerColorSelected);
+         else
+@@ -2441,6 +2462,12 @@ BrowserWorld::RecenterUIYaw(const YawTarget aTarget) {
+   UpdateVisibleWidgets();
+ }
+ 
++void
++BrowserWorld::CueSetBigPointer(bool aBig) {
++  ASSERT_ON_RENDER_THREAD();
++  m.cueBigPointer = aBig;
++}
++
+ void
+ BrowserWorld::CueAnchorKeyboard() {
+   ASSERT_ON_RENDER_THREAD();
+@@ -2929,6 +2956,11 @@ JNI_METHOD(void, recenterUIYawNative)
+   crow::BrowserWorld::Instance().RecenterUIYaw(value);
+ }
+ 
++JNI_METHOD(void, cueSetBigPointerNative)
++(JNIEnv*, jobject, jboolean aBig) {
++  crow::BrowserWorld::Instance().CueSetBigPointer(aBig);
++}
++
+ JNI_METHOD(void, cueAnchorKeyboardNative)
+ (JNIEnv*, jobject) {
+   crow::BrowserWorld::Instance().CueAnchorKeyboard();
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index fc56a9c..c02b083 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -75,6 +75,7 @@ public:
+   void RecenterUIYaw(const YawTarget aTarget);
+   void SetCylinderDensity(const float aDensity);
+   void CueAnchorKeyboard();
++  void CueSetBigPointer(bool aBig);
+   enum class WebXRInterstialState { FORCED, ALLOW_DISMISS, HIDDEN };
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
+   void SetIsServo(const bool aIsServo);
+diff --git a/app/src/main/res/layout/keyboard.xml b/app/src/main/res/layout/keyboard.xml
+index c792fab..200977d 100644
+--- a/app/src/main/res/layout/keyboard.xml
++++ b/app/src/main/res/layout/keyboard.xml
+@@ -138,6 +138,24 @@
+                 android:radius="4dp" />
+         </FrameLayout>
+ 
++        <TextView
++            android:id="@+id/cueTypingPreview"
++            android:layout_width="match_parent"
++            android:layout_height="@dimen/keyboard_move_bar_height"
++            android:layout_below="@id/keyboardLayout"
++            android:layout_marginStart="60dp"
++            android:layout_marginEnd="60dp"
++            android:layout_marginTop="2dp"
++            android:paddingStart="16dp"
++            android:paddingEnd="16dp"
++            android:gravity="center_vertical|start"
++            android:singleLine="true"
++            android:ellipsize="start"
++            android:textSize="22sp"
++            android:textColor="#FFFFFFFF"
++            android:background="@drawable/dialog_background"
++            android:visibility="gone" />
++
+         <HorizontalScrollView
+             android:id="@+id/cueQuickTypeScroll"
+             android:layout_width="match_parent"
+-- 
+2.50.1 (Apple Git-155)
+
