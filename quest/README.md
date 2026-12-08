@@ -191,6 +191,18 @@ build and the Quest app build.
 
 ## Video and immersive
 
+- **VR or Screen (0.3.2)**: point at any big video and a small chooser appears on it.
+  `◎ VR` makes the video full screen, where Cue's video bar takes you inside (180, 360, 3D);
+  the picture then wraps around you and stays put. `▣ Screen` keeps it on a flat panel that
+  Cue's window handles and views move nearer, further, sideways, bigger or smaller, and reshapes a
+  VR video so it looks natural there: it shows the part of the 180/360 picture you are looking at,
+  drag to look around, `−`/`+` or two fingers to zoom, `Centre` to reset. Shapes: Flat,
+  3D side by side, 180, 180 3D, 360, 360 3D (top-bottom), guessed from the picture's shape and the
+  page's words, always changeable. It is `quest/shield/src/vrscreen.js`, shipped inside Cue's
+  shield extension, so it also works in Vanish and nothing leaves the page. A site that serves
+  its video from another address without allowing it (no CORS) cannot be reshaped; Screen says so
+  and offers VR. Checked on a desktop browser with a marked 360 test video (8-Dec-2026);
+  **not yet tried on a headset**.
 - Flat video and full screen: Gecko, as in Wolvic.
 - WebXR and 180°/360° (mono and stereo): Wolvic's immersive mode. Leaving it: the Quest's menu
   button, which returns to the browser window.

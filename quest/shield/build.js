@@ -59,11 +59,15 @@ fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({
   permissions: ['webRequest', 'webRequestBlocking', 'webNavigation', 'tabs', 'storage', 'nativeMessaging', 'geckoViewAddons',
     'http://*/*', 'https://*/*', 'https://malware-filter.gitlab.io/*', 'https://feodotracker.abuse.ch/*'],
   background: { scripts: ['background.js'] },
-  content_scripts: [{ matches: ['http://*/*', 'https://*/*'], js: ['content.js'], run_at: 'document_start', all_frames: true, match_about_blank: true }],
+  content_scripts: [
+    { matches: ['http://*/*', 'https://*/*'], js: ['content.js'], run_at: 'document_start', all_frames: true, match_about_blank: true },
+    // VR or Screen for any video: the top page only, once the page is ready.
+    { matches: ['http://*/*', 'https://*/*'], js: ['vrscreen.js'], run_at: 'document_idle', all_frames: false },
+  ],
   web_accessible_resources: ['blocked.html', 'blocked.css', 'blocked.js'],
 }, null, 2));
 
-for (const f of ['blocked.html', 'blocked.css', 'blocked.js']) fs.copyFileSync(path.join(__dirname, 'src', f), path.join(out, f));
+for (const f of ['blocked.html', 'blocked.css', 'blocked.js', 'vrscreen.js']) fs.copyFileSync(path.join(__dirname, 'src', f), path.join(out, f));
 for (const name of ['background', 'content']) {
   esbuild.buildSync({ entryPoints: [path.join(__dirname, 'src', `${name}.js`)], bundle: true, format: 'iife', target: 'firefox115', outfile: path.join(out, `${name}.js`), legalComments: 'inline', logLevel: 'warning' });
 }
