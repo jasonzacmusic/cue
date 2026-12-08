@@ -4,12 +4,14 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
-**Status (8-Dec-2026): 0.2.1 is built in CI and not yet signed. No 0.2.x has been installed on a
-headset. Everything in the feature list below is in the code and compiles, but none of it has
-been tried on a Quest. Only 0.1.0 has ever been installed (7 Dec), and it was not confirmed to open.**
+**Status (8-Dec-2026): 0.2.1 is signed and installed on the Quest 3. It starts cleanly (OpenXR,
+hand tracking, Gecko and its tab processes up, no crash), checked with the headset asleep, so
+nothing has been looked at in the headset yet. The feature list below is in the code and compiles;
+none of it has been tried by hand on a Quest.**
 
-- 0.2.1: patch 0012 fixes what an independent review of 0.2.0 found (below). The app run and the
-  signed APK's sha256 are recorded here once the studio Mac signs it.
+- 0.2.1: patch 0012 fixes what an independent review of 0.2.0 found (below). App run 48034573322
+  (engine run 47630041267, head a195200). Signed APK sha256
+  da615d45bfe0f7e6f646759601c27575a9d7566f0e744d9d67da1aec12fa7a1a. Installed on the Quest 3 on 8 Dec.
 - 0.2.0 (superseded, do not install): GeckoView 153.8.0esr, engine run 47630041267 (engine zip
   sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba), app run 48008539303,
   signed APK sha256 6a65db440a52b512ffaa7a32db8809e32682d271aeaf4ccc5dba461b511ee23f.
@@ -160,7 +162,9 @@ build and the Quest app build.
 | Check | Normal | Vanish |
 |---|---|---|
 | Installs (0.1.0, sha256 2f530c61…, Quest 3, Horizon OS UP1A.231005.007.A1, API 34; 7 Dec 2026) | yes | |
-| Opens from Library > Unknown Sources | not yet | |
+| Installs (0.2.1, sha256 da615d45…; 8 Dec 2026) | yes | |
+| Starts: OpenXR, Gecko, tab processes, no crash (launched over adb, headset asleep) | yes | |
+| Opens from Library > Unknown Sources, page visible in the headset | not yet | |
 | Trace test (`test/device-test.sh trace`), after closing | not yet (control) | not yet |
 | ... after a forced stop and after a restart of the headset | | not yet |
 | Second headset user sees nothing | | not yet |
