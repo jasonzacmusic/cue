@@ -12,6 +12,9 @@
   let host = '';
   try { host = web ? new URL(site).hostname.replace(/^www\./, '') : ''; } catch {}
   const name = host || 'this site';
+  // localhost and this computer's own addresses are never "a site that is down": they are a
+  // program on this computer (often an AI agent's preview) that is not running any more.
+  const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0)$/i.test(host) || /\.localhost$/i.test(host);
 
   // Chromium's certificate errors are -200 to -299. Cue never lets a page past one.
   const cert = (code <= -200 && code >= -299) || /CERT|SSL/.test(why);
@@ -21,7 +24,9 @@
   const reason =
     has([-106, -21], /INTERNET_DISCONNECTED|NETWORK_CHANGED/) ? ['This computer is not connected to the internet.', 'Check the Wi-Fi or the cable, then try again.']
       : has([-105, -137, -800], /NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED/) ? [`The address ${name} could not be found.`, 'Check the spelling. If it is right, the site may have moved or closed, or the internet here may be having trouble.']
-        : has([-102, -104], /CONNECTION_REFUSED|CONNECTION_FAILED/) ? [`${name} refused the connection.`, 'The site may be down for a while. Try again in a few minutes.']
+        : has([-102, -104], /CONNECTION_REFUSED|CONNECTION_FAILED/) ? (local
+          ? ['Nothing is running at this address on this computer.', 'A program on this computer was meant to serve this page, often an AI agent\'s preview, and it has stopped. Ask the agent to start its preview again, then press Try again.']
+          : [`${name} refused the connection.`, 'The site may be down for a while. Try again in a few minutes.'])
           : has([-7, -118], /TIMED_OUT/) ? [`${name} took too long to answer.`, 'The site may be busy, or the internet here may be slow. Try again in a moment.']
             : has([-100, -101, -324], /CONNECTION_CLOSED|CONNECTION_RESET|EMPTY_RESPONSE/) ? [`${name} stopped answering part-way.`, 'Try again. If it keeps happening, the site may be having trouble.']
               : has([-109, -130], /ADDRESS_UNREACHABLE|PROXY/) ? [`Cue could not find a way through to ${name}.`, 'The network here may be blocking it. Try again, or try another network.']
