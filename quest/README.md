@@ -7,8 +7,10 @@ Mac, Windows and Linux.
 **Status (6-Dec-2026): built and tested on the Mac and in CI; not yet tested on a headset.**
 
 Current build: Cue for Quest 0.2.0 on GeckoView 153.8.0esr (engine run 47630041267, engine zip
-sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba).
-Certificate SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
+sha256 ed6ab8e4c836bc4050ed1b806dd54428ccd430363b5e2d1cb807d9781c8a73ba; app run 48008539303).
+Signed APK sha256 6a65db440a52b512ffaa7a32db8809e32682d271aeaf4ccc5dba461b511ee23f
+(audit copy 9428afbb65176d0b42ef096440ddaeaf3f5b76d7228e079525e38dfc6fbb1628), certificate
+SHA-256 1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80.
 Nothing below the "Proven on a headset" line has been checked on a real Quest yet.
 
 ## Spatial Multi-View, Cue Circles, Gestures & Controller Chords (0.2.0)
