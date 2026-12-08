@@ -666,9 +666,15 @@ function sessionFor(identity) {
   });
 
   ses.on('will-download', (_e, item, fromWc) => {
-    const bad = shield && settings().warnDangerous !== false && shield.verdict(item.getURL());
+    const chain = [...(typeof item.getURLChain === 'function' ? item.getURLChain() : []), item.getURL()].filter(Boolean);
+    const threat = shield && settings().warnDangerous !== false && shield.downloadThreat(item.getFilename(), chain);
     const forAgent = identity !== 'vanish' ? takeAgentDownload(item, fromWc) : null;
-    if (bad) { item.cancel(); if (forAgent) forAgent.fail(`Cue stopped that download: ${shield.hostOf(item.getURL())} is reported for ${bad}.`); tell(`Cue stopped a download from ${shield.hostOf(item.getURL())}. That site is reported for ${bad}.`); return; }
+    if (threat) {
+      item.cancel();
+      if (forAgent) forAgent.fail(`Cue stopped that download: ${threat.reason}.`);
+      tell(`Cue stopped a dangerous download (${item.getFilename()}): ${threat.reason}.`);
+      return;
+    }
     // An agent's download goes to Downloads/Cue Agents, with no save dialog (cue_download).
     const dir = forAgent ? agentDownloadDir() : app.getPath('downloads');
     let name = item.getFilename(); let file = path.join(dir, name); let n = 1;
@@ -1836,7 +1842,16 @@ function protectPage(wc, t, note) {
     // A web page may not send itself (or a frame) to one of Cue's own pages or a file on this
     // computer. Cue still opens those itself; this only stops a page from doing it.
     if (isMain ? refuseOpen(url, wc.getURL()) : /^(cue|file):/i.test(String(url)) && !/^cue:/i.test(wc.getURL())) { e.preventDefault(); if (note) note(`page tried to open ${String(url).slice(0, 80)}`); return; }
-    if (!isMain) return;
+    if (!isMain) {
+      if (shield && settings().warnDangerous !== false && /^https?:/i.test(String(url || ''))) {
+        const okSet = inVanish ? vanishDangerOk : dangerOk;
+        if (!okSet.has(shield.hostOf(url)) && shield.verdict(url)) {
+          e.preventDefault();
+          if (note) note(`dangerous frame ${url}`);
+        }
+      }
+      return;
+    }
     if (queueMode && t.id === programId && t.host === 'stage' && /^https?:/.test(url)
         && /^https?:/.test(t.url) && safeOrigin(url) !== safeOrigin(t.url)) {
       e.preventDefault();

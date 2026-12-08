@@ -21,22 +21,23 @@ async function desktop() {
   fs.writeFileSync(path.join(dir, 'shield.json'), JSON.stringify({ dangerAt: Date.now(), engineAt: Date.now() }));
   const shield = createShield({ dir, fetchImpl: () => Promise.reject(new Error('offline test')), log: () => {} });
   await shield.start({});
-  const decide = (c) => (c.danger ? shield.verdict(c.url) : shield.matches(c.url, c.page, c.type) ? 'block' : 'allow');
+  const decide = (c) => (c.danger ? shield.verdict(c.url) : (shield.verdict(c.url) || shield.matches(c.url, c.page, c.type)) ? 'block' : 'allow');
   const allowed = () => { shield.setAllowed([F.allowSite.host]); const r = shield.matches(F.allowSite.url, F.allowSite.page, F.allowSite.type); shield.setAllowed([]); return r ? 'block' : 'allow'; };
-  return { decide, allowed };
+  return { decide, allowed, shield };
 }
 
 async function quest() {
   const dist = path.join(__dirname, '../quest/shield/dist');
   if (!fs.existsSync(path.join(dist, 'background.js'))) throw new Error('Build the Quest shield first: cd quest/shield && npm ci && npm run build');
   let onBefore = null;
+  let onMessage = null;
   const portListeners = [];
   const store = { dangerHosts: F.danger.map((d) => [d.host, d.kind]), dangerAt: Date.now() };
   const browser = {
     runtime: {
       getURL: (p) => `moz-extension://cue/${p}`,
       connectNative: () => ({ onMessage: { addListener: (fn) => portListeners.push(fn) } }),
-      onMessage: { addListener() {}, removeListener() {} },
+      onMessage: { addListener(fn) { onMessage = fn; }, removeListener() {} },
     },
     webRequest: {
       onBeforeRequest: { addListener: (fn) => { onBefore = fn; }, removeListener() {} },
@@ -52,7 +53,11 @@ async function quest() {
     fetch: async (url) => {
       if (String(url).startsWith('moz-extension://cue/')) {
         const buf = fs.readFileSync(path.join(dist, String(url).slice('moz-extension://cue/'.length)));
-        return { ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+        return {
+          ok: true, status: 200,
+          text: async () => buf.toString('utf8'),
+          arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+        };
       }
       throw new Error('offline test');
     },
@@ -74,7 +79,7 @@ async function quest() {
     if (c.danger) { const m = /blocked\.html#(.*)$/.exec(r.redirectUrl || ''); return m ? JSON.parse(decodeURIComponent(m[1])).kind : null; }
     return r.cancel || r.redirectUrl ? 'block' : 'allow';
   };
-  return { decide, send };
+  return { decide, send, pass: (url, senderUrl, incognito) => onMessage({ action: 'cueShieldPass', url }, { url: senderUrl, tab: { incognito } }) };
 }
 
 (async () => {
@@ -100,6 +105,28 @@ async function quest() {
   check('quest: a choice made in Vanish does not reach normal tabs', q.decide(a, false) === 'block');
   q.send({ type: 'vanishEnded' });
   check('quest: ending Vanish forgets its choices', q.decide(a, true) === 'block');
+
+  // Trojan download disguises and cold-start baseline protection.
+  check('desktop: double-extension Trojan download is caught', !!d.shield.downloadThreat('Statement_Dec.pdf.exe', ['https://cdn.example.com/a']));
+  check('desktop: right-to-left override Trojan filename is caught', !!d.shield.downloadThreat('photo_\u202Egnp.apk', ['https://cdn.example.com/b']));
+  check('desktop: redirect chain through a malware host is caught', !!d.shield.downloadThreat('setup.zip', ['https://short.example.com/1', 'https://cue-shield-test-malware.invalid/drop.zip']));
+  check('desktop: ordinary PDF download is untouched', !d.shield.downloadThreat('Lesson-Notes.pdf', ['https://learning-portal.nathanielschool.com/Lesson-Notes.pdf']));
+
+  // Vanish warning bypass isolation on Quest: forged sender refused, Vanish bypass never reaches normal tabs, wiped on vanishEnded.
+  const malCase = { url: 'https://cue-shield-test-malware.invalid/download', page: 'https://cue-shield-test-malware.invalid/download', type: 'main_frame', danger: 'malware' };
+  await q.pass(malCase.url, 'https://evil.example.com/', true);
+  check('quest: forged cueShieldPass from a web page is refused', q.decide(malCase, true) === 'malware');
+  await q.pass(malCase.url, 'moz-extension://cue/blocked.html#x', true);
+  check('quest: clicking Open anyway in Vanish allows it in Vanish only', q.decide(malCase, true) === null && q.decide(malCase, false) === 'malware');
+  q.send({ type: 'vanishEnded' });
+  check('quest: ending Vanish forgets bypassed warnings too', q.decide(malCase, true) === 'malware');
+
+  // Cold-start baseline check (no danger-hosts.txt on disk yet).
+  const coldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-shield-cold-'));
+  const cold = createShield({ dir: coldDir, fetchImpl: () => Promise.reject(new Error('offline')), log: () => {} });
+  await cold.start({});
+  check('desktop: cold offline launch carries bundled baseline threats (>10,000 hosts)', cold.status().dangerous > 10000, cold.status().dangerous);
+
   const failed = results.filter((x) => !x).length;
   console.log(`[shield-parity] ${results.length - failed}/${results.length} passed`);
   process.exit(failed ? 1 : 0);
