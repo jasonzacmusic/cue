@@ -13,12 +13,12 @@ Prepared for **Nathaniel School of Music** (`music@nathanielschool.com`, Meta De
 | **Meta Developer Dashboard URL** | `https://developers.meta.com/vr/manage/applications/1534659363060448/` |
 | **Meta Organization** | Nathaniel School of Music (`1528135090379542`) |
 | **Package ID** | `com.nathanielschool.cue.quest` |
-| **Version Name** | `0.4.0` (`versionCode = 203441357`, built on Wolvic 1.11 + GeckoView) |
+| **Version Name** | `0.5.0` (`versionCode = 203441848`, Meta Build ID `1535121776347540`, built on Wolvic 1.11 + GeckoView) |
 | **Target / Min SDK** | `targetSdk = 34`, `minSdk = 26` |
 | **ABI** | `arm64-v8a` |
 | **Supported Headsets** | Meta Quest 2, Meta Quest Pro, Meta Quest 3, Meta Quest 3S (`quest2\|questpro\|quest3\|quest3s`) |
 | **Signing Certificate SHA-256** | `1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80` (`~/.nsm-keys/cue-quest-android.jks`, macOS Keychain: `Cue Quest Android signing key`) |
-| **Meta Store APK (entitlement-enabled, local)** | `build/quest/out/Cue-quest-MetaStore-v0.4.0.apk` (SHA-256 `a0ace0de…66361`) |
+| **Meta Store APK (uploaded to `LIVE`)** | `build/quest/out/Cue-quest-MetaStore-v0.5.0.apk` (Meta Build ID `1535121776347540`, IARC Cert `0685f230-1763-8d0d-8520-3fd6c89b7ce2`) |
 | **Privacy Policy URL** | `https://labs.nathanielschool.com/privacy` |
 | **Website / Support URL** | `https://labs.nathanielschool.com/products/cue` |
 | **Support Email** | `music@nathanielschool.com` |

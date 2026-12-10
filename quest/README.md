@@ -34,6 +34,19 @@ none of it has been tried by hand on a Quest.**
 - **Shield**: a host a list drops (cleaned up or a false alarm) stops being blocked at the next
   refresh; 0.2.0 kept every host forever. A malformed link no longer makes the shield throw.
 
+### What 0.5.0 adds (patch 0018 + upgraded `vrscreen.js` — Pro VR Cinema, MR Chroma-Key, Ceiling Mode & Mute All)
+- **Pro VR Cinema & MR Entertainment Engine (`quest/shield/src/vrscreen.js`, 100% local & Vanish-safe):**
+  - **10 GPU projections** in one WebGL shader: Flat, 3D SBS, 3D TB, `180°`, `180° 3D`, `360°`, `360° 3D`, **Fisheye `180°`** (`MKX200`/`VRCA220`), **Fisheye `180° 3D`**, and **YouTube EAC `360°`**.
+  - **Optical Comfort drawer (`⚙ Optics`, HereSphere-inspired):** 1-tap `🛏 Lying Down` (`+38°` overhead tilt), Pitch/Tilt (`−80°` to `+80°`), Lens/Barrel Scale (`0.75×`–`1.30×`), Eye Swap (`L ↔ R`), Stereo Horizontal Shift, and Brightness/Contrast/Saturation sliders.
+  - **Mixed Reality Passthrough Keying (`🎭 MR Key`, DeoVR-inspired):** Real-time GLSL Green Screen, Blue Screen, Black Luma, and Alpha-Packed (Right-Half Alpha) transparency with Threshold, Softness, and Despill sliders so video subjects appear in Quest 3 passthrough.
+  - **Open `deovr.json` auto-detection:** Reads `<link rel="deovr">` and DeoVR JSON metadata (`screenType`, `stereoMode`, `is3d`) to auto-select the right VR projection.
+  - **Playback Power Tools (`⏱ Loop/Speed`):** A–B Loop (`Set A` / `Set B` / `Clear Loop`), Speed (`0.5×`–`2×`), `−10s`/`+10s` skip, and Mute.
+- **Beyond-Browser Spatial Cockpit Controls (Patch `0018`):**
+  - **1-tap `🛏 Lying` Ceiling Tilt** in `☰ More` tilts the entire browser rig `+36°` overhead for effortless browsing/cinema flat on your back in bed.
+  - **1-tap `🔊 Mute` / `🔇 Muted`** browser-wide mute across all open tabs and windows (both normal and Vanish).
+  - Removed unused `oculus.software.eye_tracking` `<uses-feature>` (`tools:node="remove"`), passing Meta's `ovr-platform-util` validation cleanly.
+- **Status (10-Dec-2026):** `test:shield` 75/75 passed; Meta Store APK (`versionCode 203441848`, App ID `1534659363060448`) uploaded to Meta Horizon Store `LIVE` channel (`Build ID 1535121776347540`); sideload APK (`versionCode 203441851`) installed and smoke-tested live on Quest 3 (`pid 15487`, zero crashes).
+
 ### What 0.4.0 adds (patch 0017 — Meta Horizon Store VRC compliance & Pro Tabs/Windows)
 - **Meta Horizon Store VRC compliance:**
   - `targetSdk = 34`, `headtrackingRequired = true`, `oculus.software.eye_tracking` marked `android:required="false"` (drops unused `EYE_TRACKING` permission so Quest 2/3/3S are never blocked), drops deprecated Quest 1 from `com.oculus.supportedDevices` (`quest2|questpro|quest3|quest3s`), adds `com.oculus.ossplash=true` (`passthrough-contextual`), fixes `cue://com.nathanielschool.cue.quest` deep link and store intent.

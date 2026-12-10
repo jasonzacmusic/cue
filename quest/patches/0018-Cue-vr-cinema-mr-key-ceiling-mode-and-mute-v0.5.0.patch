@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: cue <cue@localhost>
+Date: Thu, 10 Dec 2026 18:41:17 +0530
+Subject: [PATCH] Cue: VR Cinema Optics, MR Chroma-Key, deovr.json, Lying-Down
+ Ceiling Mode & Mute All, v0.5.0
+
+---
+ app/build.gradle                              |  2 +-
+ .../wolvic/ui/widgets/TopBarWidget.java       | 30 +++++++++++++--
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 37 +++++++++++++++++++
+ .../oculusvrArmRelease/AndroidManifest.xml    |  2 +-
+ 4 files changed, 66 insertions(+), 5 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 5d4911a..1ba0233 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.4.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.5.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index cce5f39..c0784e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -103,6 +103,8 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private TextView mBtnPark;
+     private TextView mBtnFollow;
+     private TextView mBtnMr;
++    private TextView mBtnCeiling;
++    private TextView mBtnMuteAll;
+     private TextView mBtnEndVanish;
+     private TextView mBtnCloseFocused;
+ 
+@@ -468,14 +470,26 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             if (w != null) w.stepWindowDistance(0.12f);
+         }));
+         mMoreRowLayout.addView(makeDivider());
+-        mBtnMr = makePill("MR", STYLE_NEUTRAL, 6.5f, () -> {
++        mBtnMr = makePill("MR", STYLE_NEUTRAL, 6f, () -> {
+             if (getContext() instanceof VRBrowserActivity) {
+                 ((VRBrowserActivity) getContext()).togglePassthrough();
+                 refreshCockpitState();
+             }
+         });
+         mMoreRowLayout.addView(mBtnMr);
+-        mMoreRowLayout.addView(makePill("? Help", STYLE_NEUTRAL, 7f, this::showControlsGuide));
++        mBtnCeiling = makePill("🛏 Lying", STYLE_NEUTRAL, 6f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueToggleCeilingMode();
++            cueRefreshSoon();
++        });
++        mMoreRowLayout.addView(mBtnCeiling);
++        mBtnMuteAll = makePill("🔊 Mute", STYLE_NEUTRAL, 6f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueToggleMuteAll();
++            cueRefreshSoon();
++        });
++        mMoreRowLayout.addView(mBtnMuteAll);
++        mMoreRowLayout.addView(makePill("? Help", STYLE_NEUTRAL, 6.5f, this::showControlsGuide));
+ 
+         // 2. Unfocused Wing Header Row
+         mWingRow = new LinearLayout(getContext());
+@@ -531,7 +545,9 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 "• ✕ Close: closes ONLY this window and keeps all other open windows (last window opens a fresh Home)\n" +
+                 "• 🗂 Windows: live switcher for every open window, ＋ Window, ↗ Pop tab to new window,\n" +
+                 "  ↶ Reopen closed tab/window, Keep only this, ✕ Close all (with confirmation), and Vanish controls\n" +
+-                "• ☰ More: 5 spatial views, side windows, size & distance, Big pointer\n\n" +
++                "• ☰ More: 5 spatial views, side windows, size & distance, 🛏 Lying-down ceiling tilt, 🔊 Mute all, Big pointer\n" +
++                "• VR Cinema Bar (on any video): 10 projections (180°/360°/Fisheye/EAC), ⚙ Optics (Lying tilt, Lens, Stereo, Color),\n" +
++                "  🎭 MR Key (Green/Blue/Black/Alpha passthrough masking), ⏱ A–B Loop & Speed (0.5x–2x)\n\n" +
+                 "BARE HANDS & FINGER GESTURES\n" +
+                 "• Index Pinch: Click, scroll, drag bottom Move bar\n" +
+                 "• Middle-Finger Pinch + Flick L / R: Prev / Next Tab\n" +
+@@ -651,6 +667,14 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 stylePill(mBtnMr, mr ? STYLE_ACTIVE_GREEN : STYLE_NEUTRAL);
+             }
+ 
++            boolean ceiling = windows.isCeilingMode();
++            mBtnCeiling.setText(ceiling ? "🛏 Lying ●" : "🛏 Lying");
++            stylePill(mBtnCeiling, ceiling ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
++
++            boolean muted = windows.isAllMuted();
++            mBtnMuteAll.setText(muted ? "🔇 Muted" : "🔊 Mute");
++            stylePill(mBtnMuteAll, muted ? STYLE_ACTIVE_AMBER : STYLE_NEUTRAL);
++
+             mBtnEndVanish.setVisibility(isVanish ? View.VISIBLE : View.GONE);
+             // Cue: Close is always there. Closing ONE window keeps all other windows open.
+             mBtnCloseFocused.setVisibility(View.VISIBLE);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 8ea338d..afc62ab 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -97,6 +97,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     public static final int MAX_WINDOWS = 5;
+     private boolean mLeftWingHidden = false;
+     private boolean mRightWingHidden = false;
++    private boolean mCeilingMode = false;
++    private boolean mAllMuted = false;
+     private int mCurrentViewMode = 1; // 1:Front(Follow), 2:Dual, 3:Studio3, 4:CinemaXL, 5:Command5
+     private boolean mCinemaDimActive = false;
+     private final Object mCinemaBrightnessToken = new Object();
+@@ -1390,6 +1392,12 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                     placement.translationY += (SettingsStore.getInstance(mContext).getWindowHeight() - placement.height) / 2.0f;
+                 }
+                 placement.translationZ = WidgetPlacement.getWindowWorldZMeters(mContext);
++                if (mCeilingMode) {
++                    placement.rotationAxisX = 1.0f;
++                    placement.rotation = (float) Math.toRadians(36.0f);
++                    placement.translationY += 0.92f;
++                    placement.translationZ += 0.35f;
++                }
+                 break;
+             case LEFT:
+             case FAR_LEFT:
+@@ -1587,6 +1595,35 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     public boolean hasRightWing() { return getRightWindow() != null || getWindowWithPlacement(WindowPlacement.FAR_RIGHT) != null; }
+     public int getCurrentViewMode() { return mCurrentViewMode; }
+ 
++    public boolean isCeilingMode() { return mCeilingMode; }
++
++    public void cueToggleCeilingMode() {
++        mCeilingMode = !mCeilingMode;
++        for (WindowWidget window : getCurrentWindows()) {
++            placeWindow(window, window.getWindowPlacement());
++        }
++        updateViews();
++    }
++
++    public boolean isAllMuted() { return mAllMuted; }
++
++    public void cueToggleMuteAll() {
++        mAllMuted = !mAllMuted;
++        for (boolean priv : new boolean[] { false, true }) {
++            for (Session s : SessionStore.get().getSessions(priv)) {
++                if (s != null && s.getActiveVideo() != null) {
++                    s.getActiveVideo().setMuted(mAllMuted);
++                }
++            }
++        }
++        for (WindowWidget w : getCurrentWindows()) {
++            if (w != null && w.getSession() != null && w.getSession().getActiveVideo() != null) {
++                w.getSession().getActiveVideo().setMuted(mAllMuted);
++            }
++        }
++        updateViews();
++    }
++
+     private ArrayList<Session> parkedList() {
+         return mPrivateMode ? mParkedPrivateSessions : mParkedRegularSessions;
+     }
+diff --git a/app/src/oculusvrArmRelease/AndroidManifest.xml b/app/src/oculusvrArmRelease/AndroidManifest.xml
+index 9e02979..b3cd091 100644
+--- a/app/src/oculusvrArmRelease/AndroidManifest.xml
++++ b/app/src/oculusvrArmRelease/AndroidManifest.xml
+@@ -4,7 +4,7 @@
+     android:installLocation="auto">
+     <uses-feature android:glEsVersion="0x00030001"/>
+     <uses-feature android:name="android.hardware.vr.headtracking" android:version="1" android:required="${headtrackingRequired}" />
+-    <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />
++    <uses-feature android:name="oculus.software.eye_tracking" tools:node="remove" />
+     <uses-permission android:name="${permissionToRemove}" tools:node="remove" />
+     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove"/>
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove"/>
+-- 
+2.50.1 (Apple Git-155)
+
