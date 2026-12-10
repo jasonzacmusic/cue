@@ -6,7 +6,7 @@ Mac, Windows and Linux.
 
 ## Cue Quest 0.6.0 candidate
 
-Patch 0019 uses the pinned Wolvic source and GeckoView ESR 153.8.0esr with Igalia's WebXR patches. Meta Horizon RC has Cue 0.6.0, build `1535275302998854`. Production remains on 0.5.1, build `1535148256344892`, which passed Meta Malware Review and Security Vulnerability Review.
+Patch 0019 uses the pinned Wolvic source and GeckoView ESR 153.8.0esr with Igalia's WebXR patches. Meta Horizon RC has Cue 0.6.0, build `1535275302998854`, which passed Meta Malware Review and Security Vulnerability Review. Production remains on 0.5.1, build `1535148256344892`, which passed Meta Malware Review and Security Vulnerability Review.
 
 - **Cinema** offers ten projections. **Enter immersive** uses the two WebXR eye views. **Screen Fullscreen** keeps the browser canvas. **Wolvic VR** opens the existing player, including for sites that restrict access to video pixels.
 - **Optics** has tilt, lying-down tilt, zoom, barrel correction, eye swap, virtual screen IPD scaling, convergence, and optional GPU convergence stabilization in the web renderer. In immersive mode without a web overlay, use the left stick for tilt and convergence, the right stick for zoom and barrel, Select for playback, and Squeeze to leave.

@@ -19,7 +19,7 @@ Prepared for **Nathaniel School of Music** (`music@nathanielschool.com`, Meta De
 | **Supported Headsets** | Meta Quest 2, Meta Quest Pro, Meta Quest 3, Meta Quest 3S (`quest2\|questpro\|quest3\|quest3s`) |
 | **Signing Certificate SHA-256** | `1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80` (`~/.nsm-keys/cue-quest-android.jks`, macOS Keychain: `Cue Quest Android signing key`) |
 | **Accepted Store build** | `0.5.1`, Meta Build ID `1535148256344892`, Production. Passed Meta Malware Review and Security Vulnerability Review. |
-| **RC delivery** | v0.6.0 Store build [1535275302998854](https://developers.meta.com/vr/manage/applications/1534659363060448/builds/1535275302998854/test-results/). RC shows version code `203442000`. Meta automated checks in progress. |
+| **RC delivery** | v0.6.0 Store build [1535275302998854](https://developers.meta.com/vr/manage/applications/1534659363060448/builds/1535275302998854/test-results/). RC shows version code `203442000`. Meta Malware Review and Security Vulnerability Review passed on 10 December 2026. |
 | **Privacy Policy URL** | `https://labs.nathanielschool.com/privacy` |
 | **Website / Support URL** | `https://labs.nathanielschool.com/products/cue` |
 | **Support Email** | `music@nathanielschool.com` |
