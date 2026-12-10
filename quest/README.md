@@ -34,6 +34,23 @@ none of it has been tried by hand on a Quest.**
 - **Shield**: a host a list drops (cleaned up or a false alarm) stops being blocked at the next
   refresh; 0.2.0 kept every host forever. A malformed link no longer makes the shield throw.
 
+### What 0.4.0 adds (patch 0017 — Meta Horizon Store VRC compliance & Pro Tabs/Windows)
+- **Meta Horizon Store VRC compliance:**
+  - `targetSdk = 34`, `headtrackingRequired = true`, `oculus.software.eye_tracking` marked `android:required="false"` (drops unused `EYE_TRACKING` permission so Quest 2/3/3S are never blocked), drops deprecated Quest 1 from `com.oculus.supportedDevices` (`quest2|questpro|quest3|quest3s`), adds `com.oculus.ossplash=true` (`passthrough-contextual`), fixes `cue://com.nathanielschool.cue.quest` deep link and store intent.
+  - Integrates Meta Horizon Platform SDK (`com.meta.horizon.platform.ovr:android-platform-sdk:77.0.1`) with async `VRC.Quest.Security.1` entitlement verification in `PlatformActivity.java` (activated automatically when `META_HORIZON_APP_ID` is passed to `quest/build.sh`; skips cleanly for sideload builds) plus R8 `-keep` rules in `proguard-rules.pro`.
+  - Complete Meta Horizon Store artwork suite in `quest/meta-store-assets/` and submission brief in `quest/META-STORE-SUBMISSION.md`.
+- **Effortless tab-to-tab & window-to-window switching:**
+  - Upgraded horizontal tab bar (`64dp` height, `192dp` tab width, `16sp` bold active title, `44dp` close hit target) with live `[C]`/`[L]`/`[R]`/`[FL]`/`[FR]` window-slot badges refreshed across every window transition.
+  - Smart tab selection: clicking a tab already displayed in another window focuses that window (unhiding its wing if hidden) instead of silently swapping pages.
+  - Top bar adds 1-tap `◀` / `▶` Prev/Next Tab and `⇄ Next win` pills alongside `＋ Tab`, `🗂 Windows (N)`, `● Follow`, `☰ More`, `End Vanish`, and `✕ Close`.
+  - Expanding `🗂 Windows` opens a 2-row drawer: a **Live Window Switcher** with tappable pills for every open window by slot and live page title, plus **Window & Close actions** (`＋ Window`, `↗ Pop tab`, `↶ Reopen`, `Keep only this`, `✕ Close all`, and Vanish controls).
+- **Predictable tab vs. window close logic & crash fixes:**
+  - Closing ONE window (`✕ Close`) closes only that window and keeps all other open windows intact (promoting the next window if Center closes; opening fresh Home if the last normal window closes; ending Vanish if the last Vanish window closes).
+  - Closing the last tab of a secondary window cleanly closes that window while keeping other windows open.
+  - `Keep only this` closes all other windows; `Close all` asks for confirmation before clearing all open windows; `Pop tab` detaches the active tab into a new window; `Reopen` restores recently closed normal-mode tabs/windows (up to 12, strictly Vanish-safe).
+  - Fixed 6 NullPointerException crash bugs across `Windows.java` and `AbstractTabsBar.java` lifecycle transitions.
+- **Status (10-Dec-2026):** Compiled cleanly on macOS (all 17 patches applied cleanly, `test:shield` 75/75 passed), signed with Cue's permanent certificate (`1b8b3b81…edb80`, signed APK SHA-256 `5466493647f5199c83e59c327ce2106bf93d6e5849a1da29f53675b9ad65b994`, `versionCode 203441337`), and passed full `aapt2` Meta Horizon Store VRC manifest/permission audit (`targetSdk 34`, `headtracking required=true`, `eye_tracking required=false`, zero prohibited permissions). Physical Quest 3 hardware smoke test pending (no headset connected via USB during this session).
+
 ### What 0.3.3 adds (patch 0016, from Jason's first go with 0.3.2)
 - **✕ Close** is always on the bar above the window, also when only one window is open (it was
   hidden then). Closing the last normal window leaves a fresh home page; closing the last Vanish

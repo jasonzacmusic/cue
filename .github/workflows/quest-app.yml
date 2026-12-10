@@ -11,6 +11,10 @@ on:
         description: Run ID of a successful "Quest engine" run to take the web engine from (blank = Wolvic's prebuilt engine, compile check only)
         type: string
         default: ''
+      meta_horizon_app_id:
+        description: Numeric Meta Horizon Store App ID to enable VRC.Quest.Security.1 entitlement check (blank = sideload build)
+        type: string
+        default: ''
       diag:
         description: Also build the diagnostic copy (separate app id, engine console in the headset log)
         type: boolean
@@ -65,6 +69,8 @@ jobs:
           key: quest-gradle-${{ hashFiles('quest/engine/engine.env') }}
 
       - name: Build
+        env:
+          META_HORIZON_APP_ID: ${{ inputs.meta_horizon_app_id || vars.META_HORIZON_APP_ID }}
         run: quest/build.sh "$RUNNER_TEMP/quest"
 
       - name: Build the audit copy

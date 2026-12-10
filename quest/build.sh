@@ -19,8 +19,8 @@ CUE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:-${CUE_QUEST_WORK:-$CUE/build/quest}}"
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
-# shellcheck disable=SC1090
-source <(grep -v '^#' "$CUE/quest/engine/engine.env" | grep .)
+# shellcheck disable=SC1091
+source "$CUE/quest/engine/engine.env"
 
 echo "== Wolvic $WOLVIC_COMMIT"
 if [ ! -d "$WORK/wolvic/.git" ]; then
@@ -124,7 +124,11 @@ fi
 
 echo "== Build"
 TASK=assembleOculusvrArm64GeckoGenericRelease
-./gradlew --no-daemon --stacktrace "$TASK"
+GRADLE_ARGS=(--no-daemon --stacktrace "$TASK")
+if [ -n "${META_HORIZON_APP_ID:-}" ]; then
+  GRADLE_ARGS+=("-PMETA_HORIZON_APP_ID=${META_HORIZON_APP_ID}")
+fi
+./gradlew "${GRADLE_ARGS[@]}"
 APK="$(find app/build/outputs/apk -name '*oculusvr*arm64*release*.apk' | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }
 mkdir -p "$WORK/out"

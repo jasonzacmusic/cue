@@ -1,0 +1,1215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: cue <cue@localhost>
+Date: Thu, 10 Dec 2026 13:09:43 +0530
+Subject: [PATCH] Cue: Meta Horizon Store VRC compliance and pro tabs/windows
+ management, v0.4.0
+
+- Meta Horizon Store VRC compliance: targetSdk 34, headtrackingRequired=true,
+  eye_tracking required=false (drops unused EYE_TRACKING permission), drop
+  deprecated Quest 1 from supportedDevices, add passthrough-contextual ossplash,
+  fix cue:// deep link and store intent App ID, integrate Meta Horizon Platform
+  SDK 77.0.1 entitlement check (VRC.Quest.Security.1) via META_HORIZON_APP_ID.
+- Effortless tab-to-tab & window-to-window switching: readable 64dp/16sp
+  horizontal tab bar with [L]/[C]/[R] window badges, smart tab click that
+  focuses an already-open window instead of swapping, 1-tap Prev/Next tab and
+  Next Window pills, live Window Switcher drawer showing every open window by
+  title.
+- Complete tab vs. window close logic: closing ONE window keeps all other
+  windows intact; closing the last tab of a secondary window closes that
+  window; Keep only this window; Close all windows with confirmation; Pop tab
+  to new window; Reopen closed tab/window stack (normal mode only, Vanish-safe).
+- Fix 6 null-safety crash bugs across Windows lifecycle transitions.
+---
+ app/build.gradle                              |  10 +-
+ app/proguard-rules.pro                        |   5 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
+ .../igalia/wolvic/ui/views/TabsBarItem.java   |  22 +-
+ .../wolvic/ui/widgets/AbstractTabsBar.java    |   2 +
+ .../wolvic/ui/widgets/TopBarWidget.java       | 129 ++++--
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 391 +++++++++++++++---
+ app/src/main/AndroidManifest.xml              |   4 +-
+ .../res/layout/tabs_bar_item_horizontal.xml   |   6 +-
+ app/src/main/res/values/dimen.xml             |   4 +-
+ .../com/igalia/wolvic/PlatformActivity.java   |  83 +++-
+ .../oculusvrArmRelease/AndroidManifest.xml    |   9 +-
+ build.gradle                                  |   1 +
+ 13 files changed, 562 insertions(+), 110 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index e27330f..5d4911a 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.3.3' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.4.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+@@ -128,6 +128,7 @@ android {
+         buildConfigField 'String', 'EXPERIENCES_ENDPOINT', '"https://igalia.github.io/wolvic/experiences.json"'
+         buildConfigField 'String', 'HEYVR_ENDPOINT', '"https://api.heyvr.io/v1/public/global/feed/featured?limit=50"'
+         buildConfigField 'String', 'OTEL_ENDPOINT', '""'
++        buildConfigField 'String', 'META_HORIZON_APP_ID', "\"${project.hasProperty('META_HORIZON_APP_ID') ? project.property('META_HORIZON_APP_ID').toString().trim() : ''}\""
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         resValue 'string', 'app_name', 'Cue'
+@@ -247,7 +248,7 @@ android {
+         // Supported platforms
+         oculusvr {
+             dimension = "platform"
+-            targetSdk = 32
++            targetSdk = 34
+             buildConfigField "Boolean", "USE_SOUNDPOOL", "false"
+             externalNativeBuild {
+                 cmake {
+@@ -255,7 +256,7 @@ android {
+                     arguments "-DOCULUSVR=ON", "-DOPENXR=ON"
+                 }
+             }
+-            manifestPlaceholders = [ headtrackingRequired:"false", permissionToRemove:"android.permission.RECEIVE_BOOT_COMPLETED" ]
++            manifestPlaceholders = [ headtrackingRequired:"true", permissionToRemove:"android.permission.RECEIVE_BOOT_COMPLETED" ]
+         }
+ 
+         picoxr {
+@@ -717,6 +718,9 @@ dependencies {
+     hvrImplementation libs.huawei.hms.mlcomputervoiceasr
+     hvrImplementation libs.huawei.hms.push
+ 
++    // Meta Horizon Platform SDK (Maven Central) for VRC.Quest.Security.1 entitlement check
++    oculusvrImplementation 'com.meta.horizon.platform.ovr:android-platform-sdk:77.0.1'
++
+     // Snapdragon Spaces
+     spacesImplementation fileTree(dir: "${project.rootDir}/third_party/spaces", include: ['*.aar'])
+ 
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index df3402c..2037fac 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -141,6 +141,11 @@
+ -keep class com.google.gson.reflect.TypeToken { *; }    # Keep this specific gson class
+ -keep class * extends com.google.gson.reflect.TypeToken # and its descendants.
+ 
++# --------------------------------------------------------------------
++# Keep classes from Meta Horizon Platform SDK (JNI callbacks)
++# --------------------------------------------------------------------
++-keep class com.meta.horizon.platform.ovr.** { *; }
++
+ # --------------------------------------------------------------------
+ # Keep classes from HTC SDK
+ # --------------------------------------------------------------------
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 5bdaf6f..abb87f4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -551,6 +551,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     }
+ 
++    public void refreshTabsBar() {
++        if (mTabsBar != null) {
++            mTabsBar.refreshTabs();
++        }
++    }
++
+     WRuntime.CrashReportIntent getCrashReportIntent() {
+         return EngineProvider.INSTANCE.getOrCreateRuntime(this).getCrashReportIntent();
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+index 8a7de98..7fead7f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+@@ -1,6 +1,7 @@
+ package com.igalia.wolvic.ui.views;
+ 
+ import android.content.Context;
++import android.graphics.Typeface;
+ import android.util.AttributeSet;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -103,7 +104,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+ 
+             String title = mSession.getCurrentTitle();
+             String uri = mSession.getCurrentUri();
+-            mTitle.setText(getTitleForDisplay(uri, title));
++            mTitle.setText(getWindowPrefixedTitle(uri, title));
+             mSubtitle.setText(UrlUtils.isAboutPage(uri) ? "" : UrlUtils.stripProtocol(uri));
+ 
+             SessionStore.get().getBrowserIcons().loadIntoView(
+@@ -139,7 +140,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+         if (mSession == null || mSession.getWSession() != session) {
+             return;
+         }
+-        mTitle.setText(getTitleForDisplay(mSession.getCurrentUri(), title));
++        mTitle.setText(getWindowPrefixedTitle(mSession.getCurrentUri(), title));
+     }
+ 
+     @Override
+@@ -159,6 +160,20 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+                 mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
+     }
+ 
++    private String getWindowPrefixedTitle(String url, String title) {
++        String base = getTitleForDisplay(url, title);
++        if (mSession != null && getContext() instanceof com.igalia.wolvic.VRBrowserActivity) {
++            Windows windows = ((com.igalia.wolvic.VRBrowserActivity) getContext()).getWindows();
++            if (windows != null && windows.getWindowsCount() > 1) {
++                String slot = windows.getWindowSlotBadgeForSession(mSession);
++                if (slot != null && !slot.isEmpty()) {
++                    return "[" + slot + "] " + base;
++                }
++            }
++        }
++        return base;
++    }
++
+     private String getTitleForDisplay(String url, String title) {
+         Windows.ContentType contentType = UrlUtils.getContentType(url);
+         if (contentType == Windows.ContentType.WEB_CONTENT) {
+@@ -184,5 +199,8 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+ 
+     public void setActive(boolean isActive) {
+         setSelected(isActive);
++        if (mTitle != null) {
++            mTitle.setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
++        }
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
+index eeb7584..ac8bd0f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
+@@ -102,6 +102,8 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+     public void releaseWidget() {
+         if (mWidgetManager != null) {
+             mWidgetManager.removeUpdateListener(this);
++        }
++        if (mWindowViewModel != null) {
+             mWindowViewModel.getIsTabsBarVisible().removeObserver(mIsTabsBarVisibleObserver);
+         }
+         SessionStore.get().removeSessionChangeListener(this);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 5380087..cce5f39 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -46,11 +46,11 @@ import java.util.Objects;
+ public class TopBarWidget extends UIWidget implements SharedPreferences.OnSharedPreferenceChangeListener {
+ 
+     // Readable at headset distance: big text, big targets, few buttons; the rest under "More".
+-    private static final int FOCUSED_WIDTH_DP = 1000;
++    private static final int FOCUSED_WIDTH_DP = 1080;
+     private static final int ROW_HEIGHT_DP = 62;
+     private static final int FOCUSED_HEIGHT_DP = ROW_HEIGHT_DP + 12;
+     private static final int FOCUSED_MORE_HEIGHT_DP = ROW_HEIGHT_DP * 3 + 12;
+-    private static final int FOCUSED_WINDOWS_HEIGHT_DP = ROW_HEIGHT_DP * 2 + 12;
++    private static final int FOCUSED_WINDOWS_HEIGHT_DP = ROW_HEIGHT_DP * 3 + 12;
+     private static final int WING_WIDTH_DP = 600;
+     private static final int WING_HEIGHT_DP = ROW_HEIGHT_DP + 12;
+     private static final float PILL_TEXT_DP = 17f;
+@@ -84,8 +84,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private LinearLayout mWingRow;
+     private boolean mMoreOpen = false;
+     private boolean mWindowsOpen = false;
++    private LinearLayout mWindowsSwitcherRow;
+     private LinearLayout mWindowsRow;
+     private TextView mBtnWindows;
++    private TextView mBtnNextWindow;
++    private TextView mBtnReopenClosed;
++    private TextView mBtnKeepOnlyThis;
++    private TextView mBtnCloseAllWindows;
+     private TextView mBtnVanishShowHide;
+     private TextView mBtnEndVanishAll;
+     private TextView mBtnBigPointer;
+@@ -285,45 +290,61 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+         mMoreRowViews = makeRow();
+         mMoreRowLayout = makeRow();
++        mWindowsSwitcherRow = makeRow();
+         mWindowsRow = makeRow();
+         mMainRow = makeRow();
+         mFocusedRow.addView(mMoreRowViews);
+         mFocusedRow.addView(mMoreRowLayout);
++        mFocusedRow.addView(mWindowsSwitcherRow);
+         mFocusedRow.addView(mWindowsRow);
+         mFocusedRow.addView(mMainRow);
+ 
+-        // Main row: the everyday ones.
+-        mMainRow.addView(makePill("＋ New tab", STYLE_ACTIVE_BLUE, 7.5f, () -> {
++        // Main row: effortless tab-to-tab, window-to-window, and clear single-window close.
++        mMainRow.addView(makePill("◀", STYLE_NEUTRAL, 5.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.selectNextTab(-1);
++        }));
++        mMainRow.addView(makePill("▶", STYLE_NEUTRAL, 5.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.selectNextTab(1);
++        }));
++        mMainRow.addView(makePill("＋ Tab", STYLE_ACTIVE_BLUE, 7f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null && w.getFocusedWindow() != null) {
+                 w.addTab(w.getFocusedWindow(), null);
+             }
+         }));
+-        mBtnWindows = makePill("🗂 Windows", STYLE_NEUTRAL, 9f, () -> {
++        mBtnWindows = makePill("🗂 Windows", STYLE_NEUTRAL, 8f, () -> {
+             mWindowsOpen = !mWindowsOpen;
+             if (mWindowsOpen) mMoreOpen = false;
+             mRenderedFocusedMode = null;
+             refreshCockpitState();
+         });
+         mMainRow.addView(mBtnWindows);
+-        mBtnWings = makePill("Side windows", STYLE_NEUTRAL, 7.5f, () -> {
++        mBtnNextWindow = makePill("⇄ Next win", STYLE_ACTIVE_BLUE, 7f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueFocusNextWindow();
++            cueRefreshSoon();
++        });
++        mMainRow.addView(mBtnNextWindow);
++        mBtnWings = makePill("Side windows", STYLE_NEUTRAL, 7f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.toggleSideWings();
+         });
+         mMainRow.addView(mBtnWings);
+-        mBtnFollow = makePill("● Follow", STYLE_ACTIVE_GREEN, 7.5f, () -> {
++        mBtnFollow = makePill("● Follow", STYLE_ACTIVE_GREEN, 7f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.toggleFollowMe();
+         });
+         mMainRow.addView(mBtnFollow);
+-        mBtnMore = makePill("☰ More", STYLE_NEUTRAL, 7.5f, () -> {
++        mBtnMore = makePill("☰ More", STYLE_NEUTRAL, 7f, () -> {
+             mMoreOpen = !mMoreOpen;
+             if (mMoreOpen) mWindowsOpen = false;
+             mRenderedFocusedMode = null;
+             refreshCockpitState();
+         });
+         mMainRow.addView(mBtnMore);
+-        mBtnEndVanish = makePill("End Vanish", STYLE_DANGER, 8f, () -> {
++        mBtnEndVanish = makePill("End Vanish", STYLE_DANGER, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.exitPrivateMode();
+         });
+@@ -333,31 +354,49 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         });
+         mMainRow.addView(mBtnCloseFocused);
+ 
+-        // Windows & Vanish: one place for normal and Vanish windows, new, hide, show and end.
+-        mWindowsRow.addView(makePill("＋ Window", STYLE_ACTIVE_BLUE, 7f, () -> {
++        // Windows & Vanish actions row: create, pop out, reopen closed, keep only this, close all, Vanish.
++        mWindowsRow.addView(makePill("＋ Window", STYLE_ACTIVE_BLUE, 6.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.cueNewWindow();
+             cueRefreshSoon();
+         }));
+-        mWindowsRow.addView(makePill("＋ Vanish window", STYLE_ACTIVE_AMBER, 9f, () -> {
++        mWindowsRow.addView(makePill("↗ Pop tab", STYLE_NEUTRAL, 6.5f, () -> {
+             Windows w = getWindowsManager();
+-            if (w != null) w.cueNewVanishWindow();
++            if (w != null) w.cuePopActiveTabToNewWindow();
+             cueRefreshSoon();
+         }));
+-        mWindowsRow.addView(makePill("＋ Vanish tab", STYLE_ACTIVE_AMBER, 8f, () -> {
++        mBtnReopenClosed = makePill("↶ Reopen", STYLE_ACTIVE_GREEN, 6.5f, () -> {
+             Windows w = getWindowsManager();
+-            if (w != null) w.cueNewVanishTab();
++            if (w != null) w.cueReopenLastClosed();
+             cueRefreshSoon();
+-        }));
++        });
++        mWindowsRow.addView(mBtnReopenClosed);
++        mBtnKeepOnlyThis = makePill("Keep only this", STYLE_NEUTRAL, 6.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueCloseOtherWindows();
++            cueRefreshSoon();
++        });
++        mWindowsRow.addView(mBtnKeepOnlyThis);
++        mBtnCloseAllWindows = makePill("✕ Close all", STYLE_DANGER, 6.5f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueCloseAllWindowsWithConfirm();
++            cueRefreshSoon();
++        });
++        mWindowsRow.addView(mBtnCloseAllWindows);
+         mWindowsRow.addView(makeDivider());
+-        mBtnVanishShowHide = makePill("Hide Vanish", STYLE_NEUTRAL, 9f, () -> {
++        mWindowsRow.addView(makePill("＋ Vanish", STYLE_ACTIVE_AMBER, 7f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueNewVanishWindow();
++            cueRefreshSoon();
++        }));
++        mBtnVanishShowHide = makePill("Hide Vanish", STYLE_NEUTRAL, 7.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w == null) return;
+             if (w.isInPrivateMode()) w.hideVanish(); else w.enterPrivateMode();
+             cueRefreshSoon();
+         });
+         mWindowsRow.addView(mBtnVanishShowHide);
+-        mBtnEndVanishAll = makePill("End Vanish", STYLE_DANGER, 7f, () -> {
++        mBtnEndVanishAll = makePill("End Vanish", STYLE_DANGER, 6.5f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.exitPrivateMode();
+             cueRefreshSoon();
+@@ -485,11 +524,14 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         if (target == null && w != null) target = w.getFocusedWindow();
+         if (target == null) return;
+         String guide =
+-                "THE BAR ABOVE THE WINDOW\n" +
+-                "• ✕ Close: closes this window (the last one leaves a fresh home page)\n" +
+-                "• 🗂 Windows: new window, new Vanish window, new Vanish tab, hide or show Vanish, end Vanish.\n" +
+-                "  Hidden Vanish keeps running until you end it; taking the headset off ends it.\n" +
+-                "• ☰ More: views, side windows, size and distance, Big pointer on or off\n\n" +
++                "TABS & WINDOWS (TOP BAR)\n" +
++                "• ◀ / ▶: switch to previous or next tab in this window\n" +
++                "• Tab Strip: tap any tab to switch; tabs open in another window show [L]/[C]/[R] and focus that window\n" +
++                "• ⇄ Next win: jump straight to the next open window\n" +
++                "• ✕ Close: closes ONLY this window and keeps all other open windows (last window opens a fresh Home)\n" +
++                "• 🗂 Windows: live switcher for every open window, ＋ Window, ↗ Pop tab to new window,\n" +
++                "  ↶ Reopen closed tab/window, Keep only this, ✕ Close all (with confirmation), and Vanish controls\n" +
++                "• ☰ More: 5 spatial views, side windows, size & distance, Big pointer\n\n" +
+                 "BARE HANDS & FINGER GESTURES\n" +
+                 "• Index Pinch: Click, scroll, drag bottom Move bar\n" +
+                 "• Middle-Finger Pinch + Flick L / R: Prev / Next Tab\n" +
+@@ -537,6 +579,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+ 
+             mMoreRowViews.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
+             mMoreRowLayout.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
++            mWindowsSwitcherRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+             mWindowsRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+             mBtnMore.setText(mMoreOpen ? "▾ Less" : "☰ More");
+             stylePill(mBtnMore, mMoreOpen ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+@@ -609,26 +652,52 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             }
+ 
+             mBtnEndVanish.setVisibility(isVanish ? View.VISIBLE : View.GONE);
+-            // Cue: Close is always there. Closing the last normal window leaves a fresh home page;
+-            // closing the last Vanish window ends Vanish.
++            // Cue: Close is always there. Closing ONE window keeps all other windows open.
+             mBtnCloseFocused.setVisibility(View.VISIBLE);
+ 
++            int winCount = windows.getCurrentWindows().size();
++            mBtnNextWindow.setVisibility(winCount > 1 ? View.VISIBLE : View.GONE);
++            mBtnKeepOnlyThis.setVisibility(winCount > 1 ? View.VISIBLE : View.GONE);
++            mBtnCloseAllWindows.setVisibility((winCount > 1 || isVanish) ? View.VISIBLE : View.GONE);
++            int closedCount = windows.getClosedTabCount();
++            mBtnReopenClosed.setVisibility(closedCount > 0 ? View.VISIBLE : View.GONE);
++            if (closedCount > 0) {
++                mBtnReopenClosed.setText("↶ Reopen (" + closedCount + ")");
++            }
++
++            // Populate live window switcher pills whenever the Windows drawer is open
++            if (mWindowsOpen) {
++                mWindowsSwitcherRow.removeAllViews();
++                for (WindowWidget win : windows.getWindowsOrderedLeftToRight()) {
++                    boolean active = (win == windows.getFocusedWindow());
++                    String slot = windows.getWindowSlotLabel(win);
++                    String label = (active ? "● " : "") + slot + " · " + windows.getWindowDisplayTitle(win);
++                    final WindowWidget targetWin = win;
++                    mWindowsSwitcherRow.addView(makePill(label, active ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL, 6.5f, () -> {
++                        Windows w = getWindowsManager();
++                        if (w != null) w.cueFocusWindow(targetWin);
++                        cueRefreshSoon();
++                    }));
++                }
++            }
++
+             boolean anyVanish = windows.hasVanish();
+             boolean vanishHidden = anyVanish && !isVanish;
+             mBtnVanishShowHide.setVisibility(anyVanish ? View.VISIBLE : View.GONE);
+             mBtnVanishShowHide.setText(isVanish
+-                    ? "↩ Hide Vanish, show normal"
+-                    : "🕶 Show Vanish (" + windows.getVanishWindowCount() + ")");
++                    ? "↩ Normal (" + windows.getNormalWindowCount() + ")"
++                    : "🕶 Vanish (" + windows.getVanishWindowCount() + ")");
+             stylePill(mBtnVanishShowHide, isVanish ? STYLE_NEUTRAL : STYLE_ACTIVE_AMBER);
+             mBtnEndVanishAll.setVisibility(anyVanish ? View.VISIBLE : View.GONE);
++            String winBadge = winCount > 1 ? " (" + winCount + ")" : "";
+             if (mWindowsOpen) {
+-                mBtnWindows.setText("▾ Windows");
++                mBtnWindows.setText("▾ Windows" + winBadge);
+                 stylePill(mBtnWindows, STYLE_ACTIVE_BLUE);
+             } else if (vanishHidden) {
+-                mBtnWindows.setText("🗂 Windows 🕶");
++                mBtnWindows.setText("🗂 Windows" + winBadge + " 🕶");
+                 stylePill(mBtnWindows, STYLE_ACTIVE_AMBER);
+             } else {
+-                mBtnWindows.setText("🗂 Windows");
++                mBtnWindows.setText("🗂 Windows" + winBadge);
+                 stylePill(mBtnWindows, STYLE_NEUTRAL);
+             }
+             if (getContext() instanceof VRBrowserActivity) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 7350e59..8ea338d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -102,6 +102,19 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     private final Object mCinemaBrightnessToken = new Object();
+     private final ArrayList<Session> mParkedRegularSessions = new ArrayList<>();
+     private final ArrayList<Session> mParkedPrivateSessions = new ArrayList<>();
++    // Cue 0.4.0: Recently closed normal tabs/windows stack (NEVER stores Vanish URLs).
++    public static final class ClosedTabRecord {
++        public final String uri;
++        public final String title;
++        public final boolean wasWindow;
++        public ClosedTabRecord(String uri, String title, boolean wasWindow) {
++            this.uri = uri;
++            this.title = title;
++            this.wasWindow = wasWindow;
++        }
++    }
++    private static final int MAX_CLOSED_HISTORY = 12;
++    private final ArrayList<ClosedTabRecord> mClosedHistory = new ArrayList<>();
+     private WindowWidget mFullscreenWindow;
+     private WindowPlacement mRegularWindowPlacement;
+     private WindowPlacement mPrivateWindowPlacement;
+@@ -219,7 +232,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     private WindowsState createWindowsState() {
+         WindowsState state = new WindowsState();
+         state.privateMode = false; // Cue: never record that Vanish was in use
+-        state.focusedWindowPlacement = mFocusedWindow.isFullScreen() ?  mFocusedWindow.getWindowPlacementBeforeFullscreen() : mFocusedWindow.getWindowPlacement();
++        if (mFocusedWindow != null) {
++            state.focusedWindowPlacement = mFocusedWindow.isFullScreen() ? mFocusedWindow.getWindowPlacementBeforeFullscreen() : mFocusedWindow.getWindowPlacement();
++        } else {
++            state.focusedWindowPlacement = WindowPlacement.FRONT;
++        }
+ 
+         List<Session> sessions;
+ 
+@@ -394,6 +411,13 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     public void closeWindow(@NonNull WindowWidget aWindow) {
++        closeWindowInternal(aWindow, true);
++    }
++
++    private void closeWindowInternal(@NonNull WindowWidget aWindow, boolean recordHistory) {
++        if (recordHistory && !mPrivateMode) {
++            recordClosedSession(aWindow.getSession(), true);
++        }
+         WindowWidget frontWindow = getFrontWindow();
+         WindowWidget leftWindow = getLeftWindow();
+         WindowWidget rightWindow = getRightWindow();
+@@ -437,10 +461,23 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             } else if (leftWindow != null) {
+                 placeWindow(leftWindow, WindowPlacement.FRONT);
+                 if (farLeftWindow != null) placeWindow(farLeftWindow, WindowPlacement.LEFT);
++            } else if (farRightWindow != null) {
++                placeWindow(farRightWindow, WindowPlacement.FRONT);
++            } else if (farLeftWindow != null) {
++                placeWindow(farLeftWindow, WindowPlacement.FRONT);
+             }
+ 
+-            if (mFocusedWindow == frontWindow && !getCurrentWindows().isEmpty() && getFrontWindow() != null) {
+-                focusWindow(getFrontWindow());
++            if (mFocusedWindow == frontWindow && !getCurrentWindows().isEmpty()) {
++                WindowWidget nextFocus = getFrontWindow();
++                if (nextFocus == null) nextFocus = getCurrentWindows().get(0);
++                focusWindow(nextFocus);
++            }
++        } else if (getCurrentWindows().contains(aWindow)) {
++            removeWindow(aWindow);
++            if (mFocusedWindow == aWindow && !getCurrentWindows().isEmpty()) {
++                WindowWidget nextFocus = getFrontWindow();
++                if (nextFocus == null) nextFocus = getCurrentWindows().get(0);
++                focusWindow(nextFocus);
+             }
+         }
+ 
+@@ -574,6 +611,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     public void focusWindow(@Nullable WindowWidget aWindow) {
++        if (aWindow == null) {
++            return;
++        }
+         if (aWindow != mFocusedWindow) {
+             WindowWidget prev = mFocusedWindow;
+             mFocusedWindow = aWindow;
+@@ -584,6 +624,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             if (mDelegate != null) {
+                 mDelegate.onFocusedWindowChanged(mFocusedWindow, prev);
+             }
++            updateViews();
+         }
+     }
+ 
+@@ -773,7 +814,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             setWindowVisible(window, true);
+ 
+             // Make sure that if the Window session it's been closed we restore a valid session
+-            if (SessionStore.get().getSession(window.getSession().getId()) == null) {
++            if (window.getSession() != null && SessionStore.get().getSession(window.getSession().getId()) == null) {
+                 onTabsClose(Collections.singletonList(window.getSession()));
+             }
+         }
+@@ -785,7 +826,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             }
+ 
+         } else {
+-            focusWindow(getWindowWithPlacement(mPrivateWindowPlacement));
++            WindowWidget target = getWindowWithPlacement(mPrivateWindowPlacement);
++            if (target == null && !mPrivateWindows.isEmpty()) target = mPrivateWindows.get(0);
++            focusWindow(target);
+         }
+ 
+         mWidgetManager.pushWorldBrightness(this, WidgetManagerDelegate.DEFAULT_DIM_BRIGHTNESS);
+@@ -870,6 +913,223 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+     }
+ 
++    // ---- Cue 0.4.0: Pro Tabs vs. Windows Lifecycle (Switcher, Pop-out, Keep-Only-This, Close All, Reopen Closed)
++
++    private void recordClosedSession(@Nullable Session session, boolean wasWindow) {
++        if (session == null || session.isPrivateMode()) return;
++        String uri = session.getCurrentUri();
++        if (uri == null || uri.isEmpty() || UrlUtils.isAboutPage(uri) || UrlUtils.isBlankUri(mContext, uri)) return;
++        String title = session.getCurrentTitle();
++        if (title == null || title.isEmpty()) title = UrlUtils.stripCommonSubdomains(UrlUtils.getHost(uri));
++        mClosedHistory.add(new ClosedTabRecord(uri, title, wasWindow));
++        while (mClosedHistory.size() > MAX_CLOSED_HISTORY) {
++            mClosedHistory.remove(0);
++        }
++    }
++
++    public int getClosedTabCount() {
++        return mPrivateMode ? 0 : mClosedHistory.size();
++    }
++
++    public void cueReopenLastClosed() {
++        if (mPrivateMode || mClosedHistory.isEmpty()) return;
++        ClosedTabRecord rec = mClosedHistory.remove(mClosedHistory.size() - 1);
++        if (rec.wasWindow && canOpenNewWindow()) {
++            WindowWidget w = addWindow();
++            if (w != null && w.getSession() != null) {
++                w.getSession().loadUri(rec.uri);
++            }
++        } else if (mFocusedWindow != null) {
++            addTab(mFocusedWindow, rec.uri);
++        }
++        updateViews();
++    }
++
++    public String getWindowSlotLabel(@Nullable WindowWidget w) {
++        if (w == null) return "";
++        switch (w.getWindowPlacement()) {
++            case FRONT: return "C";
++            case LEFT: return "L";
++            case RIGHT: return "R";
++            case FAR_LEFT: return "FL";
++            case FAR_RIGHT: return "FR";
++            default: return "";
++        }
++    }
++
++    @Nullable
++    public String getWindowSlotBadgeForSession(@Nullable Session session) {
++        if (session == null) return null;
++        WindowWidget holder = getWindowWithSession(session, session.isPrivateMode());
++        if (holder == null) return null;
++        return getWindowSlotLabel(holder);
++    }
++
++    public String getWindowDisplayTitle(@Nullable WindowWidget w) {
++        if (w == null || w.getSession() == null) return "Home";
++        String title = w.getSession().getCurrentTitle();
++        String uri = w.getSession().getCurrentUri();
++        if (title != null && !title.trim().isEmpty()) {
++            String t = title.trim();
++            return t.length() > 16 ? t.substring(0, 15) + "…" : t;
++        }
++        if (uri != null && !uri.isEmpty() && !UrlUtils.isAboutPage(uri)) {
++            String host = UrlUtils.stripCommonSubdomains(UrlUtils.getHost(uri));
++            if (host != null && !host.isEmpty()) {
++                return host.length() > 16 ? host.substring(0, 15) + "…" : host;
++            }
++        }
++        return "Home";
++    }
++
++    /** Returns open windows ordered left-to-right for the Window Switcher. */
++    public List<WindowWidget> getWindowsOrderedLeftToRight() {
++        ArrayList<WindowWidget> ordered = new ArrayList<>(getCurrentWindows());
++        ordered.sort((a, b) -> Integer.compare(visualOrder(a.getWindowPlacement()), visualOrder(b.getWindowPlacement())));
++        return ordered;
++    }
++
++    private static int visualOrder(WindowPlacement p) {
++        switch (p) {
++            case FAR_LEFT: return 0;
++            case LEFT: return 1;
++            case FRONT: return 2;
++            case RIGHT: return 3;
++            case FAR_RIGHT: return 4;
++            default: return 2;
++        }
++    }
++
++    /** Focuses a specific window immediately, unhiding its wing if it was tucked away. */
++    public void cueFocusWindow(@Nullable WindowWidget target) {
++        if (target == null || !getCurrentWindows().contains(target)) return;
++        WindowPlacement p = target.getWindowPlacement();
++        if (p.isLeftSide() && mLeftWingHidden) mLeftWingHidden = false;
++        if (p.isRightSide() && mRightWingHidden) mRightWingHidden = false;
++        focusWindow(target);
++        updateViews();
++    }
++
++    /** Cycles focus smoothly to the next open window (left-to-right wrap-around). */
++    public void cueFocusNextWindow() {
++        List<WindowWidget> ordered = getWindowsOrderedLeftToRight();
++        if (ordered.size() <= 1) return;
++        int idx = ordered.indexOf(mFocusedWindow);
++        WindowWidget next = ordered.get((idx + 1) % ordered.size());
++        cueFocusWindow(next);
++    }
++
++    /** Detaches the active tab of the focused window into its own window. */
++    public void cuePopActiveTabToNewWindow() {
++        WindowWidget src = getFocusedWindow();
++        if (src == null || src.getSession() == null) return;
++        if (!canOpenNewWindow()) {
++            src.showAlert("Five windows is the limit",
++                    "Close a window first before popping a tab into a new window.", null);
++            return;
++        }
++        Session tab = src.getSession();
++        // Pick a replacement tab for the old window (another background tab, or a fresh Home tab).
++        Session replacement = null;
++        for (Session s : SessionStore.get().getSortedSessions(mPrivateMode)) {
++            if (s != tab && getWindowWithSession(s, mPrivateMode) == null) {
++                replacement = s;
++                break;
++            }
++        }
++        if (replacement == null) {
++            replacement = SessionStore.get().createSuspendedSession(null, mPrivateMode);
++            replacement.loadHomePage();
++        }
++        setFirstPaint(src, replacement);
++        src.setSession(replacement, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE);
++        WindowWidget newWin = addWindow();
++        if (newWin != null) {
++            Session blank = newWin.getSession();
++            setFirstPaint(newWin, tab);
++            newWin.setSession(tab, WindowWidget.DEACTIVATE_CURRENT_SESSION);
++            if (blank != null && blank != tab) {
++                SessionStore.get().destroySession(blank);
++            }
++            focusWindow(newWin);
++        }
++        updateViews();
++    }
++
++    /** Closes all OTHER open windows, keeping ONLY the currently focused window in Center. */
++    public void cueCloseOtherWindows() {
++        WindowWidget keep = getFocusedWindow();
++        if (keep == null) return;
++        ArrayList<WindowWidget> others = new ArrayList<>();
++        for (WindowWidget w : getCurrentWindows()) {
++            if (w != keep) others.add(w);
++        }
++        if (others.isEmpty()) return;
++        for (WindowWidget w : others) {
++            if (!mPrivateMode) recordClosedSession(w.getSession(), true);
++            w.closeLibrary();
++            removeWindow(w);
++        }
++        mLeftWingHidden = false;
++        mRightWingHidden = false;
++        placeWindow(keep, WindowPlacement.FRONT);
++        focusWindow(keep);
++        updateCurvedMode(true);
++        updateViews();
++        adjustWindowOffsets();
++        if (mDelegate != null) mDelegate.onWindowClosed();
++    }
++
++    /** Closes ALL open windows & tabs (with confirmation in normal mode; instant wipe in Vanish). */
++    public void cueCloseAllWindowsWithConfirm() {
++        if (mPrivateMode) {
++            exitPrivateMode();
++            return;
++        }
++        WindowWidget host = getFocusedWindow();
++        int winCount = getCurrentWindows().size();
++        int tabCount = SessionStore.get().getSessions(false).size();
++        if (host == null) {
++            cueCloseAllNormalWindowsNow();
++            return;
++        }
++        host.showConfirmPrompt(
++                "Close all " + winCount + (winCount == 1 ? " window" : " windows") + "?",
++                "This closes " + tabCount + (tabCount == 1 ? " open tab" : " open tabs")
++                        + " and opens one fresh home window. You can tap Reopen closed to bring pages back.",
++                new String[]{ "Keep windows", "Close all" },
++                (index, isChecked) -> {
++                    if (index == PromptDialogWidget.POSITIVE) {
++                        cueCloseAllNormalWindowsNow();
++                    }
++                });
++    }
++
++    private void cueCloseAllNormalWindowsNow() {
++        mParkedRegularSessions.clear();
++        for (WindowWidget w : new ArrayList<>(mRegularWindows)) {
++            recordClosedSession(w.getSession(), true);
++            w.closeLibrary();
++            removeWindow(w);
++        }
++        for (Session s : new ArrayList<>(SessionStore.get().getSessions(false))) {
++            recordClosedSession(s, false);
++            BitmapCache.getInstance(mContext).removeBitmap(s.getId());
++            SessionStore.get().destroySession(s);
++        }
++        mLeftWingHidden = false;
++        mRightWingHidden = false;
++        mFocusedWindow = null;
++        WindowWidget fresh = addWindow();
++        if (fresh != null) {
++            fresh.loadHome();
++            focusWindow(fresh);
++        }
++        updateViews();
++        adjustWindowOffsets();
++        if (mDelegate != null) mDelegate.onWindowClosed();
++    }
++
+     private void endVanish() {
+         mParkedPrivateSessions.clear();
+         for (WindowWidget window : new ArrayList<>(mPrivateWindows)) {
+@@ -913,11 +1173,14 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             setWindowVisible(window, true);
+ 
+             // Make sure that if the Window session it's been closed we restore a valid session
+-            if (SessionStore.get().getSession(window.getSession().getId()) == null) {
++            if (window.getSession() != null && SessionStore.get().getSession(window.getSession().getId()) == null) {
+                 onTabsClose(Collections.singletonList(window.getSession()));
+             }
+         }
+         WindowWidget window = getWindowWithPlacement(mRegularWindowPlacement);
++        if (window == null && !mRegularWindows.isEmpty()) {
++            window = mRegularWindows.get(0);
++        }
+         if (window != null) {
+             focusWindow(window);
+         }
+@@ -1075,7 +1338,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     private void removeWindow(@NonNull WindowWidget aWindow) {
+-        BitmapCache.getInstance(mContext).removeBitmap(aWindow.getSession().getId());
++        if (aWindow.getSession() != null) {
++            BitmapCache.getInstance(mContext).removeBitmap(aWindow.getSession().getId());
++        }
+         mWidgetManager.removeWidget(aWindow);
+         mRegularWindows.remove(aWindow);
+         mPrivateWindows.remove(aWindow);
+@@ -1303,6 +1568,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             }
+             mWidgetManager.updateWidget(window.getTitleBar());
+         }
++        if (mContext instanceof com.igalia.wolvic.VRBrowserActivity) {
++            ((com.igalia.wolvic.VRBrowserActivity) mContext).refreshTabsBar();
++        }
+     }
+ 
+     private static int placementRank(WindowPlacement p) {
+@@ -2094,42 +2362,42 @@ public void selectTab(@NonNull Session aTab) {
+ 
+     @Override
+     public void onTabSelect(Session aTab) {
++        if (aTab == null || mFocusedWindow == null) return;
+         if (mFocusedWindow.getSession() != aTab) {
+             TelemetryService.Tabs.activatedEvent();
+             aTab.updateLastUse();
+         }
+ 
+         WindowWidget targetWindow = mFocusedWindow;
+-        WindowWidget windowToMove = getWindowWithSession(aTab);
+-        if (windowToMove != null && windowToMove != targetWindow) {
+-            // Move session between windows
+-            Session moveFrom = windowToMove.getSession();
+-            Session moveTo = targetWindow.getSession();
+-            moveFrom.surfaceDestroyed();
+-            moveTo.surfaceDestroyed();
+-            windowToMove.setSession(moveTo, WindowWidget.SESSION_DO_NOT_RELEASE_DISPLAY, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE);
+-            targetWindow.setSession(moveFrom, WindowWidget.SESSION_DO_NOT_RELEASE_DISPLAY, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE);
+-            windowToMove.setActiveWindow(false);
+-            targetWindow.setActiveWindow(true);
++        WindowWidget windowHoldingTab = getWindowWithSession(aTab);
++        if (windowHoldingTab != null && windowHoldingTab != targetWindow) {
++            // Cue 0.4.0: Clicking a tab that is already open in another window focuses THAT window
++            // (and unhides its wing if needed) instead of confusingly swapping windows behind your back.
++            cueFocusWindow(windowHoldingTab);
++            return;
++        }
+ 
+-        } else {
+-            setFirstPaint(targetWindow, aTab);
+-            // The Web Extensions require an active target session so we need to make sure we always keep the
+-            // Web Extension target session active when switching tabs.
+-            Session currentWindowSession = targetWindow.getSession();
+-            Session popUpSession = ComponentsAdapter.get().getStore().getState().getExtensions().values().stream()
+-                    .filter(extensionState -> extensionState.getPopupSession() != null)
+-                    .map(extensionState -> ((WolvicEngineSession) extensionState.getPopupSession()).getSession())
+-                    .findFirst().orElse(null);
+-            Session parentPopupSession = null;
+-            if (popUpSession != null) {
+-                parentPopupSession = SessionStore.get().getSession(popUpSession.getSessionState().mParentId);
+-            }
+-            targetWindow.setSession(aTab,
+-                    (popUpSession == null && aTab.isWebExtensionSession()) || parentPopupSession == currentWindowSession ?
+-                            WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE :
+-                            WindowWidget.DEACTIVATE_CURRENT_SESSION);
++        if (windowHoldingTab == targetWindow) {
++            return;
+         }
++
++        setFirstPaint(targetWindow, aTab);
++        // The Web Extensions require an active target session so we need to make sure we always keep the
++        // Web Extension target session active when switching tabs.
++        Session currentWindowSession = targetWindow.getSession();
++        Session popUpSession = ComponentsAdapter.get().getStore().getState().getExtensions().values().stream()
++                .filter(extensionState -> extensionState.getPopupSession() != null)
++                .map(extensionState -> ((WolvicEngineSession) extensionState.getPopupSession()).getSession())
++                .findFirst().orElse(null);
++        Session parentPopupSession = null;
++        if (popUpSession != null) {
++            parentPopupSession = SessionStore.get().getSession(popUpSession.getSessionState().mParentId);
++        }
++        targetWindow.setSession(aTab,
++                (popUpSession == null && aTab.isWebExtensionSession()) || parentPopupSession == currentWindowSession ?
++                        WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE :
++                        WindowWidget.DEACTIVATE_CURRENT_SESSION);
++        updateViews();
+     }
+ 
+     public void addTab(WindowWidget targetWindow) {
+@@ -2280,6 +2548,12 @@ public void selectTab(@NonNull Session aTab) {
+     }
+ 
+     private void closeTabs(List<Session> aTabs, boolean privateMode, boolean hidePanel) {
++        if (aTabs == null || aTabs.isEmpty()) return;
++        if (!privateMode) {
++            for (Session s : aTabs) {
++                recordClosedSession(s, false);
++            }
++        }
+         if (privateMode && mPrivateMode) {
+             List<Session> left = new ArrayList<>(SessionStore.get().getSessions(true));
+             left.removeAll(aTabs);
+@@ -2296,51 +2570,50 @@ public void selectTab(@NonNull Session aTab) {
+ 
+         // Sort windows by priority to take an available tab
+         WindowWidget front = getFrontWindow(privateMode);
+-        ArrayList<WindowWidget> windows =  getCurrentWindows(privateMode);
++        ArrayList<WindowWidget> windows = new ArrayList<>(getCurrentWindows(privateMode));
+         windows.sort((w1, w2) -> {
+-            // Max priority for the target window
+-            if (w1 == targetWindow) {
+-                return -1;
+-            }
+-            if (w2 == targetWindow) {
+-                return 1;
+-            }
+-            // Front window has next max priority
+-            if (w1 == front) {
+-                return -1;
+-            }
+-            if (w2 == front) {
+-                return 1;
+-            }
++            if (w1 == targetWindow) return -1;
++            if (w2 == targetWindow) return 1;
++            if (w1 == front) return -1;
++            if (w2 == front) return 1;
+             return 0;
+         });
+ 
+-        // Take tabs for each window
+-        for (WindowWidget window: windows) {
++        // Take tabs for each window; if a secondary window runs out of tabs while other windows exist,
++        // close that window cleanly while keeping all other windows open!
++        ArrayList<WindowWidget> windowsToClose = new ArrayList<>();
++        int remainingWindows = windows.size();
++        for (WindowWidget window : windows) {
+             if (!aTabs.contains(window.getSession())) {
+-                // Window already contains a no closed tab
+                 continue;
+             }
+             if (available.size() > 0) {
+-                // Window contains a closed tab and we have a tab available from the list
+                 Session tab = available.get(0);
+                 if (tab != null) {
+                     setFirstPaint(window, tab);
+                     window.setSession(tab, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE, hidePanel);
+                 }
+-
+                 available.remove(0);
++            } else if (remainingWindows > 1) {
++                windowsToClose.add(window);
++                remainingWindows--;
+             } else {
+-                // We don't have more tabs available for the front window, load home.
+                 addTab(window);
+             }
+         }
+ 
+         BitmapCache cache = BitmapCache.getInstance(mContext);
+-        for (Session session: aTabs) {
+-            cache.removeBitmap(session.getId());
+-            SessionStore.get().destroySession(session);
++        for (WindowWidget w : windowsToClose) {
++            closeWindowInternal(w, false);
+         }
++        for (Session session : aTabs) {
++            if (session == null) continue;
++            if (SessionStore.get().getSession(session.getId()) != null) {
++                cache.removeBitmap(session.getId());
++                SessionStore.get().destroySession(session);
++            }
++        }
++        updateViews();
+     }
+ 
+     @Override
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index d3cc7cf..aa188a7 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -47,8 +47,8 @@
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <data
+-                    android:scheme="wolvic"
+-                    android:host="com.igalia.wolvic" />
++                    android:scheme="cue"
++                    android:host="com.nathanielschool.cue.quest" />
+             </intent-filter>
+             <intent-filter>
+                 <action android:name="android.intent.action.SEND" />
+diff --git a/app/src/main/res/layout/tabs_bar_item_horizontal.xml b/app/src/main/res/layout/tabs_bar_item_horizontal.xml
+index 53b5454..bfe207d 100644
+--- a/app/src/main/res/layout/tabs_bar_item_horizontal.xml
++++ b/app/src/main/res/layout/tabs_bar_item_horizontal.xml
+@@ -42,7 +42,7 @@
+                 android:lines="1"
+                 android:shadowColor="#00000000"
+                 android:textColor="#ffffff"
+-                android:textSize="12sp"
++                android:textSize="16sp"
+                 android:textStyle="normal"
+                 tools:text="Title of the page" />
+ 
+@@ -60,12 +60,12 @@
+             android:layout_height="match_parent"
+             android:layout_alignParentEnd="true"
+             android:layout_centerVertical="true"
+-            android:minWidth="32dp"
++            android:minWidth="44dp"
+             android:padding="0dp"
+             app:icon="@drawable/ic_icon_exit"
+             app:iconGravity="textStart"
+             app:iconPadding="0dp"
+-            app:iconSize="16dp"
++            app:iconSize="20dp"
+             app:iconTint="@drawable/tab_close_icon_color" />
+ 
+     </RelativeLayout>
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 6a9f625..2002923 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -123,8 +123,8 @@
+     <!-- Tabs Bar -->
+     <dimen name="vertical_tabs_bar_width">200dp</dimen>
+     <dimen name="vertical_tabs_bar_item_height">48dp</dimen>
+-    <dimen name="horizontal_tabs_bar_height">52dp</dimen>
+-    <dimen name="horizontal_tabs_bar_item_width">128dp</dimen>
++    <dimen name="horizontal_tabs_bar_height">64dp</dimen>
++    <dimen name="horizontal_tabs_bar_item_width">192dp</dimen>
+ 
+     <!-- No Internet toast -->
+     <dimen name="no_internet_width">400dp</dimen>
+diff --git a/app/src/oculusvr/java/com/igalia/wolvic/PlatformActivity.java b/app/src/oculusvr/java/com/igalia/wolvic/PlatformActivity.java
+index 03957c6..bc0812f 100644
+--- a/app/src/oculusvr/java/com/igalia/wolvic/PlatformActivity.java
++++ b/app/src/oculusvr/java/com/igalia/wolvic/PlatformActivity.java
+@@ -10,6 +10,8 @@ import android.content.Intent;
+ import android.net.Uri;
+ import android.os.Build;
+ import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
+ import android.util.Log;
+ import android.view.View;
+ import android.view.WindowInsets;
+@@ -21,40 +23,109 @@ import androidx.core.view.WindowInsetsCompat;
+ 
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.utils.SystemUtils;
++import com.meta.horizon.platform.ovr.Core;
++import com.meta.horizon.platform.ovr.requests.Entitlements;
++import com.meta.horizon.platform.ovr.requests.Request;
+ 
+ public class PlatformActivity extends NativeActivity {
+     static String LOGTAG = SystemUtils.createLogtag(PlatformActivity.class);
+ 
++    private final Handler mEntitlementHandler = new Handler(Looper.getMainLooper());
++    private volatile boolean mEntitlementFinished = false;
++    private final Runnable mEntitlementPump = new Runnable() {
++        @Override
++        public void run() {
++            if (mEntitlementFinished) return;
++            try {
++                Request.runCallbacks();
++            } catch (Throwable ignored) {}
++            mEntitlementHandler.postDelayed(this, 50L);
++        }
++    };
++
+     public static boolean filterPermission(final String aPermission) {
+         return false;
+     }
+ 
+     public static boolean isPositionTrackingSupported() {
+-        // Dummy implementation.
+         return true;
+     }
+ 
+     protected Intent getStoreIntent() {
+         Intent intent = getPackageManager().getLaunchIntentForPackage("com.oculus.vrshell");
++        if (intent == null) {
++            return new Intent(Intent.ACTION_VIEW, Uri.parse("https://labs.nathanielschool.com/"));
++        }
+         intent.setAction(Intent.ACTION_VIEW);
+         intent.setData(Uri.parse("systemux://store"));
+-        intent.putExtra("uri", "/item/5917120145021341");
++        String appId = BuildConfig.META_HORIZON_APP_ID;
++        if (appId != null && !appId.isEmpty()) {
++            intent.putExtra("uri", "/item/" + appId);
++        }
+         return intent;
+     }
+ 
+     protected String getEyeTrackingPermissionString() { return "com.oculus.permission.EYE_TRACKING"; }
+ 
++    /**
++     * Meta Horizon Store VRC.Quest.Security.1 entitlement check.
++     * Runs asynchronously within <1s of launch when META_HORIZON_APP_ID is configured at build time.
++     * Sideload builds without an App ID skip cleanly so local testing works unaffected.
++     */
++    @SuppressWarnings("unchecked")
++    private void startMetaHorizonEntitlementCheck() {
++        String appId = BuildConfig.META_HORIZON_APP_ID;
++        if (appId == null || appId.isEmpty()) {
++            Log.i(LOGTAG, "Cue Meta entitlement check skipped (no META_HORIZON_APP_ID set).");
++            mEntitlementFinished = true;
++            return;
++        }
++        Log.i(LOGTAG, "Cue starting Meta Horizon Store entitlement check (appId=" + appId + ")");
++        try {
++            mEntitlementHandler.post(mEntitlementPump);
++            Core.asyncInitialize(appId, getApplicationContext())
++                    .onSuccess(init -> {
++                        Request<Object> req = (Request<Object>) Entitlements.getIsViewerEntitled();
++                        req.onSuccess(ok -> {
++                            mEntitlementFinished = true;
++                            Log.i(LOGTAG, "Cue Meta Horizon Store entitlement verified.");
++                        }).onError(err -> failEntitlement("Viewer not entitled: " + err.getMessage() + " (" + err.getCode() + ")"));
++                    })
++                    .onError(err -> failEntitlement("Platform SDK init failed: " + err.getMessage() + " (" + err.getCode() + ")"));
++        } catch (Throwable t) {
++            failEntitlement("Entitlement exception: " + t.getMessage());
++        }
++    }
++
++    private void failEntitlement(String reason) {
++        if (mEntitlementFinished) return;
++        mEntitlementFinished = true;
++        Log.e(LOGTAG, "Meta Horizon Store entitlement failed, closing app: " + reason);
++        mEntitlementHandler.post(() -> {
++            try {
++                finishAndRemoveTask();
++            } catch (Throwable ignored) {
++                finish();
++            }
++        });
++    }
++
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+-        Log.d(LOGTAG,"in onCreate");
++        Log.d(LOGTAG, "in onCreate");
+         super.onCreate(savedInstanceState);
+-        //getWindow().takeInputQueue(null);
+-        // Keep the screen on
++        startMetaHorizonEntitlementCheck();
+         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+-        // Set up full screen
+         addFullScreenListener();
+     }
+ 
++    @Override
++    protected void onDestroy() {
++        mEntitlementFinished = true;
++        mEntitlementHandler.removeCallbacksAndMessages(null);
++        super.onDestroy();
++    }
++
+     @Override
+     @Deprecated
+     public void onBackPressed() {
+diff --git a/app/src/oculusvrArmRelease/AndroidManifest.xml b/app/src/oculusvrArmRelease/AndroidManifest.xml
+index a536713..9e02979 100644
+--- a/app/src/oculusvrArmRelease/AndroidManifest.xml
++++ b/app/src/oculusvrArmRelease/AndroidManifest.xml
+@@ -4,11 +4,12 @@
+     android:installLocation="auto">
+     <uses-feature android:glEsVersion="0x00030001"/>
+     <uses-feature android:name="android.hardware.vr.headtracking" android:version="1" android:required="${headtrackingRequired}" />
+-    <uses-feature android:name="oculus.software.eye_tracking" />
++    <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />
+     <uses-permission android:name="${permissionToRemove}" tools:node="remove" />
+     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove"/>
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove"/>
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove"/>
++    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" tools:node="remove"/>
+     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+ 
+     <!-- Not needed in Android 10 (API >= 29) -->
+@@ -30,7 +31,7 @@
+ 
+     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+ 
+-    <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
++    <uses-permission android:name="com.oculus.permission.EYE_TRACKING" tools:node="remove" />
+ 
+     <application
+         android:name=".VRBrowserApplication"
+@@ -44,7 +45,9 @@
+         android:supportsPictureInPicture="false"
+         >
+         <meta-data android:name="com.samsung.android.vr.application.mode" android:value="vr_only"/>
+-        <meta-data android:name="com.oculus.supportedDevices" android:value="quest|quest2|questpro|quest3|quest3s"/>
++        <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s"/>
++        <meta-data android:name="com.oculus.ossplash" android:value="true"/>
++        <meta-data android:name="com.oculus.ossplash.background" android:value="passthrough-contextual"/>
+         <activity
+             android:name=".VRBrowserActivity"
+             android:launchMode="singleTask"
+diff --git a/build.gradle b/build.gradle
+index bf78a01..555297d 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -19,6 +19,7 @@ buildscript {
+ allprojects {
+     repositories {
+         google()
++        mavenCentral()
+         maven { url = 'https://maven.mozilla.org/maven2' }
+         maven { url = 'https://developer.huawei.com/repo/' }
+         maven { url = 'https://storage.googleapis.com/r8-releases/raw' }
+-- 
+2.50.1 (Apple Git-155)
+
