@@ -8,11 +8,11 @@ Subject: [PATCH] Cue: VR Cinema Optics, MR Chroma-Key, deovr.json, Lying-Down
  app/build.gradle                              |  2 +-
  .../wolvic/ui/widgets/TopBarWidget.java       | 30 +++++++++++++--
  .../com/igalia/wolvic/ui/widgets/Windows.java | 37 +++++++++++++++++++
- .../oculusvrArmRelease/AndroidManifest.xml    |  2 +-
- 4 files changed, 66 insertions(+), 5 deletions(-)
+ .../oculusvrArmRelease/AndroidManifest.xml    |  5 ++-
+ 4 files changed, 69 insertions(+), 5 deletions(-)
 
 diff --git a/app/build.gradle b/app/build.gradle
-index 5d4911a..1ba0233 100644
+index 5d4911a..e7f2190 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -101,7 +101,7 @@ def isWebKitAvailable = {
@@ -20,7 +20,7 @@ index 5d4911a..1ba0233 100644
  
  // Version names for Gecko and Chromium releases.
 -def GECKO_VERSION_NAME = '0.4.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
-+def GECKO_VERSION_NAME = '0.5.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.5.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
  def CHROMIUM_VERSION_NAME = '1.5'
  
  android {
@@ -155,7 +155,7 @@ index 8ea338d..afc62ab 100644
          return mPrivateMode ? mParkedPrivateSessions : mParkedRegularSessions;
      }
 diff --git a/app/src/oculusvrArmRelease/AndroidManifest.xml b/app/src/oculusvrArmRelease/AndroidManifest.xml
-index 9e02979..b3cd091 100644
+index 9e02979..2916e35 100644
 --- a/app/src/oculusvrArmRelease/AndroidManifest.xml
 +++ b/app/src/oculusvrArmRelease/AndroidManifest.xml
 @@ -4,7 +4,7 @@
@@ -167,6 +167,20 @@ index 9e02979..b3cd091 100644
      <uses-permission android:name="${permissionToRemove}" tools:node="remove" />
      <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove"/>
      <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove"/>
+@@ -32,10 +32,13 @@
+     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+ 
+     <uses-permission android:name="com.oculus.permission.EYE_TRACKING" tools:node="remove" />
++    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove" />
+ 
+     <application
+         android:name=".VRBrowserApplication"
+         android:allowBackup="false"
++        android:usesCleartextTraffic="false"
++        tools:replace="android:usesCleartextTraffic"
+         android:exported="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
 -- 
 2.50.1 (Apple Git-155)
 
