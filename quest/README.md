@@ -6,18 +6,18 @@ Mac, Windows and Linux.
 
 ## Cue Quest 0.6.0 candidate
 
-Patch 0019 uses the pinned Wolvic source and GeckoView ESR 153.8.0esr with Igalia's WebXR patches. The accepted Meta Horizon Store release is 0.5.1, build `1535148256344892` on Production and RC. Meta's Malware Review and Security Vulnerability Review passed on that build.
+Patch 0019 uses the pinned Wolvic source and GeckoView ESR 153.8.0esr with Igalia's WebXR patches. Meta Horizon RC has Cue 0.6.0, build `1535275302998854`. Production remains on 0.5.1, build `1535148256344892`, which passed Meta Malware Review and Security Vulnerability Review.
 
 - **Cinema** offers ten projections. **Enter immersive** uses the two WebXR eye views. **Screen Fullscreen** keeps the browser canvas. **Wolvic VR** opens the existing player, including for sites that restrict access to video pixels.
 - **Optics** has tilt, lying-down tilt, zoom, barrel correction, eye swap, virtual screen IPD scaling, convergence, and optional GPU convergence stabilization in the web renderer. In immersive mode without a web overlay, use the left stick for tilt and convergence, the right stick for zoom and barrel, Select for playback, and Squeeze to leave.
 - **MR Key** has green, blue, black, alpha-packed and a canvas **Eyedropper**. Pick the color before entering immersive mode. Color passthrough requires runtime support.
-- **Playlist** opens public DeoVR JSON with scenes, nested video details, encoding choices and time markers. The WebGL player requires a compatible codec and access to the video pixels.
+- **Playlist** opens from the video chooser, or from the pill revealed at the upper left when a page has no large video. It opens public DeoVR JSON with scenes, nested video details, encoding choices and time markers. The WebGL player requires a compatible codec and access to the video pixels.
 - **8K Native** hands an unprotected direct HTTPS video or HLS stream to Media3 and the headset's hardware decoder. Use Back to return to the browser. Frame rates and supported formats depend on the headset and source.
 - **Headset files** opens the Android picker in Movies with a transient read grant. It can open SMB or DLNA media exposed by an installed file provider. HTTPS DLNA media links can be opened from the playlist drawer. Cue does not discover DLNA servers or mount SMB shares itself.
 - **Windows** has Move tab to Left, Center and Right. A tab in the destination switches places with the active tab. **Find tab** appears with six or more tabs and searches the current browsing mode.
 - Wing headers provide separate volume and mute controls with position-dependent audio for compatible HTML media. Global mute overrides the window mix. The controls and search query are kept for the current session.
 
-The build codes, signing identity and delivery checks are in [the Store submission record](META-STORE-SUBMISSION.md). Use the space-free Wolvic build directory and the verified engine artifact from run `47630041267`. The [headset trace harness](test/device-test.sh) uses a separate audit package for its normal-session control and Vanish wipe.
+The Store and sideload APKs are signed. Build codes, hashes, signing identity and delivery checks are in [the Store submission record](META-STORE-SUBMISSION.md). Use the space-free Wolvic build directory and the verified engine artifact from run `47630041267`. The [headset trace harness](test/device-test.sh) uses a separate audit package for its normal-session control and Vanish wipe.
 
 ### What 0.2.1 changed from 0.2.0
 - **Storage Access** (embedded sites using their own cookies on another site's page) was granted

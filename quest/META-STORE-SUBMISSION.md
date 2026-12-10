@@ -18,8 +18,8 @@ Prepared for **Nathaniel School of Music** (`music@nathanielschool.com`, Meta De
 | **ABI** | `arm64-v8a` |
 | **Supported Headsets** | Meta Quest 2, Meta Quest Pro, Meta Quest 3, Meta Quest 3S (`quest2\|questpro\|quest3\|quest3s`) |
 | **Signing Certificate SHA-256** | `1b8b3b8164aea249b99fad464485b6b10abdae20296286d38d7ee953e14edb80` (`~/.nsm-keys/cue-quest-android.jks`, macOS Keychain: `Cue Quest Android signing key`) |
-| **Accepted Store build** | `0.5.1`, Meta Build ID `1535148256344892`, Production and RC. Passed Meta Malware Review and Security Vulnerability Review. |
-| **Candidate delivery** | Store upload and interactive Quest 3 acceptance pending. |
+| **Accepted Store build** | `0.5.1`, Meta Build ID `1535148256344892`, Production. Passed Meta Malware Review and Security Vulnerability Review. |
+| **RC delivery** | v0.6.0 Store build [1535275302998854](https://developers.meta.com/vr/manage/applications/1534659363060448/builds/1535275302998854/test-results/). RC shows version code `203442000`. Meta automated checks in progress. |
 | **Privacy Policy URL** | `https://labs.nathanielschool.com/privacy` |
 | **Website / Support URL** | `https://labs.nathanielschool.com/products/cue` |
 | **Support Email** | `music@nathanielschool.com` |
@@ -34,6 +34,17 @@ Build with the verified GeckoView ESR artifact from [engine run 47630041267](htt
 Verify the final Store APK with Android Build Tools. Check the package, version code, target SDK 34, automatic install location, cleartext disabled, required head tracking, OpenGL ES 3.1, App ID in DEX and absence of prohibited permissions and eye tracking. Run `npm run test:shield`. With a Quest 3 connected, install and test the sideload variant over the existing signed app and keep launch checks separate from interactive acceptance.
 
 Upload the verified Store APK through Meta Horizon Developer Dashboard or the [OVR Platform Utility](https://developers.meta.com/vr/resources/publish-reference-platform-command-line-utility/). Record the returned channel and build ID. Meta review results apply to the exact uploaded build.
+
+### Signed APKs and checks
+
+Both variants were built with GeckoView ESR from source revision `0c540479492ee22c1dfb7cc189e80d5a69de2b4d`, signed with Cue's established key and verified with Android Build Tools. Both declare automatic installation, SDK 34, required VR head tracking, OpenGL ES 3.1, arm64, and disabled cleartext. Both exclude the five prohibited permission/feature names. The Store DEX includes app ID `1534659363060448`. The sideload DEX excludes it.
+
+| Variant | CI run | Signed APK in the studio checkout | SHA-256 |
+|---|---|---|---|
+| Store | [48568013611](https://github.com/jasonzacmusic/cue/actions/runs/48568013611) | `build/quest/out/Cue-quest-MetaStore-v0.6.0.apk` | `c6008eb9501b24f6b59656ce4ee54425faa4620c3f24d33f0f9862daa2244403` |
+| Sideload | [48568019482](https://github.com/jasonzacmusic/cue/actions/runs/48568019482) | `build/quest/out/Cue-quest-sideload-v0.6.0.apk` | `bbc175b26dbdd2043568137d4882d2df6370d6a9ffeda8aaf33bb00393ee0887` |
+
+Cue Shield parity passed 75/75. Separate tests passed 23 WebGL pixel checks and nine native request and Vanish lifecycle checks. The sideload CI run also produced the separate audit APK for a future on-device Vanish trace.
 
 **Candidate notes**
 
@@ -119,8 +130,8 @@ All assets conform to Meta Horizon Store VRC requirements (24-bit RGB PNG with z
 | VRC | Requirement | Verification Status |
 |---|---|---|
 | **VRC.Quest.Security.1** | Horizon Platform SDK Entitlement Check (`Core.asyncInitialize` + `Entitlements.getIsViewerEntitled`) within 10s; graceful exit on failure | **IMPLEMENTED** (`PlatformActivity.java` + `com.meta.horizon.platform.ovr:android-platform-sdk:77.0.1` + R8 `-keep` rule in `proguard-rules.pro`; activates automatically when `META_HORIZON_APP_ID` is passed) |
-| **VRC.Quest.Packaging.1–5** | SDK 34, arm64, install auto, cleartext disabled, head tracking required, OpenGL ES 3.1, prohibited permissions and eye tracking absent | Inherited from 0.5.1. Verify merged APK before upload. |
+| **VRC.Quest.Packaging.1–5** | SDK 34, arm64, install auto, cleartext disabled, head tracking required, OpenGL ES 3.1, prohibited permissions and eye tracking absent | Verified on both signed v0.6.0 APKs with `aapt2`. |
 | **VRC.Quest.Display.1** | OS splash screen (`com.oculus.ossplash=true`, `passthrough-contextual`) | **VERIFIED** (`oculusvrArmRelease/AndroidManifest.xml`) |
 | **VRC.Quest.Functional / Stability** | Null-safe multi-window/tab lifecycle, clean close semantics (single window, keep only this, close all with confirmation, pop tab, reopen stack), smart tab focus, live window switcher | **IMPLEMENTED** (Patch `0017`, 6 NPE crash fixes, tabs bar live badge refresh) |
 | **VRC.Quest.Privacy** | Live HTTPS Privacy Policy URL mentioning Cue | **READY** (`https://labs.nathanielschool.com/privacy`) |
-| **Hardware Smoke Test** | Quest 3 launch, WebXR, stereo 180°/360°, ceiling tilt, multi-window close and Vanish trace | Pending Quest 3 acceptance. |
+| **Hardware Smoke Test** | Quest 3 launch, WebXR, stereo 180°/360°, ceiling tilt, multi-window close and Vanish trace | The Quest 3 disconnected during the build and was no longer listed by adb. Installation and interactive acceptance are pending. |
