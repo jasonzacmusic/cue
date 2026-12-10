@@ -1,0 +1,1511 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cue <cue@localhost>
+Date: Thu, 10 Dec 2026 19:40:59 +0530
+Subject: [PATCH] Cue: stereoscopic cinema, native video and spatial cockpit,
+ v0.6.0
+
+---
+ app/CMakeLists.txt                            |   1 +
+ app/build.gradle                              |   9 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 189 ++++++++++++++++++
+ .../wolvic/browser/CueCinemaPlayer.java       | 143 +++++++++++++
+ .../wolvic/browser/engine/SessionStore.java   |   2 +
+ .../wolvic/browser/extensions/CueShield.kt    | 126 +++++++++++-
+ .../wolvic/ui/widgets/TopBarWidget.java       | 120 ++++++++++-
+ .../wolvic/ui/widgets/WindowWidget.java       |   4 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  88 +++++++-
+ app/src/main/cpp/BrowserWorld.cpp             | 105 ++++++++++
+ app/src/main/cpp/BrowserWorld.h               |   5 +
+ app/src/main/cpp/CueCinemaSurface.cpp         | 185 +++++++++++++++++
+ app/src/main/cpp/CueCinemaSurface.h           |  50 +++++
+ app/src/main/cpp/VRBrowser.cpp                |  18 ++
+ app/src/main/cpp/VRBrowser.h                  |   2 +
+ 15 files changed, 1033 insertions(+), 14 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+ create mode 100644 app/src/main/cpp/CueCinemaSurface.cpp
+ create mode 100644 app/src/main/cpp/CueCinemaSurface.h
+
+diff --git a/app/CMakeLists.txt b/app/CMakeLists.txt
+index e78b1ce..fd00cd8 100644
+--- a/app/CMakeLists.txt
++++ b/app/CMakeLists.txt
+@@ -22,6 +22,7 @@ add_library( # Sets the name of the library.
+ 
+              # Provides a relative path to your source file(s).
+              src/main/cpp/BrowserWorld.cpp
++             src/main/cpp/CueCinemaSurface.cpp
+              src/main/cpp/Cylinder.cpp
+              src/main/cpp/Controller.cpp
+              src/main/cpp/ControllerContainer.cpp
+diff --git a/app/build.gradle b/app/build.gradle
+index e7f2190..be519f8 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.5.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.6.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+@@ -111,7 +111,8 @@ android {
+         applicationId = "com.nathanielschool.cue.quest"
+         minSdk = 26
+         targetSdk = 34
+-        versionCode = generatedVersionCode
++        versionCode = providers.gradleProperty("CUE_QUEST_VERSION_CODE")
++                .map { it.toInteger() }.getOrElse(generatedVersionCode)
+         versionName = GECKO_VERSION_NAME
+         buildConfigField "String", "GIT_HASH", "\"${getGitHash()}\""
+         buildConfigField "Boolean", "DISABLE_CRASH_RESTART", getCrashRestartDisabled()
+@@ -617,6 +618,10 @@ configurations {
+ dependencies {
+     implementation fileTree(include: ['*.jar'], dir: 'libs')
+ 
++    implementation "androidx.media3:media3-exoplayer:1.10.1"
++    implementation "androidx.media3:media3-exoplayer-hls:1.10.1"
++    implementation "androidx.media3:media3-datasource-okhttp:1.10.1"
++
+     // Common
+     implementation libs.lifecycle.runtime
+     implementation libs.lifecycle.viewmodel
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index abb87f4..3e1fc48 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -51,6 +51,10 @@ import androidx.lifecycle.ViewModelStore;
+ import androidx.lifecycle.ViewModelStoreOwner;
+ import androidx.preference.PreferenceManager;
+ 
++import com.igalia.wolvic.browser.CueCinemaPlayer;
++import com.igalia.wolvic.browser.extensions.CueShield;
++import org.json.JSONArray;
++
+ import com.igalia.wolvic.audio.AndroidMediaPlayer;
+ import com.igalia.wolvic.audio.AndroidMediaPlayerSoundPool;
+ import com.igalia.wolvic.audio.AudioEngine;
+@@ -233,6 +237,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     LinkedList<WorldClickListener> mWorldClickListeners;
+     LinkedList<WebXRListener> mWebXRListeners;
+     LinkedList<Runnable> mBackHandlers;
++    private CueCinemaPlayer mCueCinemaPlayer;
++    private static final int CUE_CINEMA_PICKER = 8492;
++    private JSONObject mCueCinemaRequest;
++    private JSONObject mCueCinemaPicker;
++    private int mCueCinemaToken;
++    private boolean mCueCinemaPassthrough;
++    private final Runnable mCueCinemaBack = () -> cueStopCinema("stopped");
++    private final android.os.Handler mCueCinemaMain = new android.os.Handler(android.os.Looper.getMainLooper());
++    private final Runnable mCueCinemaTimeout = () -> cueStopCinema("error");
++
+     private final MutableLiveData<Boolean> mIsPresentingImmersive = new MutableLiveData<>(false);
+     private long mImmersiveStartMs; // For telemetry, the time when immersive mode was entered.
+     private Thread mUiThread;
+@@ -457,6 +471,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         // Windows
+         mWindows = new Windows(this);
++        CueShield.setCinemaDelegate(new CueShield.CinemaDelegate() {
++            @Override public void onCinemaMessage(JSONObject message) {
++                runOnUiThread(() -> cueHandleCinema(message));
++            }
++            @Override public void stopPrivateCinema() {
++                runOnUiThread(() -> {
++                    if (mCueCinemaRequest != null && mCueCinemaRequest.optBoolean("private")) cueStopCinema("stopped");
++                    if (mCueCinemaPicker != null && mCueCinemaPicker.optBoolean("private")) {
++                        CueShield.cinemaState(mCueCinemaPicker.optString("id"), "stopped");
++                        mCueCinemaPicker = null;
++                    }
++                });
++            }
++        });
+         cueApplyBigPointer();
+         mWindows.setDelegate(new Windows.Delegate() {
+             @Override
+@@ -678,6 +706,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onPause() {
++        cueStopCinema("stopped");
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+             // Also prevents a deadlock in onDestroy when the BrowserWidget is released.
+@@ -733,6 +762,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onDestroy() {
++        cueStopCinema("stopped");
++        mCueCinemaPicker = null;
++        CueShield.setCinemaDelegate(null);
+         if (mCueScreenOffReceiver != null) {
+             try { unregisterReceiver(mCueScreenOffReceiver); } catch (IllegalArgumentException ignored) {}
+             mCueScreenOffReceiver = null;
+@@ -2162,6 +2194,163 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    private void cueHandleCinema(JSONObject message) {
++        String type = message.optString("type");
++        String id = message.optString("id");
++        boolean current = mCueCinemaRequest != null && id.equals(mCueCinemaRequest.optString("id"));
++        if ("cinemaDisconnected".equals(type) || "cinemaStop".equals(type)) {
++            if (current || "cinemaDisconnected".equals(type)) cueStopCinema("stopped");
++            if (mCueCinemaPicker != null && (id.equals(mCueCinemaPicker.optString("id")) || "cinemaDisconnected".equals(type))) {
++                mCueCinemaPicker = null;
++            }
++        } else if (current && "cinemaOptics".equals(type)) {
++            float[] optics = cueReadOptics(message.optJSONArray("optics"));
++            int token = mCueCinemaToken;
++            queueRunnable(() -> cueCinemaOpticsNative(token, optics));
++        } else if ("cinemaPlay".equals(type) || "cinemaPick".equals(type)) {
++            if (!cueCinemaMayStart(message) || mCueCinemaPicker != null) {
++                CueShield.cinemaState(id, "error");
++            } else if ("cinemaPick".equals(type)) {
++                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
++                        .setType("video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++                        .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
++                                Uri.parse("content://com.android.externalstorage.documents/document/primary%3AMovies"));
++                try {
++                    mCueCinemaPicker = message;
++                    startActivityForResult(picker, CUE_CINEMA_PICKER);
++                } catch (android.content.ActivityNotFoundException ex) {
++                    mCueCinemaPicker = null;
++                    CueShield.cinemaState(id, "error");
++                }
++            } else {
++                Uri uri = Uri.parse(message.optString("url"));
++                if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
++                    CueShield.cinemaState(id, "error");
++                } else {
++                    cueStartCinema(message);
++                }
++            }
++        }
++    }
++
++    private boolean cueCinemaMayStart(JSONObject message) {
++        WindowWidget window = mWindows.getFocusedWindow();
++        Session session = window == null ? null : window.getSession();
++        return session != null && session.isPrivateMode() == message.optBoolean("private")
++                && message.optString("page").equals(session.getCurrentUri())
++                && !isWebXRPresenting() && mCueCinemaRequest == null;
++    }
++
++    @Override
++    protected void onActivityResult(int requestCode, int resultCode, Intent result) {
++        super.onActivityResult(requestCode, resultCode, result);
++        if (requestCode != CUE_CINEMA_PICKER || mCueCinemaPicker == null) return;
++        JSONObject request = mCueCinemaPicker;
++        mCueCinemaPicker = null;
++        Uri uri = result == null ? null : result.getData();
++        if (resultCode != RESULT_OK || uri == null || !"content".equals(uri.getScheme())
++                || !cueCinemaMayStart(request)) {
++            CueShield.cinemaState(request.optString("id"), "stopped");
++            return;
++        }
++        // Use the system's transient read grant. No persisted URI grants or copies.
++        try {
++            request.put("url", uri.toString());
++            cueStartCinema(request);
++        } catch (org.json.JSONException e) {
++            CueShield.cinemaState(request.optString("id"), "error");
++        }
++    }
++
++    private void cueStartCinema(JSONObject request) {
++        mCueCinemaRequest = request;
++        int token = ++mCueCinemaToken;
++        float[] optics = cueReadOptics(request.optJSONArray("optics"));
++        mCueCinemaPassthrough = optics[13] > 0 && !isPassthroughEnabled() && isPassthroughSupported();
++        if (mCueCinemaPassthrough) togglePassthrough();
++        pushBackHandler(mCueCinemaBack);
++        mCueCinemaMain.postDelayed(mCueCinemaTimeout, 18000);
++        queueRunnable(() -> {
++            cueCinemaStartNative(token);
++            cueCinemaOpticsNative(token, optics);
++        });
++    }
++
++    private static float[] cueReadOptics(JSONArray data) {
++        float[] defaults = {0, 0, 0, 0, 0, 1.55f, 1, 0, 0, 1, 0, 0, 1, 0, .14f, .12f, .65f, 0, 1, 0, 1, 1, 1};
++        if (data == null || data.length() != defaults.length) return defaults;
++        for (int i = 0; i < defaults.length; i++) {
++            double value = data.optDouble(i, defaults[i]);
++            if (Double.isFinite(value)) defaults[i] = (float) Math.max(-100, Math.min(100, value));
++        }
++        return defaults;
++    }
++
++    @Keep // Render thread callback. The SurfaceTexture remains owned by the native renderer.
++    void dispatchCueCinemaSurface(final int token, final SurfaceTexture texture) {
++        runOnUiThread(() -> {
++            JSONObject request = mCueCinemaRequest;
++            if (request == null || mCueCinemaToken != token || mCueCinemaPlayer != null) return;
++            Surface surface = new Surface(texture);
++            try {
++                String id = request.optString("id");
++                mCueCinemaPlayer = new CueCinemaPlayer(this, id, Uri.parse(request.optString("url")),
++                        request.optBoolean("hls"), surface, Math.max(0, request.optLong("position")),
++                        request.optBoolean("muted") || mWindows.isAllMuted(),
++                        (float) Math.max(0, Math.min(1, request.optDouble("volume", 1))),
++                        new CueCinemaPlayer.Listener() {
++                            @Override public void onVideoSize(int width, int height, float aspect) {
++                                queueRunnable(() -> cueCinemaSizeNative(token, width, height, aspect));
++                            }
++                            @Override public void onPlaying() {
++                                if (mCueCinemaToken != token || mCueCinemaRequest != request) return;
++                                mCueCinemaMain.removeCallbacks(mCueCinemaTimeout);
++                                queueRunnable(() -> cueCinemaReadyNative(token));
++                                CueShield.cinemaState(id, "playing");
++                            }
++                            @Override public void onFinished(boolean error) {
++                                mCueCinemaMain.post(() -> {
++                                    if (mCueCinemaRequest == request) cueStopCinema(error ? "error" : "stopped");
++                                });
++                            }
++                        });
++            } catch (RuntimeException error) {
++                surface.release();
++                cueStopCinema("error");
++            }
++        });
++    }
++
++    @Keep
++    void toggleCueCinemaPlayback() {
++        runOnUiThread(() -> {
++            if (mCueCinemaPlayer != null) mCueCinemaPlayer.togglePlayback();
++        });
++    }
++
++    private void cueStopCinema(String state) {
++        JSONObject request = mCueCinemaRequest;
++        if (request == null) return;
++        mCueCinemaRequest = null;
++        mCueCinemaMain.removeCallbacks(mCueCinemaTimeout);
++        popBackHandler(mCueCinemaBack);
++        if (mCueCinemaPlayer != null) {
++            mCueCinemaPlayer.close();
++            mCueCinemaPlayer = null;
++        }
++        int token = mCueCinemaToken;
++        queueRunnable(() -> cueCinemaStopNative(token));
++        if (mCueCinemaPassthrough && isPassthroughEnabled()) togglePassthrough();
++        mCueCinemaPassthrough = false;
++        CueShield.cinemaState(request.optString("id"), state);
++    }
++
++    private native void cueCinemaStartNative(int token);
++    private native void cueCinemaOpticsNative(int token, float[] optics);
++    private native void cueCinemaSizeNative(int token, int width, int height, float aspect);
++    private native void cueCinemaReadyNative(int token);
++    private native void cueCinemaStopNative(int token);
++
+     @Override
+     public void showVRVideo(final int aWindowHandle, final @VideoProjectionMenuWidget.VideoProjectionFlags int aVideoProjection) {
+         if (mSettings.isHeadLockEnabled()) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+new file mode 100644
+index 0000000..de5f2c2
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+@@ -0,0 +1,143 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser;
++
++import android.content.Context;
++import android.net.Uri;
++import android.view.Surface;
++
++import androidx.annotation.NonNull;
++import androidx.media3.common.AudioAttributes;
++import androidx.media3.common.MediaItem;
++import androidx.media3.common.MimeTypes;
++import androidx.media3.common.PlaybackException;
++import androidx.media3.common.Player;
++import androidx.media3.common.VideoSize;
++import androidx.media3.common.util.UnstableApi;
++import androidx.media3.datasource.ContentDataSource;
++import androidx.media3.datasource.okhttp.OkHttpDataSource;
++import androidx.media3.exoplayer.DefaultRenderersFactory;
++import androidx.media3.exoplayer.ExoPlayer;
++import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
++import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
++import androidx.media3.exoplayer.source.ProgressiveMediaSource;
++
++import com.igalia.wolvic.browser.extensions.CueShield;
++
++import java.io.IOException;
++import java.util.concurrent.TimeUnit;
++import java.util.stream.Collectors;
++
++import okhttp3.HttpUrl;
++import okhttp3.OkHttpClient;
++import okhttp3.Request;
++import okhttp3.Response;
++
++@UnstableApi
++public final class CueCinemaPlayer {
++    public interface Listener {
++        void onVideoSize(int width, int height, float aspect);
++        void onPlaying();
++        void onFinished(boolean error);
++    }
++
++    private final OkHttpClient client;
++    private final ExoPlayer player;
++    private final Surface surface;
++    private volatile boolean closed;
++    private boolean started;
++
++    public CueCinemaPlayer(Context context, String id, Uri uri, boolean hls, Surface surface,
++                           long position, boolean muted, float volume, Listener listener) {
++        this.surface = surface;
++        androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF);
++        client = new OkHttpClient.Builder()
++                .followRedirects(false)
++                .followSslRedirects(false)
++                .connectTimeout(10, TimeUnit.SECONDS)
++                .readTimeout(15, TimeUnit.SECONDS)
++                .addInterceptor(chain -> {
++                    Request request = chain.request();
++                    for (int hop = 0; hop <= 5; hop++) {
++                        HttpUrl url = request.url();
++                        if (closed || !url.isHttps() || !url.username().isEmpty() || !url.password().isEmpty()
++                                || !CueShield.allowCinemaRequest(id, url.toString()) || closed) {
++                            throw new IOException("Cue Shield refused the media request");
++                        }
++                        Response response = chain.proceed(request);
++                        if (!response.isRedirect()) return response;
++                        String location = response.header("Location");
++                        response.close();
++                        HttpUrl redirect = location == null ? null : url.resolve(location);
++                        if (redirect == null) throw new IOException("Invalid media redirect");
++                        request = request.newBuilder().url(redirect).build();
++                    }
++                    throw new IOException("Too many media redirects");
++                }).build();
++        OkHttpDataSource.Factory requests = new OkHttpDataSource.Factory(client);
++        // Hardware video decoder only. Audio codecs and container parsing use Media3's
++        // regular pipeline. The hardware/OS still decides which sizes and rates it supports.
++        DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
++                .setMediaCodecSelector((mimeType, secure, tunneling) ->
++                        MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling).stream()
++                                .filter(codec -> !mimeType.startsWith("video/") || codec.hardwareAccelerated)
++                                .collect(Collectors.toList()));
++        player = new ExoPlayer.Builder(context, renderers)
++                .setMediaSourceFactory(new DefaultMediaSourceFactory(requests))
++                .build();
++        player.setAudioAttributes(AudioAttributes.DEFAULT, true);
++        player.setVolume(muted ? 0f : volume);
++        player.setVideoSurface(surface);
++        player.addListener(new Player.Listener() {
++            @Override
++            public void onVideoSizeChanged(@NonNull VideoSize size) {
++                listener.onVideoSize(size.width, size.height, size.pixelWidthHeightRatio);
++            }
++
++            @Override
++            public void onRenderedFirstFrame() {
++                if (!started) {
++                    started = true;
++                    listener.onPlaying();
++                }
++            }
++
++            @Override
++            public void onPlayerError(@NonNull PlaybackException error) {
++                // Media3 errors can carry private URLs. Surface a generic status only.
++                listener.onFinished(true);
++            }
++
++            @Override
++            public void onPlaybackStateChanged(int state) {
++                if (state == Player.STATE_ENDED) listener.onFinished(false);
++            }
++        });
++        MediaItem.Builder media = new MediaItem.Builder().setUri(uri);
++        if (hls) media.setMimeType(MimeTypes.APPLICATION_M3U8);
++        if ("content".equals(uri.getScheme())) {
++            player.setMediaSource(new ProgressiveMediaSource.Factory(() -> new ContentDataSource(context))
++                    .createMediaSource(media.build()), position);
++        } else {
++            player.setMediaItem(media.build(), position);
++        }
++        player.prepare();
++        player.play();
++    }
++
++    public void togglePlayback() {
++        if (player.getPlayWhenReady()) player.pause();
++        else player.play();
++    }
++
++    public void close() {
++        closed = true;
++        client.dispatcher().cancelAll();
++        player.clearVideoSurface(surface);
++        player.release();
++        client.connectionPool().evictAll();
++        surface.release();
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 1424624..475b6f4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -550,6 +550,7 @@ public class SessionStore implements
+ 
+     @Override
+     public void onSessionOpened(Session aSession) {
++        CueShield.updateAudio(aSession, 1f, false, 0f);
+         ComponentsAdapter.get().link(aSession);
+         for (SessionChangeListener listener : mSessionChangeListeners) {
+             listener.onSessionOpened(aSession);
+@@ -558,6 +559,7 @@ public class SessionStore implements
+ 
+     @Override
+     public void onSessionClosed(Session aSession) {
++        CueShield.forgetAudio(aSession);
+         ComponentsAdapter.get().unlink(aSession);
+         for (SessionChangeListener listener : mSessionChangeListeners) {
+             listener.onSessionClosed(aSession);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+index 69ceae9..98c5438 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+@@ -4,7 +4,15 @@
+ 
+ package com.igalia.wolvic.browser.extensions
+ 
++import android.os.Handler
++import android.os.Looper
+ import android.util.Log
++import com.igalia.wolvic.browser.components.WolvicEngineSession
++import com.igalia.wolvic.browser.engine.Session
++import com.igalia.wolvic.browser.engine.SessionStore
++import java.util.UUID
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
+ import com.igalia.wolvic.utils.SystemUtils
+ import mozilla.components.concept.engine.EngineSession
+ import mozilla.components.concept.engine.webextension.MessageHandler
+@@ -30,6 +38,24 @@ object CueShield {
+     private val LOGTAG = SystemUtils.createLogtag(CueShield::class.java)
+ 
+     private var port: Port? = null
++    private var extension: WebExtension? = null
++    private val ui = Handler(Looper.getMainLooper())
++    private val audio = mutableMapOf<String, AudioBinding>()
++    private val cinemaChecks = mutableMapOf<String, (Boolean) -> Unit>()
++    private var cinema: CinemaDelegate? = null
++
++    interface CinemaDelegate {
++        fun onCinemaMessage(message: JSONObject)
++        fun stopPrivateCinema()
++    }
++
++    private data class AudioState(val volume: Float, val muted: Boolean, val position: Float) {
++        fun message() = JSONObject().put("volume", volume).put("muted", muted).put("position", position)
++    }
++
++    private class AudioBinding(val engine: WolvicEngineSession, var state: AudioState) {
++        var sender: Port? = null
++    }
+     private var allowed: () -> Collection<String> = { emptyList() }
+     private val waiting = ArrayList<JSONObject>()
+ 
+@@ -37,7 +63,14 @@ object CueShield {
+     fun install(runtime: WebExtensionRuntime, normalAllowList: () -> Collection<String>) {
+         allowed = normalAllowList
+         runtime.installBuiltInWebExtension(ID, URL, { ext: WebExtension ->
++            extension = ext
+             ext.registerBackgroundMessageHandler(PORT, handler)
++            for (privateMode in listOf(false, true)) {
++                SessionStore.get().getSessions(privateMode).forEach { session ->
++                    audio.remove(session.id)?.let { updateAudio(session, it.state.volume, it.state.muted, it.state.position) }
++                        ?: updateAudio(session, 1f, false, 0f)
++                }
++            }
+             // Without this Gecko keeps every extension out of private tabs, and Vanish would
+             // be the one place with no ad blocking and no warning about dangerous sites.
+             runtime.setAllowedInPrivateBrowsing(ext, true, { }, { e ->
+@@ -56,14 +89,102 @@ object CueShield {
+         }
+ 
+         override fun onPortDisconnected(port: Port) {
+-            if (this@CueShield.port === port) this@CueShield.port = null
++            this@CueShield.port = null
++            cinemaChecks.values.forEach { it(false) }
++            cinemaChecks.clear()
++            cinema?.onCinemaMessage(JSONObject().put("type", "cinemaDisconnected"))
+         }
+ 
+-        override fun onPortMessage(message: Any, port: Port) {}
++        override fun onPortMessage(message: Any, port: Port) {
++            val data = message as? JSONObject ?: return
++            when (data.optString("type")) {
++                "cinemaAllowResult" -> cinemaChecks.remove(data.optString("check"))?.invoke(data.optBoolean("ok"))
++                "cinemaPlay", "cinemaPick", "cinemaStop", "cinemaOptics" -> cinema?.onCinemaMessage(data)
++            }
++        }
+ 
+         override fun onMessage(message: Any, source: EngineSession?): Any? = null
+     }
+ 
++    @JvmStatic
++    fun setCinemaDelegate(delegate: CinemaDelegate?) {
++        cinema = delegate
++    }
++
++    @JvmStatic
++    fun cinemaState(id: String, state: String) {
++        send(JSONObject().put("type", "cinemaState").put("id", id).put("state", state), queue = false)
++    }
++
++    // Media3 loader thread. Every network request, including HLS and redirects, needs a
++    // decision from the live extension. Never queue an authorization for a later document.
++    @JvmStatic
++    fun allowCinemaRequest(id: String, url: String): Boolean {
++        val check = UUID.randomUUID().toString()
++        val latch = CountDownLatch(1)
++        var allowed = false
++        ui.post {
++            val target = port
++            if (target == null) {
++                latch.countDown()
++            } else {
++                cinemaChecks[check] = { result -> allowed = result; latch.countDown() }
++                runCatching {
++                    target.postMessage(JSONObject().put("type", "cinemaAllow").put("check", check)
++                        .put("id", id).put("url", url))
++                }.onFailure { cinemaChecks.remove(check)?.invoke(false) }
++            }
++        }
++        return try {
++            latch.await(3, TimeUnit.SECONDS) && allowed
++        } catch (_: InterruptedException) {
++            Thread.currentThread().interrupt()
++            false
++        } finally {
++            ui.post { cinemaChecks.remove(check) }
++        }
++    }
++
++    @JvmStatic
++    fun stopPrivateCinema() {
++        cinema?.stopPrivateCinema()
++    }
++
++    @JvmStatic
++    fun updateAudio(session: Session, volume: Float, muted: Boolean, position: Float) {
++        if (session.wSession == null || session.isWebExtensionSession) return
++        val newState = AudioState(volume, muted, position)
++        audio[session.id]?.let {
++            if (it.state != newState) {
++                it.state = newState
++                it.sender?.let { target -> runCatching { target.postMessage(newState.message()) } }
++            }
++            return
++        }
++        val ext = extension ?: return
++        val binding = AudioBinding(WolvicEngineSession(session), newState)
++        audio[session.id] = binding
++        ext.registerContentMessageHandler(binding.engine, "cueWindowAudio", object : MessageHandler {
++            override fun onPortConnected(port: Port) {
++                binding.sender = port
++                port.postMessage(binding.state.message())
++            }
++
++            override fun onPortDisconnected(port: Port) {
++                // A previous document can disconnect after its replacement has connected.
++                if (ext.getConnectedPort("cueWindowAudio", binding.engine) == null) binding.sender = null
++            }
++
++            override fun onPortMessage(message: Any, port: Port) {}
++            override fun onMessage(message: Any, source: EngineSession?): Any? = binding.state.message()
++        })
++    }
++
++    @JvmStatic
++    fun forgetAudio(session: Session) {
++        audio.remove(session.id)?.sender?.let { runCatching { it.disconnect() } }
++    }
++
+     /** The shield is off (allowed = true) or back on for one site, in normal tabs or in Vanish. */
+     @JvmStatic
+     fun allow(host: String, allowed: Boolean, inVanish: Boolean) {
+@@ -73,6 +194,7 @@ object CueShield {
+     /** Vanish ended: forget every site switched off there. */
+     @JvmStatic
+     fun vanishEnded() {
++        stopPrivateCinema()
+         send(JSONObject().put("type", "vanishEnded"))
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index c0784e8..1f9a9dc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -20,6 +20,8 @@ import android.view.View;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
++import android.widget.HorizontalScrollView;
++import android.widget.SeekBar;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+@@ -32,6 +34,10 @@ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.audio.AudioEngine;
+ import com.igalia.wolvic.browser.SettingsStore;
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.ui.widgets.prompts.TextPromptWidget;
++
++import java.util.List;
+ import com.igalia.wolvic.ui.viewmodel.WindowViewModel;
+ 
+ import java.util.Objects;
+@@ -50,7 +56,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private static final int ROW_HEIGHT_DP = 62;
+     private static final int FOCUSED_HEIGHT_DP = ROW_HEIGHT_DP + 12;
+     private static final int FOCUSED_MORE_HEIGHT_DP = ROW_HEIGHT_DP * 3 + 12;
+-    private static final int FOCUSED_WINDOWS_HEIGHT_DP = ROW_HEIGHT_DP * 3 + 12;
++    private static final int FOCUSED_WINDOWS_HEIGHT_DP = ROW_HEIGHT_DP * 4 + 12;
+     private static final int WING_WIDTH_DP = 600;
+     private static final int WING_HEIGHT_DP = ROW_HEIGHT_DP + 12;
+     private static final float PILL_TEXT_DP = 17f;
+@@ -82,6 +88,14 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private LinearLayout mMoreRowLayout;
+     private LinearLayout mMainRow;
+     private LinearLayout mWingRow;
++    private LinearLayout mTabActions;
++    private HorizontalScrollView mTabActionScroller;
++    private TextView mTabSearch;
++    private TextView mWingMute;
++    private SeekBar mWingVolume;
++    private String mTabQuery = "";
++    private TextPromptWidget mSearchPrompt;
++    private boolean mRenderedPrivate;
+     private boolean mMoreOpen = false;
+     private boolean mWindowsOpen = false;
+     private LinearLayout mWindowsSwitcherRow;
+@@ -295,6 +309,11 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mWindowsSwitcherRow = makeRow();
+         mWindowsRow = makeRow();
+         mMainRow = makeRow();
++        mTabActionScroller = new HorizontalScrollView(getContext());
++        mTabActionScroller.setFillViewport(true);
++        mTabActions = makeRow();
++        mTabActionScroller.addView(mTabActions);
++        mFocusedRow.addView(mTabActionScroller);
+         mFocusedRow.addView(mMoreRowViews);
+         mFocusedRow.addView(mMoreRowLayout);
+         mFocusedRow.addView(mWindowsSwitcherRow);
+@@ -319,10 +338,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mBtnWindows = makePill("🗂 Windows", STYLE_NEUTRAL, 8f, () -> {
+             mWindowsOpen = !mWindowsOpen;
+             if (mWindowsOpen) mMoreOpen = false;
++            mTabQuery = "";
+             mRenderedFocusedMode = null;
+             refreshCockpitState();
+         });
+         mMainRow.addView(mBtnWindows);
++        mTabSearch = makePill("Find tab", STYLE_NEUTRAL, 6f, this::openTabSearch);
++        mMainRow.addView(mTabSearch);
+         mBtnNextWindow = makePill("⇄ Next win", STYLE_ACTIVE_BLUE, 7f, () -> {
+             Windows w = getWindowsManager();
+             if (w != null) w.cueFocusNextWindow();
+@@ -521,6 +543,30 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             }
+         });
+         mWingRow.addView(mWingBtnHide);
++        mWingMute = makePill("🔊", STYLE_NEUTRAL, 7f, () -> {
++            Windows windows = getWindowsManager();
++            if (windows != null && mAttachedWindow != null) {
++                windows.cueSetWindowAudio(mAttachedWindow, mAttachedWindow.cueVolume, !mAttachedWindow.cueMuted);
++            }
++        });
++        mWingMute.setContentDescription("Mute this window");
++        mWingVolume = new SeekBar(getContext());
++        mWingVolume.setContentDescription("Window volume");
++        mWingVolume.setMax(100);
++        mWingVolume.setProgress(100);
++        mWingVolume.setLayoutParams(new LinearLayout.LayoutParams(dp(108), dp(PILL_HEIGHT_DP)));
++        mWingVolume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
++                Windows windows = getWindowsManager();
++                if (fromUser && windows != null && mAttachedWindow != null) {
++                    windows.cueSetWindowAudio(mAttachedWindow, value / 100f, mAttachedWindow.cueMuted);
++                }
++            }
++            @Override public void onStartTrackingTouch(SeekBar bar) {}
++            @Override public void onStopTrackingTouch(SeekBar bar) {}
++        });
++        mWingRow.addView(mWingMute);
++        mWingRow.addView(mWingVolume);
+         mWingRow.addView(makePill("✕", STYLE_DANGER, 9f, () -> {
+             if (mDelegate != null) mDelegate.onCloseClicked(TopBarWidget.this);
+         }));
+@@ -578,6 +624,62 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         }, 150);
+     }
+ 
++    private void openTabSearch() {
++        Windows windows = getWindowsManager();
++        if (windows == null || mAttachedWindow == null || mSearchPrompt != null) return;
++        final boolean privateMode = windows.isInPrivateMode();
++        TextPromptWidget prompt = new TextPromptWidget(getContext());
++        mSearchPrompt = prompt;
++        prompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        prompt.setTitle("Find a tab");
++        prompt.setMessage("Enter part of a tab title or address. Leave empty to clear the filter.");
++        prompt.setDefaultText(mTabQuery);
++        prompt.setPromptDelegate(new TextPromptWidget.TextPromptDelegate() {
++            @Override public void confirm(String query) {
++                if (mSearchPrompt != prompt || windows.isInPrivateMode() != privateMode) return;
++                mTabQuery = query.trim();
++                mWindowsOpen = true;
++                mMoreOpen = false;
++                mRenderedFocusedMode = null;
++                mSearchPrompt = null;
++                refreshCockpitState();
++            }
++            @Override public void dismiss() {
++                if (mSearchPrompt == prompt) mSearchPrompt = null;
++            }
++        });
++        prompt.show(REQUEST_FOCUS, true);
++    }
++
++    private void refreshTabActions(Windows windows) {
++        mTabActions.removeAllViews();
++        if (mTabQuery.isEmpty()) {
++            mTabActions.addView(makePill("Move tab to Left", STYLE_NEUTRAL, 6.5f,
++                    () -> windows.cueMoveTab(Windows.WindowPlacement.LEFT)));
++            mTabActions.addView(makePill("Center", STYLE_NEUTRAL, 6.5f,
++                    () -> windows.cueMoveTab(Windows.WindowPlacement.FRONT)));
++            mTabActions.addView(makePill("Right", STYLE_NEUTRAL, 6.5f,
++                    () -> windows.cueMoveTab(Windows.WindowPlacement.RIGHT)));
++            return;
++        }
++        mTabActions.addView(makePill("Clear filter", STYLE_ACTIVE_BLUE, 6.5f, () -> {
++            mTabQuery = "";
++            refreshCockpitState();
++        }));
++        List<Session> results = windows.cueFindTabs(mTabQuery);
++        if (results.isEmpty()) mTabActions.addView(makePill("No matching tabs", STYLE_NEUTRAL, 6.5f, () -> {}));
++        for (Session tab : results) {
++            String label = tab.getCurrentTitle();
++            if (TextUtils.isEmpty(label)) label = Objects.toString(tab.getCurrentUri(), "New tab");
++            if (label.length() > 30) label = label.substring(0, 29) + "…";
++            mTabActions.addView(makePill(label, STYLE_NEUTRAL, 6.5f, () -> {
++                mTabQuery = "";
++                windows.selectTab(tab);
++                refreshCockpitState();
++            }));
++        }
++    }
++
+     public void refreshCockpitState() {
+         if (mRootShell == null) return;
+         Windows windows = getWindowsManager();
+@@ -586,6 +688,15 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 || (windows.getCurrentWindows().size() <= 1);
+         boolean isVanish = windows != null && windows.isInPrivateMode();
+ 
++        if (mRenderedPrivate != isVanish || !isFocused) {
++            mTabQuery = "";
++            if (mSearchPrompt != null) {
++                mSearchPrompt.setPromptDelegate(null);
++                mSearchPrompt.hide(REMOVE_WIDGET);
++                mSearchPrompt = null;
++            }
++        }
++        mRenderedPrivate = isVanish;
+         mRootShell.setBackground(makeShellDrawable(isVanish));
+ 
+         if (mRenderedFocusedMode == null || mRenderedFocusedMode != isFocused) {
+@@ -597,6 +708,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             mMoreRowLayout.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
+             mWindowsSwitcherRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+             mWindowsRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
++            mTabActionScroller.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+             mBtnMore.setText(mMoreOpen ? "▾ Less" : "☰ More");
+             stylePill(mBtnMore, mMoreOpen ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+             mWidgetPlacement.width = isFocused ? FOCUSED_WIDTH_DP : WING_WIDTH_DP;
+@@ -689,8 +801,10 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 mBtnReopenClosed.setText("↶ Reopen (" + closedCount + ")");
+             }
+ 
++            mTabSearch.setVisibility(windows.cueFindTabs("").size() >= 6 ? View.VISIBLE : View.GONE);
+             // Populate live window switcher pills whenever the Windows drawer is open
+             if (mWindowsOpen) {
++                refreshTabActions(windows);
+                 mWindowsSwitcherRow.removeAllViews();
+                 for (WindowWidget win : windows.getWindowsOrderedLeftToRight()) {
+                     boolean active = (win == windows.getFocusedWindow());
+@@ -733,6 +847,10 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             Windows.WindowPlacement p = mAttachedWindow.getWindowPlacement();
+             mWingBtnToCenter.setVisibility(p == Windows.WindowPlacement.FRONT ? View.GONE : View.VISIBLE);
+             mWingBtnHide.setVisibility(p == Windows.WindowPlacement.FRONT ? View.GONE : View.VISIBLE);
++            mWingMute.setText(mAttachedWindow.cueMuted ? "🔇" : "🔊");
++            mWingMute.setContentDescription(mAttachedWindow.cueMuted ? "Unmute this window" : "Mute this window");
++            stylePill(mWingMute, mAttachedWindow.cueMuted ? STYLE_ACTIVE_AMBER : STYLE_NEUTRAL);
++            mWingVolume.setProgress(Math.round(mAttachedWindow.cueVolume * 100));
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 4b282a7..1010532 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -857,6 +857,10 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     }
+ 
+     @Nullable
++    // Window controls are session-only, including in Vanish.
++    float cueVolume = 1f;
++    boolean cueMuted = false;
++
+     public Session getSession() {
+         return mSession;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index afc62ab..9385f09 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -29,6 +29,7 @@ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.components.WolvicEngineSession;
+ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.browser.extensions.CueShield;
+ import com.igalia.wolvic.browser.persistence.WindowState;
+ import com.igalia.wolvic.browser.persistence.WindowsState;
+ import com.igalia.wolvic.browser.persistence.WindowsStateStore;
+@@ -99,6 +100,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     private boolean mRightWingHidden = false;
+     private boolean mCeilingMode = false;
+     private boolean mAllMuted = false;
++    private final java.util.WeakHashMap<Session, WindowWidget> mAudioOwners = new java.util.WeakHashMap<>();
+     private int mCurrentViewMode = 1; // 1:Front(Follow), 2:Dual, 3:Studio3, 4:CinemaXL, 5:Command5
+     private boolean mCinemaDimActive = false;
+     private final Object mCinemaBrightnessToken = new Object();
+@@ -1149,6 +1151,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     private void leavePrivateView() {
++        CueShield.stopPrivateCinema();
+         if (!mPrivateMode) {
+             return;
+         }
+@@ -1519,6 +1522,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     private void updateViews() {
++        cueUpdateAudio();
+         WindowWidget frontWindow = getFrontWindow();
+         WindowWidget leftWindow = getLeftWindow();
+         WindowWidget rightWindow = getRightWindow();
+@@ -1609,19 +1613,85 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+     public void cueToggleMuteAll() {
+         mAllMuted = !mAllMuted;
+-        for (boolean priv : new boolean[] { false, true }) {
+-            for (Session s : SessionStore.get().getSessions(priv)) {
+-                if (s != null && s.getActiveVideo() != null) {
+-                    s.getActiveVideo().setMuted(mAllMuted);
++        updateViews();
++    }
++
++    public void cueSetWindowAudio(@Nullable WindowWidget window, float volume, boolean muted) {
++        if (window == null || !getCurrentWindows().contains(window)) return;
++        window.cueVolume = Math.max(0, Math.min(1, volume));
++        window.cueMuted = muted;
++        updateViews();
++    }
++
++    private void cueUpdateAudio() {
++        for (WindowWidget window : getCurrentWindows()) {
++            if (window.getSession() != null) mAudioOwners.put(window.getSession(), window);
++        }
++        for (boolean privateMode : new boolean[] { false, true }) {
++            List<WindowWidget> windows = privateMode ? mPrivateWindows : mRegularWindows;
++            for (Session session : SessionStore.get().getSessions(privateMode)) {
++                WindowWidget window = mAudioOwners.get(session);
++                if (!windows.contains(window)) {
++                    mAudioOwners.remove(session);
++                    window = null;
+                 }
++                WindowPlacement slot = window == null ? WindowPlacement.FRONT : window.getWindowPlacement();
++                float position = slot.isLeftSide() ? -0.7f : slot.isRightSide() ? 0.7f : 0f;
++                CueShield.updateAudio(session, window == null ? 1f : window.cueVolume,
++                        mAllMuted || (window != null && window.cueMuted), position);
+             }
+         }
+-        for (WindowWidget w : getCurrentWindows()) {
+-            if (w != null && w.getSession() != null && w.getSession().getActiveVideo() != null) {
+-                w.getSession().getActiveVideo().setMuted(mAllMuted);
+-            }
++    }
++
++    /** Move the selected tab and keep every displaced tab in its original privacy mode. */
++    public void cueMoveTab(@NonNull WindowPlacement slot) {
++        WindowWidget source = getFocusedWindow();
++        if (source == null || source.getSession() == null || mFullscreenWindow != null ||
++                source.getWindowPlacement() == slot) return;
++        Session moving = source.getSession();
++        WindowWidget target = getWindowWithPlacement(slot);
++        if (target == null && !canOpenNewWindow()) return;
++        Session replacement = target == null ? null : target.getSession();
++        if (replacement == null) {
++            replacement = SessionStore.get().getSortedSessions(mPrivateMode).stream()
++                    .filter(tab -> !tab.isWebExtensionSession() && tab != moving
++                            && getWindowWithSession(tab, mPrivateMode) == null)
++                    .findFirst().orElse(null);
+         }
+-        updateViews();
++        if (replacement == null) {
++            replacement = SessionStore.get().createSuspendedSession(null, mPrivateMode);
++            replacement.loadHomePage();
++        }
++        if (target == null) {
++            setFirstPaint(source, replacement);
++            source.setSession(replacement, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE);
++            target = createWindow(moving);
++            placeWindow(target, slot);
++            updateMaxWindowScales();
++            mWidgetManager.addWidget(target);
++        } else {
++            // Release both displays before attaching the destination's previous tab to the source.
++            Session temporary = SessionStore.get().createSuspendedSession(null, mPrivateMode);
++            source.setSession(temporary, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE, false);
++            setFirstPaint(target, moving);
++            target.setSession(moving, WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE);
++            setFirstPaint(source, replacement);
++            source.setSession(replacement, WindowWidget.DEACTIVATE_CURRENT_SESSION);
++            SessionStore.get().destroySession(temporary);
++        }
++        updateCurvedMode(true);
++        cueFocusWindow(target);
++        saveState();
++    }
++
++    public List<Session> cueFindTabs(String search) {
++        String query = search.trim().toLowerCase(java.util.Locale.ROOT);
++        return SessionStore.get().getSortedSessions(mPrivateMode).stream()
++                .filter(tab -> !tab.isWebExtensionSession())
++                .filter(tab -> query.isEmpty()
++                        || Objects.toString(tab.getCurrentTitle(), "").toLowerCase(java.util.Locale.ROOT).contains(query)
++                        || Objects.toString(tab.getCurrentUri(), "").toLowerCase(java.util.Locale.ROOT).contains(query))
++                .collect(Collectors.toList());
+     }
+ 
+     private ArrayList<Session> parkedList() {
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index eb9e175..69c3115 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "BrowserWorld.h"
++#include "CueCinemaSurface.h"
+ #include "Controller.h"
+ #include "ControllerContainer.h"
+ #include "FadeAnimation.h"
+@@ -217,6 +218,7 @@ struct BrowserWorld::State {
+   WidgetPtr resizingWidget;
+   SplashAnimationPtr splashAnimation;
+   VRVideoPtr vrVideo;
++  std::unique_ptr<CueCinemaSurface> cueCinema;
+   PerformanceMonitorPtr monitor;
+   WidgetMoverPtr movingWidget;
+   WidgetResizerPtr widgetResizer;
+@@ -969,6 +971,38 @@ BrowserWorld::State::UpdateCueInputs() {
+ 
+ void
+ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
++  if (cueCinema) {
++    for (auto& controller : controllers->GetControllers()) {
++      if (!controller.enabled) continue;
++      if (wasGoBackButtonClicked(controller, false)) SimulateBack();
++      const uint32_t changed = controller.buttonState & ~controller.lastButtonState;
++      if (changed & ControllerDelegate::BUTTON_TRIGGER) VRBrowser::ToggleCueCinemaPlayback();
++      auto& optics = cueCinema->optics;
++      if (controller.numAxes > device::kImmersiveAxisThumbstickY) {
++        float x = controller.immersiveAxes[device::kImmersiveAxisThumbstickX];
++        float y = controller.immersiveAxes[device::kImmersiveAxisThumbstickY];
++        if (std::abs(x) < 0.22f) x = 0.0f;
++        if (std::abs(y) < 0.22f) y = 0.0f;
++        if (controller.leftHanded) {
++          optics[11] = std::clamp(optics[11] + x * 0.0004f, -0.08f, 0.08f); // convergence
++          optics[4] = std::clamp(optics[4] + y * 0.01f, -1.4f, 1.4f); // tilt
++          if (changed & ControllerDelegate::BUTTON_THUMBSTICK) optics[2] = 1.0f - optics[2]; // eye swap
++        } else {
++          optics[10] = std::clamp(optics[10] + x * 0.001f, -0.25f, 0.3f); // barrel
++          if (optics[0] < 3) optics[6] = std::clamp(optics[6] * (1.0f - y * 0.012f), 0.4f, 6.0f);
++          else optics[5] = std::clamp(optics[5] * (1.0f + y * 0.012f), 0.35f, 2.6f);
++          if (changed & ControllerDelegate::BUTTON_THUMBSTICK) optics[12] = 1.0f; // restore IPD
++        }
++      }
++      controller.lastButtonState = controller.buttonState;
++      if (controller.widget) {
++        VRBrowser::HandleMotionEvent(controller.widget, controller.index, jboolean(controller.focused),
++                                     jboolean(false), controller.pointerX, controller.pointerY);
++        controller.widget = 0;
++      }
++    }
++    return;
++  }
+   EnsureControllerFocused();
+   UpdateCueInputs();
+   if (!externalVR->IsPresenting()) {
+@@ -1723,6 +1757,7 @@ BrowserWorld::ShutdownJava() {
+ 
+ void
+ BrowserWorld::ShutdownGL() {
++  if (m.cueCinema) CueCinemaStop(m.cueCinema->token);
+   ASSERT_ON_RENDER_THREAD();
+   VRB_LOG("BrowserWorld::ShutdownGL");
+   if (!m.glInitialized) {
+@@ -2069,6 +2104,11 @@ BrowserWorld::UpdatePointerColor() {
+ void
+ BrowserWorld::SetSurfaceTexture(const std::string& aName, jobject& aSurface) {
+   ASSERT_ON_RENDER_THREAD();
++  if (m.cueCinema && m.cueCinema->MatchesName(aName)) {
++    m.cueCinema->Attach(aSurface);
++    if (aSurface) VRBrowser::DispatchCueCinemaSurface(m.cueCinema->token, aSurface);
++    return;
++  }
+   VRB_LOG("SetSurfaceTexture: %s", aName.c_str());
+   WidgetPtr widget = m.FindWidget([=](const WidgetPtr& aWidget) -> bool {
+     return aName == aWidget->GetSurfaceTextureName();
+@@ -2403,6 +2443,40 @@ isFrontFacingVRProjection(VRVideo::VRVideoProjection projection){
+   }
+ }
+ 
++void
++BrowserWorld::CueCinemaStart(int token) {
++  ASSERT_ON_RENDER_THREAD();
++  if (m.cueCinema) CueCinemaStop(m.cueCinema->token);
++  m.cueCinema = std::make_unique<CueCinemaSurface>(m.context, m.env, token);
++}
++
++void
++BrowserWorld::CueCinemaOptics(int token, JNIEnv* env, jfloatArray values) {
++  if (m.cueCinema && m.cueCinema->token == token &&
++      env->GetArrayLength(values) == CueCinemaSurface::kOpticsCount) {
++    env->GetFloatArrayRegion(values, 0, CueCinemaSurface::kOpticsCount, m.cueCinema->optics.data());
++  }
++}
++
++void
++BrowserWorld::CueCinemaSize(int token, int width, int height, float aspect) {
++  if (m.cueCinema && m.cueCinema->token == token) m.cueCinema->SetSize(width, height, aspect);
++}
++
++void
++BrowserWorld::CueCinemaReady(int token) {
++  if (m.cueCinema && m.cueCinema->token == token) m.cueCinema->SetReady();
++}
++
++void
++BrowserWorld::CueCinemaStop(int token) {
++  if (m.cueCinema && m.cueCinema->token == token) {
++    // Remove ownership before destroying the SurfaceTexture: the factory notifies this world.
++    auto end = std::move(m.cueCinema);
++    end.reset();
++  }
++}
++
+ void
+ BrowserWorld::ShowVRVideo(const int aWindowHandle, const int aVideoProjection) {
+   WidgetPtr widget = m.GetWidget(aWindowHandle);
+@@ -2561,6 +2635,11 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+   const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
+   m.device->BindEye(aEye);
+ 
++  if (m.cueCinema && m.cueCinema->Draw(*camera, m.device->GetHeadTransform(), aEye,
++                                      m.device->IsPassthroughEnabled())) {
++    return;
++  }
++
+   // Draw skybox or passthrough layer.
+   if (!m.device->IsPassthroughEnabled() || m.device->usesPassthroughCompositorLayer()) {
+     m.drawList->Reset();
+@@ -2613,6 +2692,7 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+   m.rootTransparent->Cull(*m.cullVisitor, *m.drawList);
+   m.drawList->Draw(*camera);
+   VRB_GL_CHECK(glDepthMask(GL_TRUE));
++
+ }
+ 
+ void
+@@ -2932,6 +3012,31 @@ JNI_METHOD(void, updatePointerColorNative)
+   crow::BrowserWorld::Instance().UpdatePointerColor();
+ }
+ 
++JNI_METHOD(void, cueCinemaStartNative)
++(JNIEnv*, jobject, jint token) {
++  crow::BrowserWorld::Instance().CueCinemaStart(token);
++}
++
++JNI_METHOD(void, cueCinemaOpticsNative)
++(JNIEnv* env, jobject, jint token, jfloatArray values) {
++  crow::BrowserWorld::Instance().CueCinemaOptics(token, env, values);
++}
++
++JNI_METHOD(void, cueCinemaSizeNative)
++(JNIEnv*, jobject, jint token, jint width, jint height, jfloat aspect) {
++  crow::BrowserWorld::Instance().CueCinemaSize(token, width, height, aspect);
++}
++
++JNI_METHOD(void, cueCinemaReadyNative)
++(JNIEnv*, jobject, jint token) {
++  crow::BrowserWorld::Instance().CueCinemaReady(token);
++}
++
++JNI_METHOD(void, cueCinemaStopNative)
++(JNIEnv*, jobject, jint token) {
++  crow::BrowserWorld::Instance().CueCinemaStop(token);
++}
++
+ JNI_METHOD(void, showVRVideoNative)
+ (JNIEnv*, jobject, jint aWindowHandle, jint aVideoProjection) {
+   crow::BrowserWorld::Instance().ShowVRVideo(aWindowHandle, aVideoProjection);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index c02b083..6686999 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -68,6 +68,11 @@ public:
+   void LayoutWidget(int32_t aHandle);
+   void SetBrightness(const float aBrightness);
+   void ExitImmersive();
++  void CueCinemaStart(int token);
++  void CueCinemaOptics(int token, JNIEnv* env, jfloatArray values);
++  void CueCinemaSize(int token, int width, int height, float aspect);
++  void CueCinemaReady(int token);
++  void CueCinemaStop(int token);
+   void ShowVRVideo(const int aWindowHandle, const int aVideoProjection);
+   void HideVRVideo();
+   void SetControllersVisible(const bool aVisible);
+diff --git a/app/src/main/cpp/CueCinemaSurface.cpp b/app/src/main/cpp/CueCinemaSurface.cpp
+new file mode 100644
+index 0000000..ef7294c
+--- /dev/null
++++ b/app/src/main/cpp/CueCinemaSurface.cpp
+@@ -0,0 +1,185 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "CueCinemaSurface.h"
++#include "CueCinemaShader.h"
++#include "vrb/Camera.h"
++#include "vrb/Logger.h"
++#include "vrb/Matrix.h"
++#include "vrb/TextureSurface.h"
++#include <algorithm>
++
++namespace crow {
++
++namespace {
++GLuint Compile(GLenum stage, const char* source) {
++  GLuint shader = glCreateShader(stage);
++  glShaderSource(shader, 1, &source, nullptr);
++  glCompileShader(shader);
++  GLint ok = GL_FALSE;
++  glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++  if (ok) return shader;
++  char message[512]{};
++  glGetShaderInfoLog(shader, sizeof(message), nullptr, message);
++  VRB_ERROR("Cue cinema shader: %s", message);
++  glDeleteShader(shader);
++  return 0;
++}
++}
++
++CueCinemaSurface::CueCinemaSurface(vrb::RenderContextPtr& context, JNIEnv* env, int id)
++    : token(id), mTexture(vrb::TextureSurface::Create(context, "cue-cinema-" + std::to_string(id))), mEnv(env) {}
++
++CueCinemaSurface::~CueCinemaSurface() {
++  if (mMatrix) mEnv->DeleteGlobalRef(mMatrix);
++  if (mBuffer) glDeleteBuffers(1, &mBuffer);
++  if (mVao) glDeleteVertexArrays(1, &mVao);
++  if (mProgram) glDeleteProgram(mProgram);
++}
++
++bool CueCinemaSurface::MatchesName(const std::string& name) const {
++  return mTexture && mTexture->GetName() == name;
++}
++
++void CueCinemaSurface::Attach(jobject texture) {
++  mSurfaceTexture = texture;
++  if (!texture || mGetTransform) return;
++  jclass type = mEnv->GetObjectClass(texture);
++  mGetTransform = mEnv->GetMethodID(type, "getTransformMatrix", "([F)V");
++  mEnv->DeleteLocalRef(type);
++  auto matrix = mEnv->NewFloatArray(16);
++  mMatrix = static_cast<jfloatArray>(mEnv->NewGlobalRef(matrix));
++  mEnv->DeleteLocalRef(matrix);
++}
++
++void CueCinemaSurface::SetSize(int width, int height, float pixelAspect) {
++  mWidth = width;
++  mHeight = height;
++  mAspect = height > 0 ? (static_cast<float>(width) / height) * pixelAspect : 1.0f;
++}
++
++bool CueCinemaSurface::Initialize() {
++  if (mInitialized) return mProgram != 0;
++  mInitialized = true;
++  GLuint vertex = Compile(GL_VERTEX_SHADER, kCinemaVertex);
++  GLuint fragment = Compile(GL_FRAGMENT_SHADER, kCinemaFragment);
++  if (vertex && fragment) {
++    mProgram = glCreateProgram();
++    glAttachShader(mProgram, vertex);
++    glAttachShader(mProgram, fragment);
++    glBindAttribLocation(mProgram, 0, "p");
++    glLinkProgram(mProgram);
++    GLint ok = GL_FALSE;
++    glGetProgramiv(mProgram, GL_LINK_STATUS, &ok);
++    if (!ok) {
++      char message[512]{};
++      glGetProgramInfoLog(mProgram, sizeof(message), nullptr, message);
++      VRB_ERROR("Cue cinema program: %s", message);
++      glDeleteProgram(mProgram);
++      mProgram = 0;
++    }
++  }
++  if (vertex) glDeleteShader(vertex);
++  if (fragment) glDeleteShader(fragment);
++  if (!mProgram) return false;
++
++  GLint oldVao = 0, oldBuffer = 0;
++  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVao);
++  glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldBuffer);
++  const float vertices[] = {-1, -1, 1, -1, -1, 1, 1, 1};
++  glGenVertexArrays(1, &mVao);
++  glGenBuffers(1, &mBuffer);
++  glBindVertexArray(mVao);
++  glBindBuffer(GL_ARRAY_BUFFER, mBuffer);
++  glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++  glEnableVertexAttribArray(0);
++  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++  glBindVertexArray(oldVao);
++  glBindBuffer(GL_ARRAY_BUFFER, oldBuffer);
++  return true;
++}
++
++bool CueCinemaSurface::Draw(const vrb::Camera& camera, const vrb::Matrix& head, device::Eye eye,
++                            bool passthrough) {
++  if (!mReady || !mTexture->GetHandle() || !mSurfaceTexture || !mGetTransform || !mMatrix ||
++      mWidth <= 0 || mHeight <= 0 || !Initialize()) return false;
++  float textureMatrix[16]{};
++  mEnv->CallVoidMethod(mSurfaceTexture, mGetTransform, mMatrix);
++  if (mEnv->ExceptionCheck()) {
++    mEnv->ExceptionClear();
++    return false;
++  }
++  mEnv->GetFloatArrayRegion(mMatrix, 0, 16, textureMatrix);
++
++  GLint program, vao, active, texture;
++  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
++  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
++  glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
++  glActiveTexture(GL_TEXTURE0);
++  glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &texture);
++  const auto depth = glIsEnabled(GL_DEPTH_TEST);
++  const auto blend = glIsEnabled(GL_BLEND);
++  const auto cull = glIsEnabled(GL_CULL_FACE);
++  glDisable(GL_DEPTH_TEST);
++  glDisable(GL_BLEND);
++  glDisable(GL_CULL_FACE);
++  glBindVertexArray(mVao);
++  glBindTexture(GL_TEXTURE_EXTERNAL_OES, mTexture->GetHandle());
++  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  glUseProgram(mProgram);
++
++  // Use the compositor's per-eye projection and the tracked optical baseline.
++  const float* frustum = camera.GetPerspective().Data();
++  const auto world = camera.GetView().AfineInverse();
++  const auto position = head.GetTranslation();
++  const auto offset = world.GetTranslation() - position;
++  const auto point = position + offset * optics[12];
++  const float* pose = world.Data();
++  const float rotation[]{pose[0], pose[1], pose[2], pose[4], pose[5], pose[6], pose[8], pose[9], pose[10]};
++  const auto location = [this](const char* name) { return glGetUniformLocation(mProgram, name); };
++  const auto f = [&](const char* name, float value) { glUniform1f(location(name), value); };
++  const auto i = [&](const char* name, int value) { glUniform1i(location(name), value); };
++  i("tex", 0);
++  i("immersive", 1);
++  i("shape", static_cast<int>(optics[0]));
++  i("packing", static_cast<int>(optics[1]));
++  f("eye", (eye == device::Eye::Right) != (optics[2] != 0) ? 1.0f : 0.0f);
++  f("yaw", optics[3]);
++  f("pitch", optics[4]);
++  f("fov", std::clamp(optics[5], 0.35f, 2.6f));
++  f("zoom", std::clamp(optics[6], 0.4f, 6.0f));
++  glUniform2f(location("pan"), optics[7], optics[8]);
++  f("lensScale", std::clamp(optics[9], 0.75f, 1.30f));
++  f("barrel", optics[10]);
++  f("stereoShift", optics[11]);
++  i("keyMode", passthrough ? static_cast<int>(optics[13]) : 0);
++  f("keySim", optics[14]);
++  f("keySmooth", optics[15]);
++  f("keyDespill", optics[16]);
++  glUniform3f(location("keyColor"), optics[17], optics[18], optics[19]);
++  f("brightness", optics[20]);
++  f("contrast", optics[21]);
++  f("saturation", optics[22]);
++  f("videoAspect", mAspect);
++  glUniform2f(location("pixelSize"), 1.0f / mWidth, 1.0f / mHeight);
++  glUniform3f(location("eyePosition"), point.x(), point.y(), point.z());
++  glUniform4f(location("frustum"), frustum[0], frustum[5], frustum[8], frustum[9]);
++  glUniformMatrix3fv(location("camera"), 1, GL_FALSE, rotation);
++  glUniformMatrix4fv(location("textureTransform"), 1, GL_FALSE, textureMatrix);
++  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++
++  glUseProgram(program);
++  glBindVertexArray(vao);
++  glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
++  glActiveTexture(active);
++  if (cull) glEnable(GL_CULL_FACE);
++  if (blend) glEnable(GL_BLEND);
++  if (depth) glEnable(GL_DEPTH_TEST);
++  return true;
++}
++
++} // namespace crow
+diff --git a/app/src/main/cpp/CueCinemaSurface.h b/app/src/main/cpp/CueCinemaSurface.h
+new file mode 100644
+index 0000000..fcf696a
+--- /dev/null
++++ b/app/src/main/cpp/CueCinemaSurface.h
+@@ -0,0 +1,50 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef CUE_CINEMA_SURFACE_H
++#define CUE_CINEMA_SURFACE_H
++
++#include "Device.h"
++#include "vrb/Forward.h"
++#include "vrb/gl.h"
++#include <array>
++#include <jni.h>
++#include <string>
++
++namespace crow {
++
++class CueCinemaSurface {
++public:
++  static constexpr size_t kOpticsCount = 23;
++  using Optics = std::array<float, kOpticsCount>;
++
++  CueCinemaSurface(vrb::RenderContextPtr& context, JNIEnv* env, int token);
++  ~CueCinemaSurface();
++
++  const int token;
++  Optics optics{};
++  void SetSize(int width, int height, float pixelAspect);
++  void SetReady() { mReady = true; }
++  bool MatchesName(const std::string& name) const;
++  void Attach(jobject surfaceTexture);
++  bool Draw(const vrb::Camera& camera, const vrb::Matrix& head, device::Eye eye, bool passthrough);
++
++private:
++  bool Initialize();
++
++  vrb::TextureSurfacePtr mTexture;
++  JNIEnv* const mEnv;
++  jobject mSurfaceTexture = nullptr; // Held by the SurfaceTextureFactory until this renderer is destroyed.
++  jfloatArray mMatrix = nullptr;
++  jmethodID mGetTransform = nullptr;
++  GLuint mProgram = 0, mVao = 0, mBuffer = 0;
++  bool mReady = false;
++  bool mInitialized = false;
++  int mWidth = 0, mHeight = 0;
++  float mAspect = 1.0f;
++};
++
++} // namespace crow
++
++#endif
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 7c092ef..da2df19 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -82,6 +82,8 @@ const char* const kOnMaxCompositionLayersAvailableSignature = "(I)V";
+ JNIEnv* sEnv = nullptr;
+ jclass sBrowserClass = nullptr;
+ jobject sActivity = nullptr;
++jmethodID sToggleCueCinemaPlayback = nullptr;
++jmethodID sDispatchCueCinemaSurface = nullptr;
+ jmethodID sDispatchCreateWidget = nullptr;
+ jmethodID sDispatchCreateWidgetLayer = nullptr;
+ jmethodID sHandleMotionEvent = nullptr;
+@@ -136,6 +138,8 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+     return;
+   }
+ 
++  sToggleCueCinemaPlayback = FindJNIMethodID(sEnv, sBrowserClass, "toggleCueCinemaPlayback", "()V");
++  sDispatchCueCinemaSurface = FindJNIMethodID(sEnv, sBrowserClass, "dispatchCueCinemaSurface", "(ILandroid/graphics/SurfaceTexture;)V");
+   sDispatchCreateWidget = FindJNIMethodID(sEnv, sBrowserClass, kDispatchCreateWidgetName, kDispatchCreateWidgetSignature);
+   sDispatchCreateWidgetLayer = FindJNIMethodID(sEnv, sBrowserClass, kDispatchCreateWidgetLayerName, kDispatchCreateWidgetLayerSignature);
+   sHandleMotionEvent = FindJNIMethodID(sEnv, sBrowserClass, kHandleMotionEventName, kHandleMotionEventSignature);
+@@ -189,6 +193,8 @@ VRBrowser::ShutdownJava() {
+ 
+   sBrowserClass = nullptr;
+ 
++  sToggleCueCinemaPlayback = nullptr;
++  sDispatchCueCinemaSurface = nullptr;
+   sDispatchCreateWidget = nullptr;
+   sDispatchCreateWidgetLayer = nullptr;
+   sHandleMotionEvent = nullptr;
+@@ -221,6 +227,18 @@ VRBrowser::ShutdownJava() {
+   sOnMaxCompositionLayersAvailable = nullptr;
+ }
+ 
++void
++VRBrowser::ToggleCueCinemaPlayback() {
++  if (!ValidateMethodID(sEnv, sActivity, sToggleCueCinemaPlayback, __FUNCTION__)) return;
++  sEnv->CallVoidMethod(sActivity, sToggleCueCinemaPlayback);
++}
++
++void
++VRBrowser::DispatchCueCinemaSurface(jint aToken, jobject aSurfaceTexture) {
++  if (!ValidateMethodID(sEnv, sActivity, sDispatchCueCinemaSurface, __FUNCTION__)) return;
++  sEnv->CallVoidMethod(sActivity, sDispatchCueCinemaSurface, aToken, aSurfaceTexture);
++}
++
+ void
+ VRBrowser::DispatchCreateWidget(jint aWidgetHandle, jobject aSurface, jint aWidth, jint aHeight) {
+   if (!ValidateMethodID(sEnv, sActivity, sDispatchCreateWidget, __FUNCTION__)) { return; }
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index e45cde4..a141e11 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -19,6 +19,8 @@ namespace VRBrowser {
+ void InitializeJava(JNIEnv* aEnv, jobject aActivity);
+ JNIEnv * Env();
+ void ShutdownJava();
++void ToggleCueCinemaPlayback();
++void DispatchCueCinemaSurface(jint aToken, jobject aSurfaceTexture);
+ void DispatchCreateWidget(jint aWidgetHandle, jobject aSurfaceTexture, jint aWidth, jint aHeight);
+ void DispatchCreateWidgetLayer(jint aWidgetHandle, jobject aSurface, jint aWidth, jint aHeight, const std::function<void()>& aFirstCompositeCallback);
+ void HandleMotionEvent(jint aWidgetHandle, jint aController, jboolean aFocused, jboolean aPressed, jfloat aX, jfloat aY);
+-- 
+2.50.1 (Apple Git-155)
+

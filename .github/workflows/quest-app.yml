@@ -15,6 +15,10 @@ on:
         description: Numeric Meta Horizon Store App ID to enable VRC.Quest.Security.1 entitlement check (blank = sideload build)
         type: string
         default: ''
+      version_code:
+        description: Android version code for an exact release (blank = the generated build code)
+        type: string
+        default: ''
       diag:
         description: Also build the diagnostic copy (separate app id, engine console in the headset log)
         type: boolean
@@ -71,6 +75,7 @@ jobs:
       - name: Build
         env:
           META_HORIZON_APP_ID: ${{ inputs.meta_horizon_app_id || vars.META_HORIZON_APP_ID }}
+          CUE_QUEST_VERSION_CODE: ${{ inputs.version_code }}
         run: quest/build.sh "$RUNNER_TEMP/quest"
 
       - name: Build the audit copy

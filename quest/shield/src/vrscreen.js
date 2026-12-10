@@ -1,18 +1,4 @@
-// Cue for Quest v0.5.0: Pro VR Cinema & MR Entertainment Engine (clean-room).
-//
-// Works on any HTML5 video on any website, in both Normal tabs and Vanish (zero persistence):
-// - 10 projections in one GPU WebGL shader: Flat, 3D SBS, 3D TB, 180, 180 3D, 360, 360 3D,
-//   Fisheye 180 (MKX200 / VRCA220), Fisheye 180 3D, and YouTube EAC 360.
-// - Optical Comfort controls (HereSphere-inspired): Lying-Down Ceiling Tilt (+38 deg),
-//   Pitch/Yaw/FOV, Barrel Distortion / Lens Scale, Eye Swap (L<->R), Horizontal Stereo Shift,
-//   Brightness, Contrast, and Saturation.
-// - Mixed Reality Passthrough Keying (DeoVR-inspired): Green Screen, Blue Screen, Black Luma,
-//   and Alpha-Packed (Right-Half Alpha) with Similarity, Smoothness, and Despill sliders.
-// - Open deovr.json auto-detection (reads <link rel="deovr"> / JSON metadata to auto-select
-//   projection and stereo format).
-// - Playback power tools: A-B Loop, Speed (0.5x-2.0x), -10s/+10s skip, Mute, VR hand-off.
-//
-// Everything runs locally in this tab's memory: nothing leaves the headset and nothing is stored.
+// Cue Quest cinema. Rendering, source selection and optics state live in this tab.
 
 (() => {
   if (window.top !== window || window.__cueVrScreen) return;
@@ -26,8 +12,8 @@
     { id: '180-sbs', label: '180° 3D' },
     { id: '360', label: '360°' },
     { id: '360-tb', label: '360° 3D' },
-    { id: 'fisheye', label: 'Fisheye' },
-    { id: 'fisheye-sbs', label: 'Fisheye 3D' },
+    { id: 'fisheye', label: 'Fisheye 180°' },
+    { id: 'fisheye-sbs', label: 'Fisheye 180° 3D' },
     { id: 'eac-360', label: 'EAC 360°' },
   ];
 
@@ -41,53 +27,85 @@
 
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-  // Open deovr.json metadata parser (standard public DeoVR schema: screenType, stereoMode, is3d).
-  let deoHint = null;
-  function parseDeoMeta(obj) {
-    if (!obj || typeof obj !== 'object') return null;
-    const screen = String(obj.screenType || '').toLowerCase();
-    const stereo = String(obj.stereoMode || '').toLowerCase();
-    const is3d = obj.is3d === true || obj.is3d === 1 || stereo === 'sbs' || stereo === 'tb' || stereo === 'lr' || stereo === 'rl';
-    if (screen.includes('fisheye') || screen.includes('mkx') || screen.includes('vrca')) {
-      return is3d ? 'fisheye-sbs' : 'fisheye';
-    }
-    if (screen === 'dome' || screen === '180') return is3d ? '180-sbs' : '180';
-    if (screen === 'sphere' || screen === '360') return (stereo === 'tb' || is3d) ? '360-tb' : '360';
-    if (screen === 'flat') return is3d ? (stereo === 'tb' ? 'flat-tb' : 'flat-sbs') : 'flat';
+  const stereoLayout = (item) => {
+    const mode = String(item.stereoMode || '').trim().toLowerCase();
+    if (/^(tb|ou|top-bottom)$/.test(mode)) return 'tb';
+    if (/^(sbs|lr|rl|cuv)$/.test(mode)) return 'sbs';
+    return item.is3d === true || item.is3d === 1 ? 'sbs' : '';
+  };
+
+  function parseDeoMeta(item) {
+    if (!item || typeof item !== 'object') return null;
+    const screen = String(item.screenType || '').trim().toLowerCase();
+    const stereo = stereoLayout(item);
+    if (screen === 'eac') return 'eac-360';
+    if (/fisheye|mkx|vrca|rf52/.test(screen)) return stereo ? 'fisheye-sbs' : 'fisheye';
+    if (screen === 'dome' || screen === '180') return stereo ? '180-sbs' : '180';
+    if (screen === 'sphere' || screen === '360') return stereo ? '360-tb' : '360';
+    if (screen === 'flat') return stereo ? 'flat-' + stereo : 'flat';
     return null;
   }
 
-  function detectDeoHint() {
+  function webUrl(path, base = location.href) {
+    if (typeof path !== 'string' || !path.trim()) return null;
     try {
-      // Check inline JSON scripts or meta tags exposing DeoVR metadata
-      const scripts = document.querySelectorAll('script[type="application/json"], script[type="application/ld+json"]');
-      for (const s of scripts) {
-        if (!s.textContent || s.textContent.length > 200000) continue;
-        if (!s.textContent.includes('screenType') && !s.textContent.includes('stereoMode')) continue;
-        try {
-          const parsed = JSON.parse(s.textContent);
-          const hit = parseDeoMeta(parsed) || (parsed.scenes && parsed.scenes[0] && parsed.scenes[0].list && parseDeoMeta(parsed.scenes[0].list[0]));
-          if (hit) { deoHint = hit; return hit; }
-        } catch { /* ignore malformed JSON */ }
-      }
-      const link = document.querySelector('link[rel="deovr"], link[href*="deovr.json"]');
-      if (link && link.href && link.href.startsWith(location.origin)) {
-        fetch(link.href, { credentials: 'same-origin' })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((j) => {
-            const hit = parseDeoMeta(j) || (j && j.scenes && j.scenes[0] && j.scenes[0].list && parseDeoMeta(j.scenes[0].list[0]));
-            if (hit) deoHint = hit;
-          })
-          .catch(() => {});
-      }
-    } catch { /* ignore */ }
-    return deoHint;
+      const url = new URL(path.replace(/^deovr:\/\//i, ''), base);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+    } catch { return null; }
   }
-  detectDeoHint();
+
+  function advertisedFeed() {
+    const link = document.querySelector('link[rel~="deovr"], link[href*="deovr.json"], a[href^="deovr://"]');
+    return (link && webUrl(link.getAttribute('href'))) ||
+      (/\.json$/i.test(location.pathname) ? location.href : null);
+  }
+
+  function inlineFeed() {
+    for (const script of document.querySelectorAll('script[type="application/json"], script[type="application/ld+json"]')) {
+      const json = script.textContent;
+      if (!json || json.length > 200000 || !/screenType|stereoMode|"scenes"/.test(json)) continue;
+      try {
+        const item = JSON.parse(json);
+        if (item?.scenes || parseDeoMeta(item)) return item;
+      } catch { /* Unrelated page metadata. */ }
+    }
+    return null;
+  }
+
+  function sceneList(feed) {
+    if (Array.isArray(feed?.scenes)) return feed.scenes.slice(0, 100).filter(Boolean);
+    return [{ name: 'Videos', list: Array.isArray(feed) ? feed : [feed] }];
+  }
+
+  function videoSources(item, base) {
+    const sources = [];
+    const add = (path, label, codec = '') => {
+      const url = webUrl(path, base);
+      if (url && !sources.some((source) => source.url === url)) sources.push({ url, label, codec });
+    };
+    add(item.path || item.url, 'Original');
+    for (const group of Array.isArray(item.encodings) ? item.encodings : []) {
+      for (const source of Array.isArray(group?.videoSources) ? group.videoSources : []) {
+        add(source?.url, [group.name, source?.resolution && source.resolution + 'p'].filter(Boolean).join(' '), group.name);
+      }
+    }
+    return sources.slice(0, 60);
+  }
+
+  function timeMarkers(item) {
+    return [item.timeStamps, item.timestamps, item.chapters, item.markers]
+      .flatMap((list) => Array.isArray(list) ? list.slice(0, 300) : [])
+      .filter(Boolean)
+      .map((entry) => ({ seconds: Number(entry.ts ?? entry.startTime ?? entry.time ?? entry.start ?? NaN), name: entry.name || entry.title }))
+      .filter(({ seconds }) => Number.isFinite(seconds) && seconds >= 0)
+      .sort((a, b) => a.seconds - b.seconds);
+  }
 
   // Guess projection from deovr.json hint, video dimensions, and page title/URL.
   function guessShape(video) {
-    if (deoHint) return deoHint;
+    const hint = inlineFeed();
+    const shape = parseDeoMeta(hint);
+    if (shape && !Array.isArray(hint?.scenes)) return shape;
     const w = (video && video.videoWidth) || 0;
     const h = (video && video.videoHeight) || 1;
     const ratio = w / h;
@@ -99,8 +117,9 @@
     const saysSbs = /\b(sbs|side[- ]?by[- ]?side|3d)\b/.test(words);
     const saysVr = says180 || says360 || saysFisheye || /\b(vr|virtual reality|immersive)\b/.test(words);
     if (saysFisheye) return Math.abs(ratio - 2) < 0.25 || saysSbs ? 'fisheye-sbs' : 'fisheye';
-    if (Math.abs(ratio - 2) < 0.12) return says180 ? '180-sbs' : '360';
-    if (Math.abs(ratio - 1) < 0.08) return says180 ? '180' : '360-tb';
+    if (says180 && (saysSbs || Math.abs(ratio - 2) < 0.12)) return '180-sbs';
+    if (says180) return '180';
+    if (says360 && (saysSbs || saysTb || Math.abs(ratio - 1) < 0.08)) return '360-tb';
     if (ratio > 3.2 && (saysVr || saysSbs)) return 'flat-sbs';
     if (saysTb && !says360) return 'flat-tb';
     return saysVr && says360 ? '360' : 'flat';
@@ -120,12 +139,19 @@
   .cue-vr-stage{position:fixed;inset:0;z-index:2147483647;background:#000;display:flex;flex-direction:column}
   .cue-vr-stage[data-mr="1"]{background:transparent}
   .cue-vr-stage canvas{flex:1;width:100%;min-height:0;touch-action:none;cursor:grab}
+  .cue-vr-stage canvas[data-picking]{cursor:crosshair}
   .cue-vr-stage canvas:active{cursor:grabbing}
   .cue-vr-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;padding:8px 10px;
     background:rgba(10,14,22,.94);border-top:1px solid rgba(255,255,255,.08)}
   .cue-vr-drawer{display:none;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:center;padding:10px 14px;
     background:rgba(14,19,30,.96);border-top:1px solid rgba(255,255,255,.1);color:#dce4f7;font:500 13px/1.2 system-ui,sans-serif}
   .cue-vr-drawer[data-open="1"]{display:flex}
+  .cue-vr-playlist{max-height:42vh;overflow:auto;justify-content:flex-start}
+  .cue-vr-playlist input,.cue-vr-playlist select{color:#e8eefc;background:#212a40;border:1px solid #546486;
+    padding:8px;border-radius:8px;font:inherit;max-width:100%}
+  .cue-vr-playlist input[type="url"]{flex:1;min-width:180px}
+  .cue-vr-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%}
+  .cue-vr-list h3,.cue-vr-list p{margin:0;width:100%;font:inherit}
   .cue-vr-ctrl{display:flex;align-items:center;gap:6px}
   .cue-vr-ctrl input[type="range"]{width:104px;accent-color:#2f7cf6;cursor:pointer}
   .cue-vr-bar .sep{width:1px;height:24px;background:rgba(255,255,255,.2);margin:0 4px}
@@ -133,13 +159,10 @@
     color:#e8eefc;font:500 18px/1.4 system-ui,sans-serif;text-align:center;background:rgba(0,0,0,.78);
     padding:18px 22px;border-radius:14px;display:none}
   `;
-  let styled = false;
-  function addStyle() {
-    if (styled) return;
-    styled = true;
+  function addStyle(root) {
     const style = document.createElement('style');
     style.textContent = CSS;
-    (document.head || document.documentElement).appendChild(style);
+    root.appendChild(style);
   }
 
   function button(label, onClick) {
@@ -188,19 +211,23 @@
   }
 
   function placePill(video) {
-    addStyle();
     if (!pill) {
+      const host = document.createElement('div');
+      const shadow = host.attachShadow({ mode: 'closed' });
+      addStyle(shadow);
       pill = document.createElement('div');
       pill.className = 'cue-vr-pill';
       pill.append(
-        button('\u25A3 Cinema / VR Screen', () => pillFor && openScreen(pillFor)),
-        button('\u25CE Full VR', () => pillFor && openVr(pillFor)),
+        button('▣ Cinema', () => openScreen(pillFor)),
+        button('◎ Full VR', () => pillFor && openVr(pillFor)),
+        button('Playlist', () => openScreen(pillFor, true)),
       );
       pill.addEventListener('pointerenter', () => clearTimeout(hideTimer));
-      document.documentElement.appendChild(pill);
+      shadow.appendChild(pill);
+      document.documentElement.appendChild(host);
     }
     pillFor = video;
-    const box = video.getBoundingClientRect();
+    const box = video?.getBoundingClientRect() || { left: 8, top: 8 };
     pill.style.left = `${Math.max(8, box.left + 12)}px`;
     pill.style.top = `${Math.max(8, box.top + 12)}px`;
     pill.style.opacity = '1';
@@ -208,7 +235,7 @@
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       if (pill) { pill.style.opacity = '0'; pill.style.pointerEvents = 'none'; }
-    }, 3500);
+    }, video ? 3500 : 12000);
   }
 
   document.addEventListener('pointermove', (event) => {
@@ -222,6 +249,11 @@
   document.addEventListener('play', (event) => {
     if (!stage && event.target instanceof HTMLVideoElement && bigVideos().includes(event.target)) placePill(event.target);
   }, true);
+
+  if (advertisedFeed() || inlineFeed() || /\.m3u8$/i.test(location.pathname)) placePill(null);
+  document.addEventListener('pointermove', (event) => {
+    if (!stage && event.isTrusted && event.clientX < 110 && event.clientY < 65 && !bigVideos().length) placePill(null);
+  }, { passive: true });
 
   function openVr(video) {
     const target = video;
@@ -243,20 +275,39 @@
   const FRAGMENT = `
     precision highp float;
     varying vec2 uv;
+    #ifdef CUE_NATIVE
+    uniform samplerExternalOES tex;
+    uniform mat4 textureTransform;
+    #else
     uniform sampler2D tex;
+    #endif
     uniform float yaw, pitch, fov, aspect, videoAspect;
     uniform int shape;
     uniform float zoom;
     uniform vec2 pan;
-    uniform float lensScale;     // Barrel/fisheye lens correction (0.75 - 1.30)
-    uniform float eyeSwap;       // 0.0 = left/top eye, 1.0 = right/bottom eye
-    uniform float stereoShift;   // Horizontal convergence / alignment offset
+    uniform float lensScale, barrel, eye, stereoShift;
+    uniform int packing;       // 0 mono, 1 side-by-side, 2 top-bottom
+    uniform int outputMode;    // 0 cinema, 1 eyedropper, 2 disparity measurement
+    uniform vec2 pickUv, pixelSize;
+    uniform bool immersive;
+    uniform mat3 camera;
+    uniform vec4 frustum;
+    uniform vec3 eyePosition;
+    uniform vec3 keyColor;
     uniform float brightness, contrast, saturation;
-    uniform int keyMode;         // 0 off, 1 green, 2 blue, 3 black luma, 4 alpha-packed right-half
+    uniform int keyMode;
     uniform float keySim, keySmooth, keyDespill;
     const float PI = 3.14159265;
 
+    vec4 pixel(vec2 q) {
+      #ifdef CUE_NATIVE
+      q = (textureTransform * vec4(q.x, 1.0 - q.y, 0.0, 1.0)).xy;
+      #endif
+      return texture2D(tex, q);
+    }
+
     vec4 gradeAndKey(vec4 c, vec2 rawUv) {
+      if (outputMode == 1) return vec4(c.rgb, 1.0);
       vec3 col = c.rgb;
       col = (col - 0.5) * contrast + 0.5;
       col *= brightness;
@@ -279,10 +330,15 @@
       } else if (keyMode == 3) {
         // Black luma key (hologram / dark backdrop into Quest passthrough)
         a = smoothstep(keySim, keySim + max(0.02, keySmooth), luma);
+      } else if (keyMode == 5) {
+        float distanceToKey = length(c.rgb - keyColor) / sqrt(3.0);
+        a = smoothstep(keySim, keySim + max(0.02, keySmooth), distanceToKey);
+        float gray = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        col = mix(col, vec3(gray), (1.0 - a) * keyDespill);
       } else if (keyMode == 4) {
         // Alpha-packed video (left half RGB, right half grayscale alpha matte)
         vec2 alphaUv = vec2(rawUv.x * 0.5 + 0.5, rawUv.y);
-        vec3 m = texture2D(tex, alphaUv).rgb;
+        vec3 m = pixel(alphaUv).rgb;
         a = dot(m, vec3(0.299, 0.587, 0.114));
       }
       return vec4(col * a, a);
@@ -303,84 +359,122 @@
         if (dir.y < 0.0) { face = 3.0; sc = vec2(-dir.z, dir.x) / ad.y; }
         else { face = 5.0; sc = vec2(dir.z, dir.x) / ad.y; }
       }
-      vec2 eac = atan(sc) * (2.0 / PI) * 0.5 + 0.5;
+      vec2 eac = atan(sc) * (2.0 / PI) + 0.5;
       float col = mod(face, 3.0);
       float row = floor(face / 3.0);
       return vec2((col + clamp(eac.x, 0.002, 0.998)) / 3.0, (row + clamp(eac.y, 0.002, 0.998)) / 2.0);
     }
 
-    void main(){
-      if (shape <= 2) {
-        float va = shape == 1 ? videoAspect * 0.5 : (shape == 2 ? videoAspect * 2.0 : videoAspect);
-        if (keyMode == 4 && shape == 0) va = videoAspect * 0.5;
-        vec2 q = (uv - 0.5) / zoom - pan;
-        if (aspect > va) q.x *= aspect / va; else q.y *= va / aspect;
-        q += 0.5;
-        if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) { gl_FragColor = vec4(0.0); return; }
-        vec2 sampleUv = vec2(q.x, 1.0 - q.y);
-        if (shape == 1) sampleUv.x = sampleUv.x * 0.5 + eyeSwap * 0.5 + stereoShift;
-        else if (shape == 2) sampleUv.y = sampleUv.y * 0.5 + eyeSwap * 0.5;
-        else if (keyMode == 4) sampleUv.x *= 0.5;
-        gl_FragColor = gradeAndKey(texture2D(tex, clamp(sampleUv, 0.0, 1.0)), vec2(q.x, 1.0 - q.y));
-        return;
-      }
-
-      float t = tan(fov * 0.5);
-      vec3 d = normalize(vec3((uv.x - 0.5) * 2.0 * t * aspect, (uv.y - 0.5) * 2.0 * t, -1.0));
+    vec3 aim(vec3 d) {
       float cp = cos(pitch), sp = sin(pitch);
       d = vec3(d.x, d.y * cp - d.z * sp, d.y * sp + d.z * cp);
       float cy = cos(yaw), sy = sin(yaw);
-      d = vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
+      return vec3(d.x * cy + d.z * sy, d.y, -d.x * sy + d.z * cy);
+    }
 
-      if (shape == 9) {
-        vec2 eUv = sampleEac(d);
-        gl_FragColor = gradeAndKey(texture2D(tex, eUv), eUv);
+    vec2 packedUv(vec2 q, float whichEye) {
+      if (packing > 0) q.x += (whichEye * 2.0 - 1.0) * stereoShift;
+      q = clamp(q, 0.0, 1.0);
+      if (packing == 1) q.x = clamp(q.x * 0.5, pixelSize.x * 0.5, 0.5 - pixelSize.x * 0.5) + whichEye * 0.5;
+      if (packing == 2) q.y = clamp(q.y * 0.5, pixelSize.y * 0.5, 0.5 - pixelSize.y * 0.5) + whichEye * 0.5;
+      return q;
+    }
+
+    vec4 sampleVideo(vec2 q) {
+      vec2 tc = packedUv(q, eye);
+      if (keyMode == 4) tc.x *= 0.5;
+      return gradeAndKey(pixel(tc), packedUv(q, eye));
+    }
+
+    float measure(float candidate, out float detail) {
+      float error = 0.0;
+      detail = 0.0;
+      for (int i = 0; i < 24; ++i) {
+        vec2 p = vec2(0.39 + float(i / 4) * 0.044, 0.43 + mod(float(i), 4.0) * 0.046);
+        vec2 t = packedUv(p, 0.0);
+        vec2 r = packedUv(p + vec2(candidate, 0.0), 1.0);
+        vec3 l = pixel(t).rgb, right = pixel(r).rgb;
+        vec3 adjacent = pixel(t + vec2(0.012, 0.0)).rgb;
+        error += length(l - right);
+        detail += length(l - adjacent);
+      }
+      detail /= 24.0;
+      return error / 24.0;
+    }
+
+    void main(){
+      if (outputMode == 2) {
+        float detail;
+        float cost = measure((uv.x - 0.5) * 0.12, detail);
+        gl_FragColor = vec4(cost, detail, 0.0, 1.0);
         return;
       }
 
+      vec2 screen = (outputMode == 1 ? pickUv : uv) * 2.0 - 1.0;
+      screen *= 1.0 + barrel * dot(screen, screen);
+      float t = tan(fov * 0.5);
+      vec3 d = vec3(screen.x * t * aspect, screen.y * t, -1.0);
+      if (immersive) {
+        vec2 ray = (screen + frustum.zw) / frustum.xy;
+        d = camera * vec3(ray * (t / tan(1.55 * 0.5)), -1.0);
+      }
+      d = aim(normalize(d));
+      if (shape <= 2) {
+        float va = videoAspect;
+        if (packing == 1) va *= 0.5;
+        if (packing == 2) va *= 2.0;
+        if (keyMode == 4) va *= 0.5;
+        vec2 q;
+        if (immersive) {
+          vec3 origin = aim(eyePosition);
+          if (d.z >= -0.001 || origin.z <= -2.0) { gl_FragColor = vec4(0.0); return; }
+          q = (origin + d * ((-2.0 - origin.z) / d.z)).xy / (2.4 * zoom);
+          if (va > 1.0) q.y *= va; else q.x /= va;
+        } else {
+          q = screen * 0.5 / zoom;
+          if (aspect > va) q.x *= aspect / va; else q.y *= va / aspect;
+          q.y += pitch / PI;
+        }
+        q = q - pan + 0.5;
+        if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) { gl_FragColor = vec4(0.0); return; }
+        gl_FragColor = sampleVideo(vec2(q.x, 1.0 - q.y));
+        return;
+      }
+
+      if (shape == 9) {
+        gl_FragColor = sampleVideo(sampleEac(d));
+        return;
+      }
       if (shape == 7 || shape == 8) {
-        // Equidistant Fisheye 180 (MKX200 / VRCA220 lens projection)
         float theta = acos(clamp(-d.z, -1.0, 1.0));
         float maxAngle = (PI * 0.5) * lensScale;
         if (theta > maxAngle) { gl_FragColor = vec4(0.0); return; }
-        float r = (theta / maxAngle) * 0.5;
-        float phi = atan(d.y, d.x);
-        vec2 fUv = vec2(0.5 + r * cos(phi), 0.5 - r * sin(phi));
-        if (fUv.x < 0.0 || fUv.x > 1.0 || fUv.y < 0.0 || fUv.y > 1.0) { gl_FragColor = vec4(0.0); return; }
-        vec2 sUv = fUv;
-        if (shape == 8) sUv.x = sUv.x * 0.5 + eyeSwap * 0.5 + stereoShift;
-        gl_FragColor = gradeAndKey(texture2D(tex, clamp(sUv, 0.0, 1.0)), fUv);
+        vec2 radial = length(d.xy) > 0.00001 ? normalize(d.xy) : vec2(0.0);
+        gl_FragColor = sampleVideo(vec2(0.5) + radial * vec2(1.0, -1.0) * (theta / maxAngle) * 0.5);
         return;
       }
 
       float lon = atan(d.x, -d.z);
       float lat = asin(clamp(d.y, -1.0, 1.0));
-      float u;
-      float v = 0.5 - (lat / (PI * lensScale));
-      if (shape == 3 || shape == 4) {
-        float halfSpan = PI * 0.5 * lensScale;
-        if (abs(lon) > halfSpan || v < 0.0 || v > 1.0) { gl_FragColor = vec4(0.0); return; }
-        u = lon / (2.0 * halfSpan) + 0.5;
-      } else {
-        u = lon / (2.0 * PI) + 0.5;
-        v = clamp(v, 0.0, 1.0);
-      }
-      vec2 baseUv = vec2(u, v);
-      vec2 sUv = baseUv;
-      if (shape == 4) sUv.x = sUv.x * 0.5 + eyeSwap * 0.5 + stereoShift;
-      if (shape == 6) sUv.y = sUv.y * 0.5 + eyeSwap * 0.5;
-      gl_FragColor = gradeAndKey(texture2D(tex, clamp(sUv, 0.0, 1.0)), baseUv);
+      float v = 0.5 - lat / (PI * lensScale);
+      float halfSpan = (shape == 3 || shape == 4) ? PI * 0.5 * lensScale : PI;
+      if (abs(lon) > halfSpan || v < 0.0 || v > 1.0) { gl_FragColor = vec4(0.0); return; }
+      gl_FragColor = sampleVideo(vec2(lon / (2.0 * halfSpan) + 0.5, v));
     }`;
 
-  function openScreen(video) {
+  function openScreen(originalVideo, startWithPlaylist = false) {
+    let video = originalVideo || document.createElement('video');
     if (stage) return;
-    addStyle();
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'closed' });
+    addStyle(shadow);
     if (pill) { pill.style.opacity = '0'; pill.style.pointerEvents = 'none'; }
 
     const view = {
       shape: guessShape(video),
       yaw: 0, pitch: 0, fov: 1.55, zoom: 1, panX: 0, panY: 0,
-      lensScale: 1.0, eyeSwap: 0, stereoShift: 0,
+      lensScale: 1.0, barrel: 0, eyeSwap: 0, stereoShift: 0, ipd: 1, packing: null,
+      keyColor: [0, 1, 0], auto: false, autoShift: 0,
       brightness: 1.0, contrast: 1.0, saturation: 1.0,
       keyMode: 0, keySim: 0.14, keySmooth: 0.12, keyDespill: 0.65,
       lyingDown: false,
@@ -398,12 +492,15 @@
     mrDrawer.className = 'cue-vr-drawer';
     const toolsDrawer = document.createElement('div');
     toolsDrawer.className = 'cue-vr-drawer';
+    const playlist = document.createElement('div');
+    playlist.className = 'cue-vr-drawer cue-vr-playlist';
     const bar = document.createElement('div');
     bar.className = 'cue-vr-bar';
 
     const shapeButtons = SHAPES.map((shape) => {
       const b = button(shape.label, () => {
         view.shape = shape.id;
+        view.packing = null;
         view.yaw = 0; view.pitch = view.lyingDown ? 0.66 : 0; view.zoom = 1; view.panX = 0; view.panY = 0;
         mark();
       });
@@ -429,11 +526,88 @@
     };
     video.addEventListener('timeupdate', onTimeUpdate);
 
+    const bindVideo = (target) => {
+      for (const [event, handler] of [['play', syncPlay], ['pause', syncPlay], ['timeupdate', onTimeUpdate], ['error', mediaError]]) {
+        video.removeEventListener(event, handler);
+        target.addEventListener(event, handler);
+      }
+      video = target;
+      mediaChanged = true;
+      syncPlay();
+    };
+    function optics() {
+      return [SHAPES.findIndex((shape) => shape.id === view.shape), stereoPacking(), view.eyeSwap,
+        view.yaw, view.pitch, view.fov, view.zoom, view.panX, view.panY, view.lensScale, view.barrel,
+        view.stereoShift - view.autoShift / 2, view.ipd, view.keyMode, view.keySim, view.keySmooth, view.keyDespill,
+        ...view.keyColor, view.brightness, view.contrast, view.saturation];
+    }
+
+    function showNativeState(message) {
+      if (message?.action !== 'cueCinemaState' || native?.id !== message.id) return;
+      if (message.state === 'playing') {
+        clearTimeout(nativeTimeout);
+        btnNative.toggleAttribute('data-on', true);
+        note.style.display = 'none';
+      } else {
+        finishNative(message.state);
+      }
+    }
+
+    async function toggleNative(event, picker = false) {
+      if (!event.isTrusted || !globalThis.browser?.runtime || xrSession) return;
+      if (native) return stopNative();
+      const url = webUrl(currentMedia?.url || video.currentSrc);
+      if (!picker && (!url?.startsWith('https:') || video.mediaKeys || video.srcObject)) {
+        return say('8K Native needs an unprotected, direct HTTPS media URL. Site sign-ins and browser-only streams stay in the web player.');
+      }
+      const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, '0')).join('');
+      native = { id, video, paused: video.paused };
+      video.pause();
+      btnNative.textContent = 'Exit Native';
+      say(picker ? 'Choose a video from Movies or another file provider.' : 'Opening the native player. Use Back on the controller to return.');
+      if (!picker) nativeTimeout = setTimeout(() => {
+        if (native?.id === id) {
+          stopNative();
+          say('The native player timed out. Web playback is available.');
+        }
+      }, 22000);
+      try {
+        const response = await browser.runtime.sendMessage({ action: picker ? 'cueCinemaPick' : 'cueCinemaPlay', id, url,
+          position: picker ? 0 : Math.round(video.currentTime * 1000), paused: false, muted: video.muted, volume: video.volume,
+          hls: !picker && /\.m3u8($|[?#])/i.test(url), optics: optics() });
+        if (!response?.ok && native?.id === id) finishNative('blocked');
+      } catch {
+        if (native?.id === id) finishNative('error');
+      }
+    }
+
+    function finishNative(state) {
+      const prior = native;
+      if (!prior) return;
+      native = null;
+      clearTimeout(nativeTimeout);
+      btnNative.textContent = '⚡ 8K Native';
+      btnNative.toggleAttribute('data-on', false);
+      note.style.display = 'none';
+      if (!closed && !prior.paused && prior.video === video) video.play().catch(() => {});
+      if (state === 'blocked' || state === 'error') say('Cue Shield or the native decoder could not play this source. Web playback is available.');
+    }
+
+    function stopNative() {
+      if (!native) return;
+      browser.runtime.sendMessage({ action: 'cueCinemaStop', id: native.id }).catch(() => {});
+      finishNative('stopped');
+    }
+
+    function mediaError() {
+      say('Cue could not play this source. Check codec support, HTTPS and CORS, or choose another encoding.');
+    }
+
     // Drawer toggles (only 1 drawer open at a time so video stays huge)
     let openDrawer = null;
     const setDrawer = (which, btn) => {
-      [opticsDrawer, mrDrawer, toolsDrawer].forEach((d) => { d.dataset.open = '0'; });
-      [btnOptics, btnMr, btnTools].forEach((b) => { delete b.dataset.on; });
+      [opticsDrawer, mrDrawer, toolsDrawer, playlist].forEach((d) => { d.dataset.open = '0'; });
+      [btnOptics, btnMr, btnTools, btnPlaylist].forEach((b) => { delete b.dataset.on; });
       if (openDrawer === which) { openDrawer = null; return; }
       openDrawer = which;
       which.dataset.open = '1';
@@ -444,10 +618,15 @@
     const btnMr = button('\uD83C\uDFAD MR Key', () => setDrawer(mrDrawer, btnMr));
     const btnTools = button('\u23F1 Loop/Speed', () => setDrawer(toolsDrawer, btnTools));
 
+    const btnPlaylist = button('Playlist', () => setDrawer(playlist, btnPlaylist));
+    const btnNative = button('⚡ 8K Native', toggleNative);
+
     // Optics Drawer (HereSphere-inspired comfort & optical calibration)
     const slPitch = slider('Tilt', -80, 80, 1, 0, (deg) => { view.pitch = (deg * Math.PI) / 180; view.lyingDown = false; syncLyingBtn(); });
     const slLens = slider('Lens', 0.75, 1.30, 0.01, 1.0, (v) => { view.lensScale = v; });
-    const slShift = slider('Stereo', -0.08, 0.08, 0.005, 0, (v) => { view.stereoShift = v; });
+    const slBarrel = slider('Barrel', -0.25, 0.3, 0.01, 0, (v) => { view.barrel = v; });
+    const slIpd = slider('IPD scale', 0.5, 1.5, 0.02, 1, (v) => { view.ipd = v; });
+    const slShift = slider('Convergence', -0.08, 0.08, 0.005, 0, (v) => { view.stereoShift = v; });
     const slBright = slider('Bright', 0.6, 1.5, 0.05, 1.0, (v) => { view.brightness = v; });
     const slContrast = slider('Contrast', 0.6, 1.6, 0.05, 1.0, (v) => { view.contrast = v; });
     const slSat = slider('Color', 0.5, 1.6, 0.05, 1.0, (v) => { view.saturation = v; });
@@ -459,28 +638,38 @@
       syncLyingBtn();
     });
     const syncLyingBtn = () => { if (view.lyingDown) btnLying.dataset.on = ''; else delete btnLying.dataset.on; };
-    const btnEyeSwap = button('Eye: L', () => {
+    const btnEyeSwap = button('Swap eyes', () => {
       view.eyeSwap = view.eyeSwap ? 0 : 1;
-      btnEyeSwap.textContent = view.eyeSwap ? 'Eye: R' : 'Eye: L';
       if (view.eyeSwap) btnEyeSwap.dataset.on = ''; else delete btnEyeSwap.dataset.on;
     });
-    opticsDrawer.append(btnLying, btnEyeSwap, slPitch, slLens, slShift, slBright, slContrast, slSat);
+    const btnAuto = button('Stabilize convergence', () => {
+      view.auto = !view.auto;
+      btnAuto.toggleAttribute('data-on', view.auto);
+      view.autoShift = 0;
+    });
+    opticsDrawer.append(btnLying, btnEyeSwap, btnAuto, slPitch, slLens, slBarrel, slIpd, slShift, slBright, slContrast, slSat);
 
     // MR Chroma-Key Drawer (DeoVR-inspired passthrough masking)
-    const keyButtons = KEY_MODES.map((km) => {
-      const b = button(km.label, () => {
-        view.keyMode = km.id;
-        stage.dataset.mr = km.id > 0 ? '1' : '0';
-        keyButtons.forEach((kb) => { if (Number(kb.dataset.km) === view.keyMode) kb.dataset.on = ''; else delete kb.dataset.on; });
-      });
-      b.dataset.km = String(km.id);
-      if (km.id === 0) b.dataset.on = '';
-      return b;
+    const selectKey = (mode) => {
+      view.keyMode = mode;
+      stage.dataset.mr = mode > 0 ? '1' : '0';
+      keyButtons.forEach((control) => control.toggleAttribute('data-on', Number(control.dataset.km) === mode));
+      btnPick.toggleAttribute('data-on', mode === 5);
+    };
+    const keyButtons = KEY_MODES.map((mode) => {
+      const control = button(mode.label, () => selectKey(mode.id));
+      control.dataset.km = String(mode.id);
+      control.toggleAttribute('data-on', mode.id === 0);
+      return control;
+    });
+    const btnPick = button('Eyedropper', () => {
+      canvas.toggleAttribute('data-picking');
+      note.style.display = 'none';
     });
     const slSim = slider('Threshold', 0.02, 0.45, 0.01, 0.14, (v) => { view.keySim = v; });
     const slSmooth = slider('Softness', 0.02, 0.40, 0.01, 0.12, (v) => { view.keySmooth = v; });
     const slDespill = slider('Despill', 0.0, 1.0, 0.05, 0.65, (v) => { view.keyDespill = v; });
-    mrDrawer.append(...keyButtons, slSim, slSmooth, slDespill);
+    mrDrawer.append(...keyButtons, btnPick, slSim, slSmooth, slDespill);
 
     // Playback Power Tools Drawer (A-B Loop, Speed, Skip, Mute)
     const btnLoopA = button('Set A', () => { view.loopA = video.currentTime; syncLoopBtns(); });
@@ -512,27 +701,198 @@
       btnSpeed, btnMute, sep(), btnLoopA, btnLoopB, btnLoopClear,
     );
 
+    const links = document.createElement('input');
+    links.type = 'url';
+    links.placeholder = 'Public DeoVR feed or video URL';
+    links.setAttribute('aria-label', links.placeholder);
+    links.value = advertisedFeed() || (/\.m3u8$/i.test(location.pathname) ? location.href : '');
+    const scenes = document.createElement('div');
+    const details = document.createElement('div');
+    scenes.className = details.className = 'cue-vr-list';
+    let sourceRequest = null;
+    let currentMedia = null;
+    let native = null;
+    let nativeTimeout = 0;
+    let ownedVideo = null;
+    let currentScene = null;
+
+    function clearSource() {
+      if (ownedVideo) {
+        ownedVideo.pause();
+        ownedVideo.removeAttribute('src');
+        ownedVideo.load();
+        ownedVideo.remove();
+        ownedVideo = null;
+      }
+    }
+
+    function selectMedia(event, item, source) {
+      if (!event.isTrusted) return;
+      stopNative();
+      currentMedia = source;
+      video.pause();
+      clearSource();
+      ownedVideo = document.createElement('video');
+      ownedVideo.playsInline = true;
+      ownedVideo.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
+      ownedVideo.crossOrigin = 'anonymous';
+      stage.append(ownedVideo);
+      bindVideo(ownedVideo);
+      view.loopA = view.loopB = null;
+      syncLoopBtns();
+      const projection = parseDeoMeta(item);
+      view.shape = projection || (/\.m3u8($|[?#])/i.test(source?.url || '') ? 'flat' : guessShape(video));
+      view.packing = projection ? stereoLayout(item) : null;
+      view.eyeSwap = Number(String(item.stereoMode).toLowerCase() === 'rl');
+      btnEyeSwap.toggleAttribute('data-on', !!view.eyeSwap);
+      view.autoShift = 0;
+      mark();
+      note.style.display = 'none';
+      const intro = Number(item.skipIntro);
+      if (intro > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = intro; }, { once: true });
+      if (/\.m3u8($|[?#])/i.test(source.url) && !video.canPlayType('application/vnd.apple.mpegurl') && globalThis.browser?.runtime) {
+        toggleNative(event);
+      } else {
+        video.src = source.url;
+        const target = video;
+        video.play().catch(() => { if (!closed && video === target && !target.error) say('Choose Play to start this video.'); });
+      }
+    }
+
+    async function readFeed(url) {
+      sourceRequest?.abort();
+      const pending = new AbortController();
+      sourceRequest = pending;
+      const timer = setTimeout(() => pending.abort(), 12000);
+      try {
+        const response = await fetch(url, { signal: pending.signal, credentials: 'omit', cache: 'no-store' });
+        if (!response.ok || !response.body) throw new Error();
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let json = '';
+        let bytes = 0;
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > 3 * 1024 * 1024) throw new Error();
+            json += decoder.decode(value, { stream: true });
+          }
+        } finally {
+          reader.cancel().catch(() => {});
+        }
+        return sourceRequest === pending && stage ? { feed: JSON.parse(json + decoder.decode()), base: response.url || url } : null;
+      } catch {
+        if (sourceRequest === pending && stage) say('Cue could not read this public feed. Check the URL, HTTPS, and the server’s cross-origin access.');
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function addHeading(container, title) {
+      container.append(Object.assign(document.createElement('h3'), { textContent: title }));
+    }
+
+    function showDetails(item, base) {
+      details.replaceChildren();
+      addHeading(details, String(item.title || 'Video').slice(0, 160));
+      const sources = videoSources(item, base);
+      for (const source of sources) {
+        details.append(button(String(source.label || 'Play').slice(0, 80), (event) => selectMedia(event, item, source)));
+      }
+      for (const marker of timeMarkers(item)) {
+        const time = Math.floor(marker.seconds);
+        const label = String(marker.name || 'Marker').slice(0, 120);
+        details.append(button(`${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')} ${label}`, () => {
+          if (sources.some((source) => source.url === video.getAttribute('src')) && video.readyState > 0) {
+            video.currentTime = marker.seconds;
+          }
+        }));
+      }
+      if (!sources.length) details.append(Object.assign(document.createElement('p'), { textContent: 'No playable video URLs in this entry.' }));
+    }
+
+    function showScene(scene, base) {
+      sourceRequest?.abort();
+      currentScene = scene;
+      details.replaceChildren();
+      for (const [index, item] of (Array.isArray(scene.list) ? scene.list : []).slice(0, 400).entries()) {
+        if (!item || typeof item !== 'object') continue;
+        scenes.append(button(String(item.title || `Video ${index + 1}`).slice(0, 140), async (event) => {
+          if (!event.isTrusted) return;
+          note.style.display = 'none';
+          const url = webUrl(item.video_url, base);
+          if (!url) return showDetails(item, base);
+          const loaded = await readFeed(url);
+          if (loaded && currentScene === scene && loaded.feed && typeof loaded.feed === 'object') showDetails(loaded.feed, loaded.base);
+        }));
+      }
+    }
+
+    function showFeed(feed, base) {
+      const entries = sceneList(feed);
+      const tabs = document.createElement('div');
+      tabs.className = 'cue-vr-list';
+      const show = (entry) => {
+        scenes.replaceChildren(tabs);
+        showScene(entry, base);
+      };
+      for (const [index, scene] of entries.entries()) {
+        tabs.append(button(String(scene.name || `Scene ${index + 1}`).slice(0, 100), () => show(scene)));
+      }
+      if (Array.isArray(feed?.scenes) && entries.length) show(entries[0]);
+      else if (feed && !Array.isArray(feed) && typeof feed === 'object') {
+        scenes.replaceChildren();
+        showDetails(feed, base);
+      } else if (entries.length) show(entries[0]);
+      else say('This feed has no scenes.');
+    }
+
+    playlist.append(links,
+      button('Open feed', async (event) => {
+        if (!event.isTrusted) return;
+        note.style.display = 'none';
+        const url = webUrl(links.value);
+        if (!url) return say('Enter a public HTTP or HTTPS feed URL.');
+        const loaded = await readFeed(url);
+        if (loaded) showFeed(loaded.feed, loaded.base);
+      }),
+      button('Play URL / HLS', (event) => {
+        const url = webUrl(links.value);
+        if (!url) return say('Enter a video or HLS URL. On a LAN use the server’s media URL.');
+        selectMedia(event, {}, { url });
+      }),
+      button('Headset files', (event) => toggleNative(event, true)), scenes, details,
+    );
+    const inline = inlineFeed();
+    if (inline) showFeed(inline, location.href);
+
     const resetAll = () => {
       view.yaw = 0; view.pitch = 0; view.zoom = 1; view.panX = 0; view.panY = 0; view.fov = 1.55;
-      view.lensScale = 1.0; view.stereoShift = 0; view.brightness = 1.0; view.contrast = 1.0; view.saturation = 1.0;
+      view.lensScale = 1.0; view.barrel = 0; view.ipd = 1; view.stereoShift = 0; view.autoShift = 0; view.brightness = 1.0; view.contrast = 1.0; view.saturation = 1.0;
       view.lyingDown = false; syncLyingBtn();
-      slPitch.__set(0); slLens.__set(1.0); slShift.__set(0); slBright.__set(1.0); slContrast.__set(1.0); slSat.__set(1.0);
+      slBarrel.__set(0); slIpd.__set(1); slPitch.__set(0); slLens.__set(1.0); slShift.__set(0); slBright.__set(1.0); slContrast.__set(1.0); slSat.__set(1.0);
     };
 
     bar.append(
       ...shapeButtons, sep(),
       button('\u2212', () => zoomBy(1 / 1.15)), button('+', () => zoomBy(1.15)),
       button('Centre', resetAll),
-      sep(), btnOptics, btnMr, btnTools,
+      sep(), btnOptics, btnMr, btnTools, btnPlaylist, btnNative,
       sep(), playButton,
-      button('\u25CE VR', () => { close(); openVr(video); }),
-      Object.assign(button('\u2715 Close', () => close()), { dataset: { accent: '' } }),
+      button('◎ Enter immersive', (event) => { if (event.isTrusted) enterImmersive(); }),
+      button('Screen Fullscreen', () => stage.requestFullscreen?.().catch(() => {})),
+      button('Wolvic VR', () => openVr(video)),
+      button('✕ Close', () => close()),
     );
     const mark = () => shapeButtons.forEach((b) => { if (b.dataset.shape === view.shape) b.dataset.on = ''; else delete b.dataset.on; });
     mark();
-    stage.append(canvas, note, opticsDrawer, mrDrawer, toolsDrawer, bar);
-    document.documentElement.appendChild(stage);
-    (stage.requestFullscreen ? stage.requestFullscreen() : Promise.resolve()).catch(() => {});
+    stage.append(canvas, note, opticsDrawer, mrDrawer, toolsDrawer, playlist, bar);
+    shadow.appendChild(stage);
+    document.documentElement.appendChild(host);
+    if (startWithPlaylist) setDrawer(playlist, btnPlaylist);
 
     function zoomBy(factor) {
       if (view.shape.startsWith('flat')) view.zoom = Math.min(6, Math.max(0.4, view.zoom * factor));
@@ -541,7 +901,16 @@
 
     const pointers = new Map();
     let pinch = 0;
-    canvas.addEventListener('pointerdown', (event) => { canvas.setPointerCapture(event.pointerId); pointers.set(event.pointerId, [event.clientX, event.clientY]); });
+    canvas.addEventListener('pointerdown', (event) => {
+      if (canvas.hasAttribute('data-picking')) {
+        if (!event.isTrusted) return;
+        const rect = canvas.getBoundingClientRect();
+        pickColor([(event.clientX - rect.left) / rect.width, 1 - (event.clientY - rect.top) / rect.height]);
+        return;
+      }
+      canvas.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId, [event.clientX, event.clientY]);
+    });
     canvas.addEventListener('pointerup', (event) => { pointers.delete(event.pointerId); pinch = 0; });
     canvas.addEventListener('pointercancel', (event) => { pointers.delete(event.pointerId); pinch = 0; });
     canvas.addEventListener('pointermove', (event) => {
@@ -572,96 +941,310 @@
     canvas.addEventListener('wheel', (event) => { event.preventDefault(); zoomBy(event.deltaY < 0 ? 1.1 : 1 / 1.1); }, { passive: false });
 
     const keys = (event) => {
+      if (event.target === host && shadow.activeElement?.matches('input,select,textarea')) return;
       if (event.key === 'Escape') close();
       else if (event.key === ' ') { event.preventDefault(); if (video.paused) video.play().catch(() => {}); else video.pause(); }
     };
     document.addEventListener('keydown', keys, true);
 
-    const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: false });
+    const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
     let frame = 0;
-    if (!gl) {
-      say('This headset could not start the reshaped view. Use \u25CE VR instead.');
-      return;
-    }
-    const program = makeProgram(gl);
-    const buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const loc = (name) => gl.getUniformLocation(program, name);
-    const where = {
-      yaw: loc('yaw'), pitch: loc('pitch'), fov: loc('fov'), aspect: loc('aspect'),
-      videoAspect: loc('videoAspect'), shape: loc('shape'), zoom: loc('zoom'), pan: loc('pan'),
-      lensScale: loc('lensScale'), eyeSwap: loc('eyeSwap'), stereoShift: loc('stereoShift'),
-      brightness: loc('brightness'), contrast: loc('contrast'), saturation: loc('saturation'),
-      keyMode: loc('keyMode'), keySim: loc('keySim'), keySmooth: loc('keySmooth'), keyDespill: loc('keyDespill'),
+    let xrSession = null;
+    let closed = false;
+    let uploaded = false;
+    let failedSource = null;
+    let uploadKey = '';
+    let mediaChanged = true;
+    let lastAuto = -Infinity;
+    let program;
+    let buffer;
+    let texture;
+    let sampleTarget;
+    let sampleTexture;
+    let where;
+    const identity = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    const camera = new Float32Array(9);
+    const probe = new Uint8Array(17 * 4);
+    const stereoPacking = () => {
+      if (view.packing !== null) return view.packing === 'sbs' ? 1 : Number(view.packing === 'tb') * 2;
+      if (view.shape.endsWith('-sbs')) return 1;
+      return view.shape.endsWith('-tb') ? 2 : 0;
     };
-    const p = gl.getAttribLocation(program, 'p');
-    gl.enableVertexAttribArray(p);
-    gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
-    const texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    let refused = false;
-    const draw = () => {
-      if (!stage) return;
-      frame = requestAnimationFrame(draw);
-      const ratio = window.devicePixelRatio || 1;
-      const w = Math.max(1, Math.round(canvas.clientWidth * ratio));
-      const h = Math.max(1, Math.round(canvas.clientHeight * ratio));
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      gl.viewport(0, 0, w, h);
-      gl.clearColor(0, 0, 0, view.keyMode > 0 ? 0 : 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      if (video.readyState >= 2 && !refused) {
-        try {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        } catch (error) {
-          refused = true;
-          say('This site blocks cross-origin video pixels, so Cue cannot reshape it here. Use \u25CE VR, or the site\'s own full screen.');
-          return;
-        }
+    if (gl) {
+      try { initializeGl(); } catch { say('Cue could not start its cinema shader. Wolvic VR is available.'); }
+    } else {
+      say('Cue could not start WebGL. Wolvic VR is available.');
+    }
+    if (program) frame = requestAnimationFrame(draw);
+    bindVideo(video);
+    addEventListener('pagehide', close, { once: true });
+    globalThis.browser?.runtime?.onMessage.addListener(showNativeState);
+
+    function initializeGl() {
+      program = makeProgram(gl);
+      buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const p = gl.getAttribLocation(program, 'p');
+      gl.enableVertexAttribArray(p);
+      gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
+      const uniforms = ('yaw pitch fov aspect videoAspect shape zoom pan lensScale barrel eye stereoShift packing outputMode ' +
+        'pickUv pixelSize immersive camera frustum eyePosition brightness contrast saturation keyMode keyColor keySim keySmooth keyDespill').split(' ');
+      where = Object.fromEntries(uniforms.map((name) => [name, gl.getUniformLocation(program, name)]));
+      const makeTexture = () => {
+        const t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return t;
+      };
+      sampleTexture = makeTexture();
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 17, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      sampleTarget = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sampleTarget);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sampleTexture, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      texture = makeTexture();
+      canvas.addEventListener('webglcontextlost', (event) => {
+        event.preventDefault();
+        uploaded = false;
+        xrSession?.end().catch(() => {});
+        say('The cinema display lost its graphics context.');
+      });
+      canvas.addEventListener('webglcontextrestored', () => {
+        initializeGl();
+        uploadKey = '';
+        mediaChanged = true;
+        note.style.display = 'none';
+      }, { once: true });
+    }
+
+    function upload() {
+      if (video.readyState < 2 || !video.videoWidth || gl.isContextLost()) return false;
+      const source = video.currentSrc;
+      if (failedSource?.video === video && failedSource.src === source) return false;
+      if (video.videoWidth > gl.getParameter(gl.MAX_TEXTURE_SIZE) || video.videoHeight > gl.getParameter(gl.MAX_TEXTURE_SIZE)) {
+        failedSource = { video, src: source };
+        say('This video exceeds the WebGL texture limit. Try a smaller encoding or Wolvic VR.');
+        return false;
+      }
+      const stats = video.getVideoPlaybackQuality?.();
+      const key = `${source}|${stats?.totalVideoFrames || video.currentTime}|${video.videoWidth}|${video.videoHeight}`;
+      if (uploaded && !mediaChanged && key === uploadKey) return true;
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        uploaded = true;
+        mediaChanged = false;
+        uploadKey = key;
+        return true;
+      } catch {
+        uploaded = false;
+        failedSource = { video, src: source };
+        say('This site restricts access to its video pixels. Open Wolvic VR or use the site player.');
+        return false;
+      }
+    }
+
+    function render(width, height, xrView = null, center = null, mode = 0) {
+      const projection = xrView?.projectionMatrix;
+      const pose = xrView?.transform;
+      const m = pose?.matrix;
+      if (m) camera.set([m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]);
+      gl.uniformMatrix3fv(where.camera, false, m ? camera : identity);
+      gl.uniform1i(where.immersive, Number(!!xrView));
+      if (projection) gl.uniform4f(where.frustum, projection[0], projection[5], projection[8], projection[9]);
+      if (pose && center) {
+        const p = pose.position;
+        gl.uniform3f(where.eyePosition,
+          center.x + (p.x - center.x) * view.ipd, center.y + (p.y - center.y) * view.ipd, center.z + (p.z - center.z) * view.ipd);
       }
       gl.uniform1f(where.yaw, view.yaw);
       gl.uniform1f(where.pitch, view.pitch);
       gl.uniform1f(where.fov, view.fov);
-      gl.uniform1f(where.aspect, w / h);
-      gl.uniform1f(where.videoAspect, (video.videoWidth || 16) / (video.videoHeight || 9));
+      gl.uniform1f(where.aspect, width / height);
+      gl.uniform1f(where.videoAspect, video.videoWidth / video.videoHeight);
       gl.uniform1i(where.shape, SHAPES.findIndex((shape) => shape.id === view.shape));
+      gl.uniform1i(where.packing, stereoPacking());
+      gl.uniform2f(where.pixelSize, 1 / video.videoWidth, 1 / video.videoHeight);
       gl.uniform1f(where.zoom, view.zoom);
       gl.uniform2f(where.pan, view.panX, view.panY);
       gl.uniform1f(where.lensScale, view.lensScale);
-      gl.uniform1f(where.eyeSwap, view.eyeSwap);
-      gl.uniform1f(where.stereoShift, view.stereoShift);
+      gl.uniform1f(where.barrel, view.barrel);
+      gl.uniform1f(where.eye, Number((xrView?.eye === 'right') !== !!view.eyeSwap));
+      gl.uniform1f(where.stereoShift, mode === 2 ? 0 : view.stereoShift - view.autoShift / 2);
       gl.uniform1f(where.brightness, view.brightness);
       gl.uniform1f(where.contrast, view.contrast);
       gl.uniform1f(where.saturation, view.saturation);
       gl.uniform1i(where.keyMode, view.keyMode);
+      gl.uniform3fv(where.keyColor, view.keyColor);
       gl.uniform1f(where.keySim, view.keySim);
       gl.uniform1f(where.keySmooth, view.keySmooth);
       gl.uniform1f(where.keyDespill, view.keyDespill);
+      gl.uniform1i(where.outputMode, mode);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    };
-    frame = requestAnimationFrame(draw);
+    }
+
+    function pickColor(uv) {
+      canvas.removeAttribute('data-picking');
+      if (!program || xrSession || !upload()) return say('Open a readable video frame before picking a color.');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sampleTarget);
+      gl.viewport(0, 0, 1, 1);
+      gl.uniform2fv(where.pickUv, uv);
+      render(canvas.width, canvas.height, null, null, 1);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probe);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!probe[3]) return say('Pick a point inside the video.');
+      view.keyColor = [probe[0] / 255, probe[1] / 255, probe[2] / 255];
+      selectKey(5);
+    }
+
+    function stabilize(now) {
+      if (!view.auto || !stereoPacking() || view.keyMode === 4 || now - lastAuto < 500) return;
+      lastAuto = now;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sampleTarget);
+      gl.viewport(0, 0, 17, 1);
+      render(17, 1, null, null, 2);
+      gl.readPixels(0, 0, 17, 1, gl.RGBA, gl.UNSIGNED_BYTE, probe);
+      let best = 8;
+      for (let i = 0; i < 17; i++) if (probe[i * 4] < probe[best * 4]) best = i;
+      let alternative = 255;
+      for (let i = 0; i < 17; i++) if (Math.abs(i - best) > 2) alternative = Math.min(alternative, probe[i * 4]);
+      const reliable = probe[best * 4 + 1] > 6 && alternative - probe[best * 4] > 4;
+      const target = reliable ? (best - 8) * 0.12 / 17 : 0;
+      view.autoShift += (target - view.autoShift) * 0.15;
+    }
+
+    function draw(now) {
+      if (closed || xrSession) return;
+      frame = requestAnimationFrame(draw);
+      if (native) return;
+      if (gl.isContextLost()) return;
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(canvas.clientWidth * ratio));
+      const h = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      const ready = upload();
+      if (ready) stabilize(now);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0, 0, 0, view.keyMode > 0 ? 0 : 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (ready) render(w, h);
+    }
+
+    async function enterImmersive() {
+      if (closed || xrSession || native) return;
+      if (!navigator.xr || !program) {
+        say('Immersive WebXR is unavailable here. Try Wolvic VR or Screen Fullscreen.');
+        return;
+      }
+      const mode = view.keyMode > 0 ? 'immersive-ar' : 'immersive-vr';
+      let session;
+      try {
+        session = await navigator.xr.requestSession(mode, {
+          optionalFeatures: ['local', 'dom-overlay'],
+          domOverlay: { root: stage },
+        });
+        if (closed || xrSession) { await session.end(); return; }
+        xrSession = session;
+        cancelAnimationFrame(frame);
+        session.addEventListener('end', () => {
+          xrSession = null;
+          slPitch.__set(Math.round(view.pitch * 180 / Math.PI));
+          slShift.__set(view.stereoShift);
+          slBarrel.__set(view.barrel);
+          slIpd.__set(view.ipd);
+          btnEyeSwap.toggleAttribute('data-on', !!view.eyeSwap);
+          if (!closed) frame = requestAnimationFrame(draw);
+        }, { once: true });
+        session.addEventListener('select', () => {
+          if (session.domOverlayState) return;
+          if (video.paused) video.play().catch(() => {}); else video.pause();
+        });
+        session.addEventListener('squeeze', () => session.end().catch(() => {}));
+        await gl.makeXRCompatible();
+        const layer = new XRWebGLLayer(session, gl, { alpha: true, depth: false, antialias: false });
+        session.updateRenderState({ baseLayer: layer });
+        const reference = await session.requestReferenceSpace('local');
+        const stickClicks = new WeakMap();
+        const drawXr = (now, xrFrame) => {
+          if (closed || xrSession !== session) return;
+          session.requestAnimationFrame(drawXr);
+          const pose = xrFrame.getViewerPose(reference);
+          if (!pose) return;
+          if (!session.domOverlayState) {
+            for (const input of session.inputSources) {
+              const axes = input.gamepad?.axes;
+              if (!axes || axes.length < 2) continue;
+              const x = axes[axes.length - 2], y = axes[axes.length - 1];
+              const click = input.gamepad.mapping === 'xr-standard' && !!input.gamepad.buttons[3]?.pressed;
+              const wasClick = stickClicks.get(input);
+              stickClicks.set(input, click);
+              if (input.handedness === 'left') {
+                if (click && !wasClick) view.eyeSwap = 1 - view.eyeSwap;
+                if (Math.abs(x) > 0.2) view.stereoShift = Math.max(-0.08, Math.min(0.08, view.stereoShift + x * 0.0004));
+                if (Math.abs(y) > 0.2) view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch - y * 0.01));
+              } else {
+                if (Math.abs(x) > 0.2) {
+                  if (click) view.ipd = Math.max(0.5, Math.min(1.5, view.ipd + x * 0.005));
+                  else view.barrel = Math.max(-0.25, Math.min(0.3, view.barrel + x * 0.001));
+                }
+                if (Math.abs(y) > 0.2) zoomBy(1 - y * 0.012);
+              }
+            }
+          }
+          const ready = upload();
+          if (ready) stabilize(now);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+          gl.clearColor(0, 0, 0, mode === 'immersive-ar' ? 0 : 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          if (!ready) return;
+          for (const eye of pose.views) {
+            const viewport = layer.getViewport(eye);
+            gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+            render(viewport.width, viewport.height, eye, pose.transform.position);
+          }
+        };
+        note.style.display = 'none';
+        session.requestAnimationFrame(drawXr);
+      } catch {
+        await session?.end().catch(() => {});
+        if (!closed) say(mode === 'immersive-ar' ? 'Immersive passthrough is unavailable. The MR key still works in the cinema canvas.' :
+          'Cue could not start immersive WebXR. Try Screen Fullscreen or Wolvic VR.');
+      }
+    }
 
     function say(text) { note.textContent = text; note.style.display = 'block'; }
 
     function close() {
+      if (closed) return;
+      closed = true;
       cancelAnimationFrame(frame);
+      sourceRequest?.abort();
+      stopNative();
+      globalThis.browser?.runtime?.onMessage.removeListener(showNativeState);
+      xrSession?.end().catch(() => {});
+      removeEventListener('pagehide', close);
       document.removeEventListener('keydown', keys, true);
-      video.removeEventListener('play', syncPlay);
-      video.removeEventListener('pause', syncPlay);
-      video.removeEventListener('timeupdate', onTimeUpdate);
-      if (document.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
-      const ext = gl && gl.getExtension('WEBGL_lose_context');
-      if (ext) ext.loseContext();
-      stage.remove();
+      for (const [event, handler] of [['play', syncPlay], ['pause', syncPlay], ['timeupdate', onTimeUpdate], ['error', mediaError]]) {
+        video.removeEventListener(event, handler);
+      }
+      clearSource();
+      if (shadow.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
+      if (gl) {
+        gl.deleteTexture(texture || null);
+        gl.deleteTexture(sampleTexture || null);
+        gl.deleteFramebuffer(sampleTarget || null);
+        gl.deleteBuffer(buffer || null);
+        gl.deleteProgram(program || null);
+      }
+      host.remove();
       stage = null;
     }
-    stage.__cueClose = close;
   }
 
   function makeProgram(gl) {
@@ -681,7 +1264,4 @@
     return program;
   }
 
-  window.__cueVrScreenOpen = (video) => openScreen(video || bigVideos()[0]);
-  window.__cueVrScreenGuess = guessShape;
-  window.__cueDeoParse = parseDeoMeta;
 })();

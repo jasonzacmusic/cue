@@ -56,7 +56,7 @@ fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({
   description: 'Blocks ads, trackers and dangerous sites with the same lists as desktop Cue.',
   browser_specific_settings: { gecko: { id: 'shield@cue.nathanielschool.com' } },
   incognito: 'spanning',
-  permissions: ['webRequest', 'webRequestBlocking', 'webNavigation', 'tabs', 'storage', 'nativeMessaging', 'geckoViewAddons',
+  permissions: ['webRequest', 'webRequestBlocking', 'webNavigation', 'tabs', 'storage', 'nativeMessaging', 'nativeMessagingFromContent', 'geckoViewAddons',
     'http://*/*', 'https://*/*', 'https://malware-filter.gitlab.io/*', 'https://feodotracker.abuse.ch/*'],
   background: { scripts: ['background.js'] },
   content_scripts: [

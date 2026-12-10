@@ -62,10 +62,41 @@ function verdict(url) {
 
 // ---- Cue's per-site choices & Vanish lifecycle
 let port = null;
+let checkCinemaUrl = () => false;
+let cinema = null;
+
+function endCinema(state = 'stopped') {
+  if (!cinema) return;
+  const ended = cinema;
+  cinema = null;
+  browser.tabs.sendMessage(ended.tab, { action: 'cueCinemaState', id: ended.id, state }, { frameId: 0 }).catch(() => {});
+}
+
+function secureMediaUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 8192 ? url.href : null;
+  } catch { return null; }
+}
+
+function cinemaMessage(message) {
+  if (message.type === 'cinemaAllow') {
+    const url = secureMediaUrl(message.url);
+    const ok = !!(url && cinema && cinema.id === message.id && checkCinemaUrl(url, cinema.page, cinema.private));
+    port?.postMessage({ type: 'cinemaAllowResult', check: message.check, ok });
+  } else if (message.type === 'cinemaState' && cinema?.id === message.id) {
+    if (message.state === 'playing') {
+      browser.tabs.sendMessage(cinema.tab, { action: 'cueCinemaState', id: cinema.id, state: 'playing' }, { frameId: 0 }).catch(() => {});
+    } else {
+      endCinema(message.state);
+    }
+  }
+}
 function wipeVanishMemory() {
   allowVanish.clear();
   passedVanish.clear();
   for (const [id, c] of counts) if (c.private) counts.delete(id);
+  if (cinema?.private) endCinema();
 }
 function connect(tries = 0) {
   try {
@@ -78,10 +109,12 @@ function connect(tries = 0) {
         if (m.allowed) set.add(String(m.host)); else set.delete(String(m.host));
       } else if (m.type === 'vanishEnded') wipeVanishMemory();
       else if (m.type === 'switches') { adsOn = m.ads !== false; dangerOn = m.danger !== false; }
+      else cinemaMessage(m);
     });
     if (port.onDisconnect) {
       port.onDisconnect.addListener(() => {
         port = null;
+        endCinema();
         wipeVanishMemory();
         if (tries < 30) setTimeout(() => connect(tries + 1), 2000);
       });
@@ -165,7 +198,19 @@ function sendCounts() {
   for (const c of counts.values()) if (c.dirty) { c.dirty = false; list.push({ page: c.page, private: c.private, n: c.n }); }
   if (list.length && port) { try { port.postMessage({ type: 'blocked', list }); } catch (e) { /* app is away */ } }
 }
-if (browser.tabs && browser.tabs.onRemoved) browser.tabs.onRemoved.addListener((id) => counts.delete(id));
+const stopCinemaForTab = (id) => {
+  if (cinema?.tab === id) {
+    port?.postMessage({ type: 'cinemaStop', id: cinema.id });
+    endCinema();
+  }
+};
+browser.tabs?.onRemoved?.addListener((id) => {
+  counts.delete(id);
+  stopCinemaForTab(id);
+});
+browser.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
+  if (frameId === 0) stopCinemaForTab(tabId);
+});
 
 // ---- Ads, trackers and dangerous requests
 async function start() {
@@ -186,6 +231,12 @@ async function start() {
     if (!adsOn || allowedHere(pageOf(d), d.incognito)) return {};
     return before(b, d);
   };
+  checkCinemaUrl = (url, page, incognito) => {
+    const result = decide(browser, {
+      url, type: 'media', tabId: -1, incognito, documentUrl: page, originUrl: page, frameAncestors: [],
+    }) || {};
+    return !result.cancel && !result.redirectUrl;
+  };
   blocker.onBeforeRequest = (b, d) => {
     const r = decide(b, d) || {};
     counted(d, !!(r.cancel || (r.redirectUrl && d.type !== 'main_frame')));
@@ -196,6 +247,22 @@ async function start() {
   const message = blocker.onRuntimeMessage;
   const blockedPagePrefix = browser.runtime.getURL('blocked.html');
   blocker.onRuntimeMessage = (b, msg, sender) => {
+    if (['cueCinemaPlay', 'cueCinemaPick', 'cueCinemaStop', 'cueCinemaOptics'].includes(msg?.action)) {
+      if (!port || sender?.frameId !== 0 || !sender.tab || typeof msg.id !== 'string') return Promise.resolve({ ok: false });
+      if (msg.action === 'cueCinemaPlay' || msg.action === 'cueCinemaPick') {
+        const picker = msg.action === 'cueCinemaPick';
+        const url = picker ? null : secureMediaUrl(msg.url);
+        const incognito = !!sender.tab.incognito;
+        if (cinema || (!picker && (!url || !checkCinemaUrl(url, sender.url, incognito)))) return Promise.resolve({ ok: false });
+        cinema = { tab: sender.tab.id, id: msg.id, page: sender.url, private: incognito };
+        port.postMessage({ type: picker ? 'cinemaPick' : 'cinemaPlay', id: msg.id, url, page: sender.url, private: incognito,
+          position: msg.position, paused: msg.paused, muted: msg.muted, volume: msg.volume, hls: msg.hls, optics: msg.optics });
+      } else if (cinema?.tab === sender.tab.id && cinema.id === msg.id) {
+        if (msg.action === 'cueCinemaStop') stopCinemaForTab(sender.tab.id);
+        else port.postMessage({ type: 'cinemaOptics', id: msg.id, optics: msg.optics });
+      }
+      return Promise.resolve({ ok: true });
+    }
     if (msg && msg.action === 'cueShieldPass') {
       const senderUrl = String((sender && sender.url) || '');
       if (!senderUrl.startsWith(blockedPagePrefix)) return Promise.resolve({ ok: false });
