@@ -491,14 +491,21 @@ const settle = async (u) => {
     const b = await runSwap({ fail: true });
     check('Windows script: a failure after stepping aside rolls back', b.result && b.result.ok === false && markerOf(b.live) === 'old', b.result);
     check('Windows script: and the staged copy is back where it was', markerOf(b.staged) === 'new' && !fs.existsSync(`${b.live}.incoming`));
-    // The swap must outlive the process that starts it, as Cue quits.
+    // Cue quits after PowerShell confirms the worker has launched. The worker
+    // must then outlive the parent process and finish the swap.
     const root = fresh('win-detached');
     const live = path.join(root, 'Cue'); fakeInstall(live, 'old');
     const staged = path.join(fresh('win-staged2'), APPDIR); fakeInstall(staged, 'new');
     const result = path.join(root, 'swap-result.json');
     const coreFile = path.join(ROOT, 'src', 'main', 'update-core.js');
-    spawn(process.execPath, ['-e', `require(${JSON.stringify(coreFile)}).startWindowsSwap({ script: ${JSON.stringify(script)}, waitPid: process.pid, live: ${JSON.stringify(live)}, staged: ${JSON.stringify(staged)}, result: ${JSON.stringify(result)}, version: '1.1.0' }); setTimeout(() => process.exit(0), 1000);`], { stdio: 'ignore' });
-    for (let i = 0; i < 80 && !fs.existsSync(result); i += 1) await sleep(250);
+    const swapPaths = JSON.stringify({ script, live, staged, result, version: '1.1.0', timeoutSec: 30 });
+    execFileSync(process.execPath, ['-e', `
+      const { startWindowsSwap } = require(${JSON.stringify(coreFile)});
+      startWindowsSwap({ ...${swapPaths}, waitPid: process.pid })
+        .then(() => process.exit(0))
+        .catch((error) => { console.error(error); process.exit(1); });
+    `], { timeout: 35_000, encoding: 'utf8' });
+    for (let i = 0; i < 120 && !fs.existsSync(result); i += 1) await sleep(250);
     const rr = core.readResult(result);
     check('Windows script: it survives the quitting process that started it, then swaps', rr && rr.ok === true && markerOf(live) === 'new', rr);
   } else {
