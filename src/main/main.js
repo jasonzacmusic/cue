@@ -5483,6 +5483,7 @@ async function agentDownload(t, a = {}) {
 }
 
 const whatsapp = makeWhatsApp({
+  strictAllowed: (t) => doorOpen && agentCanAct(t) && !tabs.some(x => x.audible),
   tabs, openTab, ensureView, hostOf, activate, programId: () => programId, frontId: () => activeId, wake,
   who: (said) => agentFolder(said, 'WhatsApp'), nameOf: folderName,
   vetFiles: (list) => agentFiles(list), attachFiles: (wc, files, opts) => attacher.attach(wc, files, opts),

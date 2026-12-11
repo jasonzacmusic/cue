@@ -607,7 +607,7 @@ const BUBBLES = `(() => {
 // `who(said)` turns what the agent said into a folder id, or throws (see resolveWho, and main.js,
 // which also refuses a locked folder or one the person has not opened to agents). `nameOf(id)` is
 // the folder's own name, which is what every answer says.
-function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, frontId, wake, who, nameOf, vetFiles, attachFiles }) {
+function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, frontId, wake, strictAllowed, who, nameOf, vetFiles, attachFiles }) {
   // Never the tab a class is looking at, and never a private one.
   const onAir = () => (typeof programId === 'function' ? programId() : programId);
   // The tab the person is looking at right now, if any. Cue never reloads that one under them.
@@ -955,6 +955,22 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
   // One door for every agent. The account is named in words, never assumed.
   return async function whatsapp(a = {}) {
     const action = String(a.action || 'chats').toLowerCase();
+    if (action === 'relaycapabilities') return { version: 1 };
+    if (action === 'relayreceipt' || (action === 'send' && a.strictExisting === true)) {
+      const identity = who(a.who);
+      if (!/^\d{8,15}$/.test(a.chat) || !/^\d{8,15}$/.test(a.accountPhone) ||
+          !/^Ref [A-F0-9]{12}$/.test(a.reference) || (a.files && a.files.length)) {
+        return { state: 'held', reason: 'invalid direct-chat request' };
+      }
+      return inLine(identity, async () => {
+        const tab = tabFor(identity);
+        if (!tab || tab.id !== a.tabId || inFront(tab) || !strictAllowed?.(tab)) return { state: 'held', reason: 'tab unavailable' };
+        const wc = tab.view?.webContents;
+        if (!wc || wc.isDestroyed() || hostOf(wc.getURL()) !== WA_HOST()) return { state: 'held', reason: 'tab unavailable' };
+        const { strictPage } = require('./strict-whatsapp');
+        return js(wc, '(' + strictPage.toString() + ')(' + JSON.stringify({...a, action}) + ')');
+      });
+    }
     if (!actions[action]) throw new Error(`WhatsApp can do: ${Object.keys(actions).join(', ')}.`);
     const identity = who(a.who || a.account || a.identity);
     // Files are checked before WhatsApp is touched: a bad path never opens a chat.
