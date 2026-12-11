@@ -155,10 +155,126 @@ function install(init) {
     };
   }
 
-  // ---- music kit: speed, A-B loop and transpose on whatever video or audio is playing
-  const main = () => media().filter(e => e.readyState > 0)
-    .sort((a, b) => Number(a.paused) - Number(b.paused) || Number(a.muted) - Number(b.muted)
+  // Playback controls use the site's active player. Practice controls require music evidence.
+  const session = navigator.mediaSession;
+  const handlers = new Map();
+  let sessionPosition = null, lastSessionUpdate = 0;
+  const playerChanged = () => document.dispatchEvent(new Event(init.key + 'player'));
+  if (session) {
+    const setActionHandler = session.setActionHandler.bind(session);
+    session.setActionHandler = (action, handler) => {
+      setActionHandler(action, handler);
+      if (handler) handlers.set(action, handler); else handlers.delete(action);
+      if (['play','pause','seekto'].includes(action)) playerChanged();
+    };
+    const setPositionState = session.setPositionState.bind(session);
+    session.setPositionState = (value) => {
+      setPositionState(value);
+      sessionPosition = Number.isFinite(value?.position) ? { ...value, at: performance.now() } : null;
+      if (sessionPosition && sessionPosition.at - lastSessionUpdate > 240) {
+        lastSessionUpdate = sessionPosition.at;
+        queueMicrotask(playerChanged);
+      }
+    };
+    for (const name of ['metadata', 'playbackState']) {
+      const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(session), name);
+      if (d?.get && d.set) Object.defineProperty(session, name, {
+        configurable: true,
+        get: () => d.get.call(session),
+        set(value) { d.set.call(session, value); playerChanged(); },
+      });
+    }
+  }
+  const main = () => media().filter(e => e.readyState > 0 && (e.isConnected || !e.paused || !e.videoWidth))
+    .sort((a, b) => Number(a.paused || a.ended) - Number(b.paused || b.ended) || Number(a.muted) - Number(b.muted)
       || (b.videoWidth || 0) - (a.videoWidth || 0))[0];
+  const meta = (key) => document.querySelector(`meta[property="${key}"],meta[name="${key}"]`)?.content || '';
+  const spoken = /\b(?:podcasts?|audiobooks?|talk show|interviews?|news briefing|spoken word|full episode|stand.up comedy)\b/i;
+  const uploads = /\b(?:official (?:music video|audio|lyric video)|music video|provided to youtube|lyrics video)\b/i;
+  function trackOf(e) {
+    const host = location.hostname.replace(/^www\./, '');
+    const data = session?.metadata;
+    const title = data?.title || meta('og:title') || document.title || 'Current media';
+    const artist = data?.artist || '';
+    const album = data?.album || '';
+    let kind = 'unknown';
+    let key = location.origin + location.pathname + location.search;
+    const label = [title, album, meta('music:genre'), meta('og:type')].join(' ');
+    if (spoken.test(label)) kind = 'spoken';
+    if (/(^|\.)youtube\.com$/.test(host)) {
+      const id = new URLSearchParams(location.search).get('v') || /^\/(?:shorts|live|embed)\/([^/?#]+)/.exec(location.pathname)?.[1];
+      if (id) {
+        key = 'youtube:' + id;
+        let p = window.ytInitialPlayerResponse;
+        try { p = document.querySelector('#movie_player')?.getPlayerResponse?.() || p; } catch {}
+        const playerId = p?.videoDetails?.videoId;
+        const category = playerId === id ? p.microformat?.playerMicroformatRenderer?.category : '';
+        const description = playerId === id ? String(p.videoDetails.shortDescription || '') : '';
+        const author = playerId === id ? p.videoDetails.author || '' : '';
+        const videoType = playerId === id ? String(p.videoDetails.musicVideoType || '') : '';
+        if (playerId && playerId !== id) return { kind: 'unknown', key, title: 'Loading media', artist: '' };
+        if (videoType.includes('PODCAST') || (spoken.test(description.slice(0, 250)) && !uploads.test(title))) kind = 'spoken';
+        if (kind === 'unknown' && (host === 'music.youtube.com' || category === 'Music' || /^MUSIC_VIDEO_TYPE_(?:OMV|UGC|ATV)$/.test(videoType) || uploads.test(title) || (/VEVO$| - Topic$/i.test(author) && !spoken.test(title)) || /Provided to YouTube by/.test(description))) kind = 'music';
+      }
+    } else if (host === 'open.spotify.com') {
+      const current = document.querySelector('[data-testid="context-item-link"]')?.getAttribute('href') || '';
+      if (/\/(episode|show|audiobook|chapter)\//.test(current || location.pathname)) kind = 'spoken';
+      else if (kind === 'unknown' && (/\/track\//.test(current || location.pathname) || (artist && album && title && handlers.has('play')))) kind = 'music';
+      if (current) key = 'spotify:' + current.split('?')[0];
+      else if (artist && data?.title) key = 'spotify:' + artist + '|' + data.title;
+    } else if (host === 'soundcloud.com' || host === 'w.soundcloud.com') {
+      const current = document.querySelector('.playbackSoundBadge__titleLink')?.getAttribute('href');
+      const genre = document.querySelector('.soundTitle__tagContent')?.textContent || '';
+      if (current) key = 'soundcloud:' + current.split('?')[0];
+      if (spoken.test(genre)) kind = 'spoken';
+      else if (kind === 'unknown' && (genre || meta('og:type') === 'music.song' || (current && artist && album))) kind = 'music';
+    } else if (kind === 'unknown' && (/^music\.(?:song|album|playlist)$/i.test(meta('og:type')) ||
+      meta('itemtype').includes('MusicRecording') || document.querySelector('[itemtype$="/MusicRecording"]') ||
+      (artist && album && e && !e.videoWidth) || (/^(music\.apple\.com|tidal\.com|listen\.tidal\.com|deezer\.com|.+\.bandcamp\.com)$/.test(host) && artist))) kind = 'music';
+    return { kind, key: key.slice(0, 400), title: title.slice(0, 180), artist: artist.slice(0, 120) };
+  }
+  function siteTransport() {
+    if (location.hostname === 'open.spotify.com') {
+      return document.querySelector('[data-testid="control-button-playpause"]');
+    }
+    if (/(^|\.)soundcloud\.com$/.test(location.hostname)) {
+      const current = document.querySelector('.playbackSoundBadge__titleLink');
+      return document.querySelector(current ? '.playControls__play' : '.soundTitle__playButton button, button.soundTitle__playButton');
+    }
+    return null;
+  }
+  const watchedTransport = new WeakSet();
+  const currentControlPlays = (button) => !!button && (/pause/i.test(button.getAttribute('aria-label') || button.title || '') ||
+    button.classList.contains('playing') || button.classList.contains('m-playing'));
+  function watchSiteTransport() {
+    const button = siteTransport();
+    if (!button || watchedTransport.has(button)) return;
+    watchedTransport.add(button);
+    new MutationObserver(playerChanged).observe(button, { attributes: true, attributeFilter: ['class','aria-label','title','aria-pressed'] });
+  }
+  let approvedTrack = '';
+  function transportInfo(e = main()) {
+    const control = siteTransport();
+    watchSiteTransport();
+    const hasSession = handlers.has('play') || handlers.has('pause');
+    const playing = e ? !e.paused && !e.ended : session?.playbackState === 'playing' || currentControlPlays(control);
+    const d = e?.duration ?? sessionPosition?.duration;
+    const p = e?.currentTime ?? (sessionPosition
+      ? sessionPosition.position + (playing ? (performance.now() - sessionPosition.at) / 1000 * (sessionPosition.playbackRate || 1) : 0) : 0);
+    return {
+      available: !!e || hasSession || !!control, playing, position: Number.isFinite(p) ? Math.min(p, Number.isFinite(d) ? d : p) : 0,
+      duration: Number.isFinite(d) && d > 0 ? d : null,
+      seekable: !!e?.seekable.length || (!e && handlers.has('seekto')),
+      video: !!e?.videoWidth, speedControl: !!e, pitchControl: !!e && !e.mediaKeys,
+      speed: e?.playbackRate ?? sessionPosition?.playbackRate ?? 1,
+      ...trackOf(e),
+    };
+  }
+  function seekMedia(e, position) {
+    if (!Number.isFinite(position)) return;
+    if (!e && handlers.has('seekto')) handlers.get('seekto')({ action: 'seekto', seekTime: Math.max(0, position), fastSeek: true });
+    else if (e?.seekable.length) e.currentTime = Math.max(e.seekable.start(0), Math.min(e.seekable.end(e.seekable.length - 1), position));
+  }
   const loop = { a: null, b: null, on: false, timer: 0, player: null, source: '' };
   const clearLoop = () => { clearInterval(loop.timer); Object.assign(loop, { a:null, b:null, on:false, timer:0 }); };
   const checkLoop = () => {
@@ -183,7 +299,8 @@ function install(init) {
     const size = 8192; const grain = 3072;
     const buf = [new Float32Array(size), new Float32Array(size)];
     let w = 0; let phase = 0;
-    const s = { ratio: 1, output };
+    const s = { ratio: 1, input: src, output, route: output, delay: 0 };
+    origConnect.call(src, output);
     node.onaudioprocess = (ev) => {
       const n = ev.inputBuffer.length;
       for (let ch = 0; ch < 2; ch++) {
@@ -211,10 +328,12 @@ function install(init) {
     s.semis = 0;
     s.setPitch = (value) => {
       if (s.semis === value) return;
-      src.disconnect(); node.disconnect();
-      if (value === 0) src.connect(output);
-      else { src.connect(node); node.connect(output); }
+      src.disconnect(s.route); node.disconnect();
+      s.route = value === 0 ? output : node;
+      origConnect.call(src, s.route);
+      if (value !== 0) origConnect.call(node, output);
       s.semis = value; s.ratio = 2 ** (value / 12);
+      s.delay = value === 0 ? 0 : (4096 + grain / 2) / ctx.sampleRate;
       ctx.resume().catch(() => {});
     };
     return s;
@@ -285,7 +404,7 @@ function install(init) {
     });
   }
 
-  // Listen only after the operator asks to sync. The spectral envelope stays
+  // Sync samples the current music track. The spectral envelope stays
   // on this device. Detection never asks for a microphone or a desktop source.
   let followWake = null, followTimer = null, listening = null, snapshot = '', lastReport = 0;
   function reportBeat(value) {
@@ -306,33 +425,39 @@ function install(init) {
     followWake = null;
     detachListener(); snapshot = ''; lastReport = 0;
     if (!on) return;
-    let lastMedia, lastUrl, failed = false, state = '', attacks = [];
+    let lastMedia, lastUrl, mediaKey, failed = false, state = '', attacks = [], infoAt = 0, info = null;
     let prevFlux = 0, prevTime = 0, beforeFlux = 0, noise = 0;
-    let lastPosition = null, lastRate = 0;
+    let lastPosition = null, lastRate = 0, lastDelay = 0;
     const emit = (kind, e, force = false) => {
       const now = performance.now();
       if (!force && kind === state && now - lastReport < 480) return;
       const reset = kind !== state; state = kind; lastReport = now;
       reportBeat({ state: kind, session: snapshot, position: e?.currentTime || 0, rate: e?.playbackRate || 1,
-        at: performance.timeOrigin + now, attacks: kind === 'playing' ? attacks : [], reset });
+        at: performance.timeOrigin + now, delay: shifters.get(e)?.delay || 0, attacks: kind === 'playing' ? attacks : [], reset });
     };
     const sample = () => {
       // Reuse the current player between reports. Rescan when another player
       // takes over, or when the last player is detached or paused.
       const e = lastMedia && !lastMedia.paused && lastMedia.isConnected ? lastMedia : main();
       const url = e?.currentSrc || '';
-      if (e !== lastMedia || url !== lastUrl) {
-        detachListener(); failed = false; attacks = []; noise = prevFlux = beforeFlux = 0;
-        lastPosition = null; state = ''; lastReport = 0;
-        snapshot = String(performance.timeOrigin + performance.now()); lastMedia = e; lastUrl = url;
+      const now = performance.now();
+      if (!info || now - infoAt > 500 || e !== lastMedia || url !== lastUrl) { info = trackOf(e); infoAt = now; }
+      if (info.key !== mediaKey) {
+        mediaKey = info.key; attacks = []; state = ''; lastReport = 0;
+        snapshot = String(performance.timeOrigin + now);
       }
-      if (!e) { emit('no-media', null); return; }
-      if (e.mediaKeys || failed) { emit('unavailable', e); return; }
+      if (e !== lastMedia || url !== lastUrl) {
+        detachListener(); failed = false; noise = prevFlux = beforeFlux = 0;
+        lastPosition = null; lastMedia = e; lastUrl = url;
+      }
+      if (!e) { emit(transportInfo().available ? 'unavailable' : 'no-media', null); return; }
+      if (info.kind !== 'music' && approvedTrack !== info.key && !init.test) { detachListener(); emit('no-media', e); return; }
+      if (e.mediaKeys || failed) { detachListener(); emit('unavailable', e); return; }
       if (e.paused || e.ended || e.seeking || e.readyState < 3) {
         emit('paused', e); lastPosition = null; return;
       }
       try {
-        const shifted = shifters.get(e)?.output;
+        const shifted = shifters.get(e)?.input;
         if (!listening || shifted !== listening.shifted) {
           detachListener();
           const stream = shifted ? null : e.captureStream();
@@ -348,11 +473,15 @@ function install(init) {
         }
         const { analyser, bins, prev, rate } = listening;
         const pos = e.currentTime, speed = e.playbackRate;
-        if (lastPosition == null || pos < lastPosition - .015 || pos - lastPosition > .28 || speed !== lastRate) {
-          attacks = []; prev.fill(0); prevTime = 0; noise = prevFlux = beforeFlux = 0;
+        const jump = lastPosition != null && (pos < lastPosition - .015 || pos - lastPosition > .28);
+        const currentDelay = shifters.get(e)?.delay || 0;
+        if (jump || lastPosition == null) { prev.fill(0); prevTime = 0; noise = prevFlux = beforeFlux = 0; }
+        // Re-anchor the output clock after an edit. Attacks are stored in content seconds.
+        if (jump || lastPosition == null || speed !== lastRate || lastDelay !== currentDelay) {
+          if (attacks.at(-1)?.t > pos) attacks = attacks.filter(hit => hit.t < pos);
           emit('playing', e, true);
         }
-        lastPosition = pos; lastRate = speed;
+        lastPosition = pos; lastRate = speed; lastDelay = currentDelay;
         analyser.getByteFrequencyData(bins);
         let low = 0, mid = 0, high = 0;
         const lowEnd = Math.max(3, Math.round(180 * 1024 / rate)), midEnd = Math.round(1800 * 1024 / rate);
@@ -379,7 +508,7 @@ function install(init) {
       clearTimeout(followTimer);
       sample();
       if (state === 'playing') followTimer = setTimeout(followWake, 18);
-      else if (lastMedia && !lastMedia.paused && !failed) followTimer = setTimeout(followWake, 250);
+      else if (lastMedia && !lastMedia.paused && !failed && state !== 'no-media') followTimer = setTimeout(followWake, 250);
     };
     wakeEvents.forEach(name => document.addEventListener(name, followWake, true));
     followWake();
@@ -391,13 +520,20 @@ function install(init) {
   // fresh for every page and never hands out.
   const api = {
       follow,
+      transportInfo,
       setHold(on) { held = !!on; },
       setQuiet(on) { quiet = !!on; },
       music(op, v) {
         if (op === 'transpose' || op === 'reset') pitchRequest++;
         if (op === 'reset') pitchReset++;
         const e = main();
-        if (!e) return synthMusic(op, v);
+        const info = transportInfo(e);
+        if (op === 'approve') approvedTrack = v ? info.key : '';
+        if (op === 'seek') seekMedia(e, v);
+        if (!e) {
+          if (op === 'toggle') api.media('toggle');
+          return info.available ? { ...info, approved: approvedTrack === info.key } : { ...info, ...synthMusic(op, v) };
+        }
         if (loop.player !== e || loop.source !== e.currentSrc) {
           clearLoop(); loop.player = e; loop.source = e.currentSrc;
         }
@@ -434,16 +570,27 @@ function install(init) {
         }
         if (loop.on && !loop.timer) loop.timer = setInterval(checkLoop, 40);
         if (!loop.on && loop.timer) { clearInterval(loop.timer); loop.timer = 0; }
-        return { playing: !e.paused && !e.ended, speed: e.playbackRate, a: loop.a, b: loop.b, loop: loop.on, semis: shifters.get(e)?.semis || 0, error };
+        return { ...transportInfo(e), approved: approvedTrack === info.key, speed: e.playbackRate, a: loop.a, b: loop.b, loop: loop.on, semis: shifters.get(e)?.semis || 0, error };
       },
       setVolume(v) { tabVol = clamp(v); media().forEach(apply); gains.forEach((g) => { g.gain.value = tabVol; }); },
       media(cmd) {
-        const els = media();
+        const els = media().filter((e) => e.readyState > 0);
+        if (!els.length && ['toggle','play','pause'].includes(cmd)) {
+          const control = siteTransport();
+          const playing = session?.playbackState === 'playing' || currentControlPlays(control);
+          const action = cmd === 'toggle' ? (playing ? 'pause' : 'play') : cmd;
+          try {
+            if (handlers.has(action)) handlers.get(action)({ action });
+            else if (control && playing !== (action === 'play')) control.click();
+          } catch {}
+          setTimeout(playerChanged, 150);
+          return currentControlPlays(control) || session?.playbackState === 'playing';
+        }
         if (cmd === 'pause') els.forEach((e) => { try { e.pause(); } catch {} });
         if (cmd === 'play' || (cmd === 'toggle' && !els.some((e) => !e.paused))) {
           const e = els.find((x) => x.paused && x.currentTime > 0) || els.find((x) => x.paused);
-          if (e) e.play().catch(() => {});
-          return true;
+          if (e) e.play().catch(playerChanged);
+          return !!e && !e.paused;
         }
         if (cmd === 'toggle') els.forEach((e) => { try { e.pause(); } catch {} });
         return els.some((e) => !e.paused);
@@ -640,9 +787,19 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   ipcRenderer.send('cue:practice-key', e.key);
 }, true);
-for (const event of ['loadedmetadata', 'play', 'pause', 'ended', 'emptied', 'ratechange']) {
-  window.addEventListener(event, e => { if (e.target instanceof HTMLMediaElement) ipcRenderer.send('cue:player-changed'); }, true);
+let watchMusic = false;
+let lastTick = 0;
+const playerChanged = () => ipcRenderer.send('cue:player-changed', call('transportInfo'));
+for (const event of ['loadedmetadata', 'play', 'playing', 'pause', 'ended', 'emptied', 'ratechange', 'seeked']) {
+  window.addEventListener(event, e => { if (e.target instanceof HTMLMediaElement) playerChanged(); }, true);
 }
+document.addEventListener(KEY + 'player', () => setTimeout(playerChanged, 0));
+window.addEventListener('timeupdate', (e) => {
+  if (!watchMusic || !(e.target instanceof HTMLMediaElement) || performance.now() - lastTick < 200) return;
+  lastTick = performance.now();
+  ipcRenderer.send('cue:music-state', call('music', 'status'));
+}, true);
+ipcRenderer.on('cue:watch-music', (_e, on) => { watchMusic = on; });
 ipcRenderer.on('cue:follow', (_e, on) => call('follow', !!on));
 document.addEventListener(KEY + 'beat', e => {
   if (typeof e.detail !== 'string' || e.detail.length > 24576) return;
@@ -651,7 +808,7 @@ document.addEventListener(KEY + 'beat', e => {
     if (!['playing', 'paused', 'no-media', 'unavailable'].includes(d.state) ||
         typeof d.session !== 'string' || d.session.length > 64 ||
         ![d.at, d.position, d.rate].every(Number.isFinite) || d.rate <= 0 || d.rate > 16 ||
-        !Array.isArray(d.attacks) || d.attacks.length > 160 ||
+        (!Number.isFinite(d.delay) || d.delay < 0 || d.delay > .5) || !Array.isArray(d.attacks) || d.attacks.length > 160 ||
         !d.attacks.every(a => Number.isFinite(a.t) && Number.isFinite(a.v) && a.v > 0)) return;
     ipcRenderer.send('cue:beat', d);
   } catch {}

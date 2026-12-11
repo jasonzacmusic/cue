@@ -48,11 +48,12 @@ module.exports = async c => {
     assert(Math.abs(await ui("Number(document.querySelector('#metro-bpm').value)") - 120) < 12);
     c.command('strip'); await wait(150);
     assert.equal(await ui("document.querySelector('#metro-play').getAttribute('aria-pressed')"), 'false');
+    c.command('strip');
     await wc.executeJavaScript(`window.synth = new AudioContext(); const osc = synth.createOscillator(); osc.connect(synth.destination); osc.start(); synth.resume()`, true);
     wc.send('cue:music', 'transpose', 5); await wait(200);
-    assert.equal(await ui("document.querySelector('#m-semi').textContent"), '+5');
+    assert.equal(await ui("document.querySelector('#m-semi').textContent"), '+5 st');
     wc.send('cue:music','reset'); await wait(100);
-    assert.equal(await ui("document.querySelector('#m-semi').textContent"), '0');
+    assert.equal(await ui("document.querySelector('#m-semi').textContent"), 'Original');
     await wc.executeJavaScript('synth.close()', true);
     const quiet = c.openTab({url:'data:text/html,quiet'}); c.setMuted(quiet,true);
     c.command('master-mute'); assert(wc.isAudioMuted());

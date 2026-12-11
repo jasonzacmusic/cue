@@ -88,23 +88,52 @@
   <button id="take" class="take nodrag" title="Put the cued tab on air (⌘↩)" hidden>TAKE</button>
 </header>
 
-<div id="strip" class="strip" hidden>
-  <button id="music-transport" disabled title="Playback in the current tab">No media</button>
-  <span class="practice-group music-group"><span class="st-label">Speed</span><button data-m="speed-">−</button><output id="m-speed">100%</output><button data-m="speed+">+</button></span>
-  <span class="practice-group music-group" data-hover="transpose" title="Hover here and press + or − to transpose by one semitone"><span class="st-label">Transpose</span><button data-m="semi-" aria-label="Transpose down one semitone">−</button><output id="m-semi">0</output><button data-m="semi+" aria-label="Transpose up one semitone">+</button></span>
-  <span class="practice-group music-group"><span class="st-label">Loop</span><button data-m="a">Set A</button><button data-m="b">Set B</button><button data-m="loop" id="m-loop">Off</button><button data-m="clear" title="Clear both loop points">Clear</button></span>
-  <button data-m="reset" title="Restore original speed and pitch and clear the loop">Reset</button>
-  <span class="metro-controls" data-hover="tempo">
-    <button id="metro-follow" aria-pressed="false" title="Listen for the beat and sync the click to this track">Sync to track</button>
-    <button id="metro-play" aria-pressed="false" title="Start metronome">▶ Metronome</button>
-    <span id="metro-beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-    <span id="metro-mode" hidden></span>
-    <input id="metro-bpm" type="number" min="30" max="300" step="1" value="100" aria-label="Metronome tempo in beats per minute">
-    <button id="metro-tap" title="Click to tap tempo, or hover here and press T on each beat">Tap <kbd>T</kbd></button>
-  </span>
-  <span class="practice-group frame-controls">
-  <button data-t="mark" title="Copy the current timestamp and page link">Mark time</button><button data-t="frame" title="Save the current video frame as a PNG in Downloads → Cue Captures">Grab frame</button></span>
-</div>
+<section id="strip" class="strip" aria-label="Music and media controls" hidden>
+  <div class="practice-top">
+    <div class="now-playing">
+      <button id="music-transport" disabled aria-label="Play media">▶</button>
+      <div><strong id="music-title">No media</strong><span id="music-description"></span></div>
+    </div>
+    <span id="media-note" class="practice-note" role="status"></span>
+    <button id="use-music-controls" hidden>Use music controls</button>
+    <div class="practice-group music-group" hidden>
+      <span class="st-label">Speed</span><button data-m="speed-" aria-label="Slow down">−</button><output id="m-speed">100%</output><button data-m="speed+" aria-label="Speed up">+</button>
+    </div>
+    <div class="practice-group music-group" data-hover="transpose" hidden>
+      <span class="st-label">Transpose</span><button data-m="semi-" aria-label="Transpose down one semitone">−</button><output id="m-semi">Original</output><button data-m="semi+" aria-label="Transpose up one semitone">+</button>
+    </div>
+    <button data-m="reset" class="music-group" title="Restore the original speed and key and remove the loop" hidden>Reset practice</button>
+    <div class="metro-controls" data-hover="tempo" hidden>
+      <button id="metro-follow" aria-pressed="true" title="Keep the beat display in sync with the track">Sync on</button>
+      <span id="metro-beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <input id="metro-bpm" type="number" min="30" max="300" step="1" value="100" aria-label="Metronome tempo in beats per minute">
+      <button id="metro-play" aria-pressed="false" title="Turn the metronome click on or off">Click off</button>
+      <button id="metro-tap" title="Click to tap tempo, or hover here and press T on each beat">Tap <kbd>T</kbd></button>
+      <span id="metro-mode" hidden></span>
+    </div>
+    <button data-t="frame" class="frame-controls" title="Save the current video frame in Downloads → Cue Captures">Grab frame</button>
+  </div>
+  <div class="practice-timeline" hidden>
+    <div class="timeline-controls music-group" aria-label="Loop controls">
+      <button data-m="a" title="Set the loop start at the playhead">Set A</button>
+      <button data-m="b" title="Set the loop end and repeat">Set B</button>
+      <button data-m="loop" id="m-loop" aria-pressed="false">Loop off</button>
+      <button data-m="clear" title="Remove the loop points">Clear loop</button>
+    </div>
+    <time id="music-position">0:00</time>
+    <div class="media-track">
+      <div class="media-progress"></div>
+      <div class="loop-region" hidden></div>
+      <div class="loop-point point-a" hidden>A</div><div class="loop-point point-b" hidden>B</div>
+      <input id="media-seek" type="range" min="0" max="1" step=".05" value="0" aria-label="Seek in the current media">
+    </div>
+    <time id="music-duration">0:00</time>
+    <button data-t="mark" title="Save this position and copy its link">Mark time</button>
+    <button id="music-marks-toggle" aria-expanded="false" aria-controls="music-marks" hidden>Marks</button>
+    <span id="practice-feedback" class="practice-note" role="status"></span>
+  </div>
+  <div id="music-marks" class="music-marks" aria-label="Saved time markers" hidden></div>
+</section>
 <div id="aihead" class="aihead" hidden>
   <select id="aiswitch" class="aiswitch" aria-label="AI panel mode">
     <optgroup label="Gemini">

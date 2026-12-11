@@ -4,6 +4,10 @@ Cue is Nathaniel School of Music's free, open-source browser, built on Electron 
 Owner: Jason Zac, a non-coder who works by voice. GitHub (`main`) is the source of truth.
 `AGENTS.md` points here so Codex reads the same file.
 
+## 0.7.28 — Music practice and reliable playback controls
+
+Cue uses the current track and provider metadata to identify music. Spoken audio retains play and pause without practice controls. Supported music starts visual beat sync by default, with an optional audible click. The loop timeline shows the playhead and A/B points. Mark time saves a seekable marker for the track and copies its link. Play and pause stay available on loaded media tabs and pins. A clickable sidebar badge shows active speed, transpose, loop and beat sync for that tab. Escape and View → Exit Video Full Screen return control to the browser.
+
 ## 0.7.27 — Downloads, bill reminders and page zoom
 
 Downloads stays visible in the toolbar, displays transfer progress, and keeps recent completed files per account. Each file has a reveal action and the list opens the system Downloads folder. Bills found by reading a website appear under Needs review. Only tracked bills count toward totals or trigger reminders. A zoomed page shows minus, its current percentage, and plus in the lower-right corner. Click the percentage to return to 100%.

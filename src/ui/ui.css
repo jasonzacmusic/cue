@@ -824,3 +824,48 @@ body.rail .recent-tabs { display: none; }
 .tab-rename-sheet label { font-size: 18px; font-weight: 600; }
 .tab-rename-sheet input { min-width: 0; }
 .tab-rename-sheet button { justify-self: end; }
+
+/* Music practice */
+.strip { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 12px; }
+.practice-top, .practice-timeline { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; }
+.practice-top > *, .practice-timeline > * { flex-shrink: 0; }
+.now-playing { min-width: 124px; max-width: min(260px, 35vw); display: flex; align-items: center; gap: 8px; }
+.now-playing > div { min-width: 0; }
+.now-playing strong, .now-playing span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-playing span, .practice-note, .practice-timeline time { color: var(--muted); font-size: 11px; }
+.practice-timeline time { width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
+.practice-group, .metro-controls, .timeline-controls { display: flex; align-items: center; gap: 5px; }
+.metro-controls { margin-left: auto; }
+.frame-controls { margin-left: auto; }
+.strip button { min-height: 27px; color: var(--ink); }
+.strip button:active:not(:disabled) { transform: scale(.96); }
+.strip button:focus-visible, #media-seek:focus-visible { outline: 2px solid var(--cued); outline-offset: 2px; }
+.strip button:disabled { opacity: .5; cursor: default; }
+#m-semi { min-width: 55px; }
+#music-transport { flex: 0 0 33px; height: 33px; }
+.media-track { position: relative; flex: 1 1 160px; min-width: 110px; height: 24px; isolation: isolate; display: flex; align-items: center; }
+.media-track::before, .media-progress, .loop-region { content: ""; position: absolute; left: 0; right: 0; height: 5px; border-radius: 8px; background: var(--line); pointer-events: none; }
+.media-progress { right: auto; width: var(--progress, 0%); background: var(--muted); }
+.loop-region { left: var(--loop-start); right: calc(100% - var(--loop-end)); height: 11px; background: var(--cued-wash); border: 1px solid var(--cued); border-radius: 3px; }
+.loop-region.enabled { background: color-mix(in srgb, var(--cued) 38%, var(--side)); }
+.loop-point { position: absolute; top: 0; z-index: 1; color: var(--cued); font-size: 9px; font-weight: 750; pointer-events: none; transform: translateX(-50%); }
+.point-a { left: var(--loop-start); }
+.point-b { left: var(--loop-end); }
+#media-seek { appearance: none; background: transparent; margin: 0; height: 24px; width: 100%; z-index: 2; cursor: pointer; }
+#media-seek::-webkit-slider-thumb { appearance: none; width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
+#media-seek:hover::-webkit-slider-thumb { outline: 2px solid var(--side); }
+#practice-feedback:empty { display: none; }
+.music-marks { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+.track-mark { font-variant-numeric: tabular-nums; }
+.pin-transport { position: absolute; left: -4px; bottom: -4px; z-index: 2; width: 17px; height: 17px; display: grid; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--raised); color: var(--ink); font-size: 8px; cursor: pointer; }
+.pin-transport:hover, .pin-transport:focus-visible { border-color: var(--cued); background: var(--side); }
+.tab.with-processing { height: 43px; }
+.tab-label { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.tab-label .title { max-width: 100%; }
+.tab-processing { min-width: 0; max-width: 100%; border: 0; border-radius: 4px; background: var(--cued-wash); color: var(--cued); padding: 0 4px; font-size: 9px; font-weight: 700; line-height: 14px; white-space: nowrap; cursor: pointer; }
+.processing-label { display: block; overflow: hidden; text-overflow: ellipsis; }
+.tab-processing:hover, .tab-processing:focus-visible { outline: 1px solid var(--cued); }
+.pin-processing { position: absolute; right: -3px; top: -3px; z-index: 2; background: var(--side); border: 1px solid var(--cued); }
+body.rail .tab-label { position: absolute; top: -1px; right: -2px; z-index: 2; }
+body.rail .tab-label .tab-processing .processing-label { display: none; }
+body.rail .tab-label .tab-processing::after { content: "FX"; }

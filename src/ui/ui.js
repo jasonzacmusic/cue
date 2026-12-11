@@ -557,12 +557,7 @@ function renderExtras() {
   $('#openboards').hidden = !k.designer;
   $('#musicbtn').hidden = !k.music && !k.video;
   document.querySelector('label.live').hidden = !k.teacher;
-  document.querySelectorAll('[data-m],.st-label').forEach((x) => { x.hidden = !k.music; });
-  ['m-speed', 'm-semi'].forEach((i) => { $(`#${i}`).hidden = !k.music; });
-  document.querySelectorAll('[data-t]').forEach((x) => { x.hidden = !k.video; });
-  document.querySelectorAll('.music-group').forEach(group => { group.hidden = !k.music; });
-  $('.frame-controls').hidden = !k.video;
-  $('.metro-controls').hidden = !k.music;
+  renderMusicVisibility();
   $('#strip').hidden = !S.strip;
   $('#musicbtn').classList.toggle('on', !!S.strip);
   $('#aihead').hidden = !S.ai;
@@ -662,6 +657,8 @@ function renderPins() {
     pm.onclick = (e) => { e.preventDefault(); e.stopPropagation(); send('mute', { id: t.id }); };
     pm.onmousedown = (e) => e.stopPropagation();
     p.append(pm);
+    if (here(t) && (t.mediaCapable || t.playing || t.audible)) p.append(mediaControl(t, true));
+    if (here(t) && t.mediaEffects?.length) p.append(processingBadge(t, true));
     // The level: a thin bar along the bottom edge, as long as the volume is loud.
     // Drawn while the app is making sound or is set below 100%; a quiet app at
     // full volume carries nothing extra. A shape, not a colour - red means on air.
@@ -988,6 +985,24 @@ function logoClick(e, t, activateTab) {
     sheet.append(form); setTimeout(() => { input.focus(); input.select(); }, 40);
   });
 }
+function mediaControl(t, pin = false) {
+  const button = el('button', pin ? 'pin-transport' : 'media', t.playing ? '❚❚' : '▶');
+  const label = `${t.playing ? 'Pause' : 'Play'} ${shortName(t)}`;
+  button.setAttribute('aria-label', label);
+  tip(button, label);
+  button.onclick = (e) => { e.preventDefault(); e.stopPropagation(); send('media', { id: t.id, cmd: 'toggle' }); };
+  return button;
+}
+function processingBadge(t, pinned = false) {
+  const effects = t.mediaEffects;
+  const label = effects.map((effect) => effect.label).join(', ');
+  const button = el('button', pinned ? 'tab-processing pin-processing' : 'tab-processing');
+  button.setAttribute('aria-label', `Music controls for ${shortName(t)}: ${label}`);
+  tip(button, label, 'Open the music controls for this tab');
+  button.append(el('span', 'processing-label', pinned ? 'FX' : esc(effects.map((effect) => effect.short).join(' · '))));
+  button.onclick = (event) => { event.preventDefault(); event.stopPropagation(); send('open-music-tab', { id: t.id }); };
+  return button;
+}
 function tabRow(t, splitIds) {
   const row = el('div', 'tab');
   row.dataset.id = t.id;
@@ -1010,7 +1025,12 @@ function tabRow(t, splitIds) {
       save: (name) => send('rename', { id: t.id, name }),
     });
   };
-  row.append(title);
+  if (t.mediaEffects?.length) {
+    row.classList.add('with-processing');
+    const label = el('span', 'tab-label');
+    label.append(title, processingBadge(t));
+    row.append(label);
+  } else row.append(title);
 
   const ctl = el('span', 'ctl');
   if (t.badge) ctl.append(el('span', 'badge', t.badge > 99 ? '99+' : String(t.badge)));
@@ -1040,12 +1060,7 @@ function tabRow(t, splitIds) {
     ctl.append(ai);
   }
 
-  if (t.playing || t.audible) {
-    const m = el('button', 'media', t.playing ? '❚❚' : '▶');
-    tip(m, t.playing ? 'Pause' : 'Play', '⌃P');
-    m.onclick = (e) => { e.stopPropagation(); send('media', { id: t.id, cmd: 'toggle' }); };
-    ctl.append(m);
-  }
+  if (t.mediaCapable || t.playing || t.audible) ctl.append(mediaControl(t));
   // Anything that plays can go into the small floating window, and anything
   // already in it comes back the same way.
   if (t.playing || t.audible || t.mini) {
@@ -1779,37 +1794,130 @@ async function stopRecording() {
 }
 
 // ---------------------------------------------------------------- music bar
-const M = { speed: 100, semi: 0, loop: false };
+const M = { speed: 100, semi: 0, loop: false, data: {}, marksOpen: false, dragging: false };
+const mediaTime = (value, precise = false) => {
+  const seconds = Math.max(0, precise ? Math.round((value || 0) * 10) / 10 : Math.floor(value || 0));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const tail = precise ? (seconds % 60).toFixed(1).padStart(4, '0') : String(seconds % 60).padStart(2, '0');
+  return (hours ? hours + ':' + String(minutes).padStart(2, '0') : String(minutes)) + ':' + tail;
+};
+function musicEligible(data = M.data) {
+  return !!S?.settings.kits.music && (data.synth || data.kind === 'music' || (data.kind === 'unknown' && data.approved));
+}
+function renderMusicVisibility() {
+  const data = M.data, eligible = musicEligible();
+  document.querySelectorAll('.music-group').forEach(group => { group.hidden = !eligible; });
+  $('.metro-controls').hidden = !S?.settings.kits.music || (!eligible && !!data.available);
+  $('#metro-follow').hidden = !eligible || !data.available;
+  $('.practice-timeline').hidden = !data.available || !data.duration || !data.seekable;
+  const canChoose = S?.settings.kits.music && data.available && data.kind === 'unknown';
+  $('#use-music-controls').hidden = !canChoose;
+  $('#use-music-controls').textContent = data.approved ? 'Hide music controls' : 'Use music controls';
+  $('#media-note').textContent = data.available && !eligible && S?.settings.kits.music
+    ? (data.kind === 'spoken' ? 'Spoken audio' : 'Music type unconfirmed') : '';
+  $('[data-t="frame"]').hidden = !S?.settings.kits.video || !data.video;
+}
+function renderMusicMarks(data) {
+  const box = $('#music-marks'), toggle = $('#music-marks-toggle');
+  const marks = data.marks || [];
+  toggle.hidden = !marks.length;
+  toggle.textContent = `Marks (${marks.length})`;
+  toggle.setAttribute('aria-expanded', String(M.marksOpen));
+  box.hidden = !M.marksOpen || !marks.length;
+  const signature = marks.map(m => `${m.time}|${m.url}`).join('\n');
+  if (box.dataset.signature === signature) return;
+  box.dataset.signature = signature;
+  box.replaceChildren(...marks.map((mark) => {
+    const go = el('button', 'track-mark', esc(mark.label));
+    go.title = 'Jump to ' + mark.label;
+    go.onclick = () => { music('seek', mark.time); practiceFeedback('Jumped to ' + mark.label); };
+    return go;
+  }));
+  if (marks.length) {
+    const clear = el('button', '', 'Clear marks');
+    clear.onclick = () => { send('clear-media-marks'); practiceFeedback('Marks cleared'); };
+    box.append(clear);
+  }
+}
 function showMusic(data) {
-  const transport = $('#music-transport');
-  transport.disabled = typeof data.playing !== 'boolean';
-  transport.textContent = transport.disabled ? (data.synth ? 'Instrument' : 'No media') : data.playing ? '❚❚ Playing' : '▶ Paused';
-  transport.classList.toggle('on', !!data.playing);
-  transport.title = data.playing ? 'Pause media' : 'Play media';
+  if (M.data.key !== data.key) M.marksOpen = false;
+  M.data = data;
+  const transport = $('#music-transport'), playing = !!data.playing;
+  transport.disabled = !data.available;
+  transport.textContent = playing ? '❚❚' : '▶';
+  transport.classList.toggle('on', playing);
+  transport.title = playing ? 'Pause media' : 'Play media';
+  transport.setAttribute('aria-label', transport.title);
+  $('#music-title').textContent = data.available || data.synth ? (data.title || 'Current media') : 'No media';
+  $('#music-description').textContent = data.available ? [data.artist, playing ? 'Playing' : 'Paused'].filter(Boolean).join(' · ') : '';
   M.loop = !!data.loop; M.speed = Math.round((data.speed || 1) * 100); M.semi = data.semis || 0;
   $('#m-speed').textContent = M.speed + '%';
-  $('#m-semi').textContent = M.semi > 0 ? '+' + M.semi : String(M.semi);
-  $('#m-loop').textContent = M.loop ? 'Looping' : 'Off';
+  $('#m-semi').textContent = M.semi ? `${M.semi > 0 ? '+' : '−'}${Math.abs(M.semi)} st` : 'Original';
+  $('#m-loop').textContent = M.loop ? 'Loop on' : 'Loop off';
   $('#m-loop').setAttribute('aria-pressed', String(M.loop));
   $('#m-loop').classList.toggle('on', M.loop);
   $('#m-loop').disabled = data.a == null || data.b == null;
+  $('[data-m="clear"]').disabled = data.a == null && data.b == null;
+  for (const name of ['speed-', 'speed+']) $(`[data-m="${name}"]`).disabled = !data.speedControl;
+  for (const name of ['semi-', 'semi+']) $(`[data-m="${name}"]`).disabled = !data.pitchControl && !data.synth;
   for (const point of ['a', 'b']) {
-    const button = document.querySelector('[data-m="' + point + '"]');
-    button.textContent = data[point] == null ? 'Set ' + point.toUpperCase() : point.toUpperCase() + ' ' + data[point].toFixed(1) + 's';
-    button.title = point === 'a' ? 'Set the loop start at the current playhead' : 'Set the loop end and repeat this passage';
+    const button = $(`[data-m="${point}"]`);
+    button.textContent = data[point] == null ? 'Set ' + point.toUpperCase() : point.toUpperCase() + ' ' + mediaTime(data[point], true);
+    button.disabled = !data.seekable;
   }
+  const seek = $('#media-seek'), span = data.duration || 1;
+  seek.disabled = !data.seekable;
+  if (!M.dragging) { seek.max = span; seek.value = data.position || 0; }
+  paintTimeline(Number(seek.value));
+  $('#music-duration').textContent = mediaTime(data.duration);
+  renderMusicVisibility();
+  renderMusicMarks(data);
+  metronome.setTrack(musicEligible(data) && !!data.available && !!S?.strip);
+}
+function paintTimeline(position) {
+  const d = M.data, duration = d.duration || 1, relative = (p) => `${100 * Math.min(1, Math.max(0, p / duration))}%`;
+  $('#music-position').textContent = mediaTime(position);
+  $('.media-track').style.setProperty('--progress', relative(position));
+  $('.media-track').style.setProperty('--loop-start', relative(d.a || 0));
+  $('.media-track').style.setProperty('--loop-end', relative(d.b || 0));
+  $('.loop-region').hidden = d.a == null || d.b == null;
+  $('.loop-region').classList.toggle('enabled', !!d.loop);
+  $('.point-a').hidden = d.a == null;
+  $('.point-b').hidden = d.b == null;
+}
+let practiceFeedbackTimer;
+function practiceFeedback(message) {
+  clearTimeout(practiceFeedbackTimer);
+  $('#practice-feedback').textContent = message;
+  practiceFeedbackTimer = setTimeout(() => { $('#practice-feedback').textContent = ''; }, 2200);
 }
 function music(op, value) { send('music', { op, value }); }
 document.querySelectorAll('[data-m]').forEach((b) => {
   b.onclick = () => {
     const m = b.dataset.m;
-    if (m === 'speed-' || m === 'speed+') { M.speed = Math.max(25, Math.min(200, M.speed + (m === 'speed+' ? 5 : -5))); $('#m-speed').textContent = `${M.speed}%`; music('speed', M.speed / 100); }
-    else if (m === 'semi-' || m === 'semi+') { M.semi = Math.max(-12, Math.min(12, M.semi + (m === 'semi+' ? 1 : -1))); $('#m-semi').textContent = M.semi > 0 ? `+${M.semi}` : String(M.semi); music('transpose', M.semi); }
-    else if (m === 'loop') music('loop', !M.loop);
-    else music(m);
+    if (m === 'speed-' || m === 'speed+') {
+      M.speed = Math.max(25, Math.min(200, M.speed + (m === 'speed+' ? 5 : -5)));
+      music('speed', M.speed / 100);
+    } else if (m === 'semi-' || m === 'semi+') {
+      M.semi = Math.max(-12, Math.min(12, M.semi + (m === 'semi+' ? 1 : -1)));
+      music('transpose', M.semi);
+    } else if (m === 'loop') music('loop', !M.loop);
+    else {
+      music(m);
+      if (m === 'clear') practiceFeedback('Loop cleared');
+      if (m === 'reset') practiceFeedback('Practice settings reset');
+    }
   };
 });
 document.querySelectorAll('[data-t]').forEach((b) => { b.onclick = () => send('tool', { name: b.dataset.t }); });
+$('#music-marks-toggle').onclick = () => { M.marksOpen = !M.marksOpen; renderMusicMarks(M.data); };
+$('#use-music-controls').onclick = () => music('approve', !M.data.approved);
+$('#media-seek').onpointerdown = () => { M.dragging = true; };
+$('#media-seek').onpointercancel = () => { M.dragging = false; paintTimeline(M.data.position || 0); };
+$('#media-seek').onpointerup = () => { M.dragging = false; };
+$('#media-seek').oninput = (e) => paintTimeline(Number(e.target.value));
+$('#media-seek').onchange = (e) => { M.dragging = false; music('seek', Number(e.target.value)); };
 new ResizeObserver(() => {
   const height = $('#strip').offsetHeight;
   if (height) send('strip-height', { height });
@@ -3076,7 +3184,7 @@ function sharePicker(d) {
 window.cue.onState((s) => {
   if (S?.live && !s.live && activityOpen && !downloadsRequested) { activityOpen = false; send('activity-open', { on: false }); }
   const refreshMusic = s.strip && (!S?.strip || S.activeId !== s.activeId);
-  if (S && S.activeId !== s.activeId && $('#metro-follow').getAttribute('aria-pressed') === 'true') metronome.stop();
+  if (S && S.activeId !== s.activeId) metronome.setTrack(false);
   S = s; render();
   if (refreshMusic) { showMusic({}); music('status'); }
   if (!s.strip || !s.settings.kits.music) { metronome.stop(); setPracticeHover(''); }
@@ -3270,7 +3378,7 @@ window.cue.onEvent((name, data) => {
   else if (name === 'welcome') welcomeSheet(data);
   else if (name === 'music-state' && data) {
     showMusic(data);
-    if (data.error) toast(data.error);
+    if (data.error) { practiceFeedback(data.error); toast(data.error); }
     else if (data.none && !data.status) toast('This tab has no controllable audio or video player.');
   }
 });

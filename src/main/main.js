@@ -100,7 +100,7 @@ function spaceList() {
 const spaces = () => spaceList().map((x) => x.name);
 const KITS = {
   teacher: { name: 'Teacher', what: 'On air, OBS and blurring private details on air' },
-  music: { name: 'Music', what: 'Loop, transpose and speed for any video' },
+  music: { name: 'Music', what: 'Loop, transpose and follow the beat of a song' },
   creator: { name: 'Creator', what: 'Thumbnail check, YouTube Studio and comments' },
   designer: { name: 'Designer', what: 'Colour picker, palettes, font finder, ruler, Boards' },
   video: { name: 'Video', what: 'Page capture, tab recording, GIFs, timestamps, frame grabs' },
@@ -483,8 +483,20 @@ let peek = null;
 let aiView = null;
 let stripOpen = false;
 let followTarget = null;
+let musicWatched = null;
+function watchMusic(wc) {
+  if (musicWatched === wc) return;
+  if (musicWatched && !musicWatched.isDestroyed()) musicWatched.send('cue:watch-music', false);
+  musicWatched = wc;
+  if (wc) { wc.send('cue:watch-music', true); wc.send('cue:music', 'status'); }
+}
 function followPlayer(wc) {
-  if (followTarget && !followTarget.isDestroyed()) followTarget.send('cue:follow', false);
+  if (followTarget === wc) return;
+  if (followTarget && !followTarget.isDestroyed()) {
+    followTarget.send('cue:follow', false);
+    const oldTab = byWC(followTarget);
+    if (oldTab?.syncState) { oldTab.syncState = ''; pushState(); }
+  }
   followTarget = wc;
   if (wc) wc.send('cue:follow', true);
 }
@@ -1314,6 +1326,7 @@ async function removeFolder({ id, confirmed } = {}) {
   d.alerts = (d.alerts || []).filter((a) => a.folder !== id);
   d.bills = (d.bills || []).filter((b) => billFolder(b) !== id);
   d.dismissedBills = (d.dismissedBills || []).filter((b) => b.folder !== id);
+  d.mediaMarks = (d.mediaMarks || []).filter((m) => m.folder !== id);
   closedStack.splice(0, closedStack.length, ...closedStack.filter((c) => c.identity !== id));
   downloads.splice(0, downloads.length, ...downloads.filter((x) => x.folder !== id));
   d.recentDownloads = d.recentDownloads.filter((x) => x.folder !== id);
@@ -1340,7 +1353,7 @@ function makeTab(opts) {
     muted: opts.muted === undefined ? mutedSite(opts.url) : !!opts.muted, name: opts.name || null,
     private: !!opts.private, obsScene: opts.obsScene || '', agent: !!opts.agent, aiAllowed: !!opts.aiAllowed,
     order: opts.order ?? Date.now(), playing: false, audible: false, loading: false, space: spaces().includes(opts.space) ? opts.space : store.data.space,
-    view: null, host: 'main', popout: null, mini: false, lastActive: opts.lastActive || Date.now(), canBack: false, canFwd: false, zoom: opts.zoom || 0,
+    view: null, host: 'main', popout: null, mini: false, lastActive: opts.lastActive || Date.now(), canBack: false, canFwd: false, zoom: opts.zoom || 0, mediaCapable: !!opts.mediaCapable,
     badge: 0, marks: [], log: [],
   };
   // "Just for now": the second tier of tabs. Same folder, same sign-ins - this is not Vanish -
@@ -1367,7 +1380,7 @@ function ensureView(t) {
   const view = new WebContentsView({
     webPreferences: {
       session: sessionFor(t.identity), preload: TAB_PRELOAD, contextIsolation: true, sandbox: true,
-      spellcheck: t.identity !== 'vanish', backgroundThrottling: t.host !== 'stage',
+      spellcheck: t.identity !== 'vanish', backgroundThrottling: t.host !== 'stage', disableHtmlFullscreenWindowResize: true,
     },
   });
   view.setBackgroundColor('#FFFFFF');
@@ -1850,6 +1863,8 @@ function protectPage(wc, t, note) {
   protectVideoPointer(wc);
   wc.on('dom-ready', () => {
     if (wc === followTarget && stripOpen) wc.send('cue:follow', true);
+    if (wc === musicWatched && stripOpen) wc.send('cue:watch-music', true);
+    if (t) wc.send('cue:music', 'status');
     wc.insertCSS(':fullscreen, :fullscreen * { cursor: auto !important } @media (display-mode: fullscreen) { html, html * { cursor: auto !important } }', { cssOrigin: 'user' }).catch(() => {});
   });
   const inVanish = t.identity === 'vanish';
@@ -2001,7 +2016,13 @@ function wireTab(t) {
     if (lastCode >= 400 || BROKEN_PAGE.test((wc.getTitle() || '').trim())) return;
     lib.in(t.identity).visit(url, wc.getTitle()); // in this folder's history only
   };
-  wc.on('did-navigate', (_e, _u, code) => { lastCode = Number(code) || 200; nav(); });
+  wc.on('did-navigate', (_e, _u, code) => {
+    lastCode = Number(code) || 200;
+    t.musicState = null;
+    t.syncState = '';
+    if (t.fullscreen) exitPageFullScreen(t);
+    nav();
+  });
   wc.on('did-navigate-in-page', (_e, _u, main) => { nav(); if (main) visit(); });
   wc.on('did-start-loading', () => { t.loading = true; pushState(); });
   wc.on('did-stop-loading', () => { t.loading = false; nav(); visit(); readBillPage(t); });
@@ -2037,11 +2058,26 @@ function wireTab(t) {
     pushState();
   });
   wc.on('media-paused', () => { t.playing = false; t.videoAt = Date.now(); pushState(); });
-  wc.on('enter-html-full-screen', () => { t.fullscreen = true; const w = hostWindow(t); if (w) w.setFullScreen(true); layout(); settleAfterFullScreen(t, true); });
-  wc.on('leave-html-full-screen', () => { t.fullscreen = false; const w = hostWindow(t); if (w) w.setFullScreen(false); layout(); settleAfterFullScreen(t); });
+  wc.on('enter-html-full-screen', () => {
+    const win = hostWindow(t);
+    if (!win) return;
+    if (t.host === 'main' && t.id !== activeId) { exitPageFullScreen(t); return; }
+    t.windowWasFullscreen = win.isFullScreen();
+    t.fullscreen = true;
+    wc.focus();
+    layout();
+    if (!t.windowWasFullscreen) win.setFullScreen(true);
+    settleAfterFullScreen(t, true);
+  });
+  wc.on('leave-html-full-screen', () => finishPageFullScreen(t));
+  wc.on('before-input-event', fullscreenEscape);
   wc.on('found-in-page', (_e, r) => sendEvent('find-result', { active: r.activeMatchOrdinal, total: r.matches }));
   wc.on('focus', () => {
-    if (t.id !== activeId && store.data.split.ids.includes(t.id) && t.host === 'main') { activeId = t.id; t.lastActive = Date.now(); pushState(); }
+    if (t.id !== activeId && store.data.split.ids.includes(t.id) && t.host === 'main') {
+      activeId = t.id; t.lastActive = Date.now();
+      if (stripOpen) watchMusic(wc);
+      pushState();
+    }
   });
   wc.on('render-process-gone', (_e, d) => {
     if (d.reason === 'clean-exit') return;
@@ -2238,11 +2274,14 @@ function activate(id, by = 'user', { keepUiFocus = false } = {}) {
   const t = byId(id); if (!t) return;
   if (isLocked(t.identity)) { if (by === 'user') askUnlock(t.identity); return; }
   if (by !== 'user' && isFolder(t.identity) && t.identity !== openFolder()) return;
+  const previous = byId(activeId);
+  if (previous?.fullscreen && previous !== t && previous.host === 'main') exitPageFullScreen(previous);
   if (t.space !== store.data.space && t.id !== programId) enterSpace(t.space);
   if (t.id !== programId && by === 'user') followFolder(t);
   activeId = id; t.lastActive = Date.now();
   if (t.mini) { miniBack(t); } else if (t.host === 'popout' && t.popout) { t.popout.focus(); }
   ensureView(t);
+  if (stripOpen) watchMusic(liveContents(t.view));
   if (t.calm) { t.calm = false; if (t.held) { t.held = false; t.view.webContents.send('cue:media', 'play'); } }
   const sp = store.data.split;
   if (sp.mode !== 'single' && !sp.ids.includes(id)) sp.ids = [id];
@@ -2331,8 +2370,8 @@ function forgetDeadView(t, view, contentsId) {
 }
 
 function serialize(t) {
-  const { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, aiAllowed, space, lastActive, agent } = t;
-  return { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}) };
+  const { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent } = t;
+  return { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}) };
 }
 
 // ---------------------------------------------------------------- the two tiers of tabs
@@ -2685,6 +2724,34 @@ function stageWindowId() {
 // before. A one-pixel nudge once the animation is over makes it measure itself again.
 // An update reopens Cue with app.exit, which skips before-quit: write the tabs down first.
 function saveNow() { try { persist(); store.flush(); } catch {} }
+
+function finishPageFullScreen(t) {
+  if (!t?.fullscreen) return;
+  t.fullscreen = false;
+  const win = hostWindow(t);
+  if (!t.windowWasFullscreen && win?.isFullScreen()) win.setFullScreen(false);
+  t.windowWasFullscreen = false;
+  layout(); pushState();
+  settleAfterFullScreen(t);
+}
+function exitPageFullScreen(t) {
+  const wc = liveContents(t?.view);
+  if (!wc) return;
+  wc.executeJavaScript(`(() => {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    const video = [...document.querySelectorAll('video')].find(v => v.webkitDisplayingFullscreen);
+    if (video) video.webkitExitFullscreen();
+  })()`, true).catch(() => {});
+  if (t.fullscreen) setTimeout(() => finishPageFullScreen(t), 450);
+}
+function fullscreenEscape(event, input) {
+  if (input.type !== 'keyDown' || input.key !== 'Escape' || vanish?.focused()) return;
+  const win = BaseWindow.getFocusedWindow() || mainWin;
+  const tab = tabs.find((t) => t.fullscreen && hostWindow(t) === win);
+  if (!tab) return;
+  event.preventDefault();
+  exitPageFullScreen(tab);
+}
 
 function settleAfterFullScreen(t, entering = false) {
   const wc = liveContents(t?.view);
@@ -3241,7 +3308,7 @@ function sendState() {
       // Handed over whether or not agents are paused, so the AI row can still
       // show him what they have while they are on hold.
       aiHanded: !t.private && t.id !== programId && !t.url.startsWith('cue://') && (t.agent || t.aiAllowed || HANDED_OVER(t) || t.identity === 'agent'),
-      playing: t.playing, audible: t.audible, loading: t.loading, sleeping: !t.view,
+      playing: t.playing, mediaCapable: t.mediaCapable, mediaEffects: mediaEffects(t), audible: t.audible, loading: t.loading, sleeping: !t.view,
       host: t.host, mini: !!t.mini, canBack: t.canBack, canFwd: t.canFwd, crashed: !!t.crashed, space: t.space, badge: t.badge,
       lastActive: t.lastActive, temp: !!t.temp, tempAt: t.tempAt || 0,
       aiBusy: !!t.aiBusy,
@@ -3295,12 +3362,15 @@ function startThumbs() {
 ipcMain.on('cue:tab-init', (e) => {
   const t = byWC(e.sender);
   const ytAds = settings().blockAds !== false && !(shield && shield.isAllowed('https://youtube.com/'));
-  e.returnValue = { ytAds, vanish: e.sender.session === session.fromPartition(identityOf('vanish').partition), volume: t ? t.volume : 1, originalSound: settings().originalSound, safe: !!(t && live && t.host === 'stage' && settings().safeShare), hold: live, quiet: quietSite(e.sender.getURL() || (t && t.url) || '') };
+  e.returnValue = { ytAds, test: !!process.env.CUE_TEST, vanish: e.sender.session === session.fromPartition(identityOf('vanish').partition), volume: t ? t.volume : 1, originalSound: settings().originalSound, safe: !!(t && live && t.host === 'stage' && settings().safeShare), hold: live, quiet: quietSite(e.sender.getURL() || (t && t.url) || '') };
 });
 ipcMain.on('cue:vanish-share-denied', (e) => {
   if (vanish && e.sender.session === session.fromPartition(identityOf('vanish').partition)) vanish.say('Vanish does not share your screen.');
 });
-ipcMain.on('cue:media-state', (e, playing) => { const t = byWC(e.sender); if (t) { t.playing = playing; pushState(); } });
+ipcMain.on('cue:media-state', (e, playing) => {
+  const t = byWC(e.sender);
+  if (t && e.senderFrame === e.sender.mainFrame) { t.playing = !!playing; pushState(); }
+});
 ipcMain.on('cue:dirty', (e) => { const t = byWC(e.sender); if (t) t.dirty = true; });
 ipcMain.on('cue:play-link', (e, op) => {
   const sp = store.data.split;
@@ -3323,11 +3393,49 @@ ipcMain.on('cue:practice-key', (e, key) => {
   if (stripOpen && mainWin?.isFocused() && e.sender === practiceTarget && e.sender === liveContents(byId(activeId)?.view)
       && ['t', 'T', '+', '=', '-'].includes(key)) sendEvent('practice-key', key);
 });
-ipcMain.on('cue:player-changed', (e) => {
-  if (stripOpen && e.sender === liveContents(byId(activeId)?.view)) e.sender.send('cue:music', 'status');
+function mediaEffects(t) {
+  const state = t.musicState;
+  if (!state) return [];
+  const effects = [];
+  if (state.loop) effects.push({ short: 'Loop', label: 'Loop on' });
+  if (Number.isFinite(state.speed) && Math.abs(state.speed - 1) > .001) {
+    const speed = Math.round(state.speed * 100) + '%';
+    effects.push({ short: speed, label: 'Speed ' + speed });
+  }
+  if (Number.isFinite(state.semis) && state.semis) {
+    const pitch = (state.semis > 0 ? '+' : '−') + Math.abs(state.semis);
+    effects.push({ short: pitch + ' st', label: 'Transpose ' + pitch + ' semitones' });
+  }
+  if (t.syncState) {
+    const label = { finding: 'Finding beat', locked: 'Beat synced', paused: 'Beat sync paused' }[t.syncState];
+    if (label) effects.push({ short: { finding: 'Finding beat', locked: 'Synced', paused: 'Sync paused' }[t.syncState], label });
+  }
+  return effects;
+}
+function receivedMedia(e, state) {
+  const t = byWC(e.sender);
+  if (!t || e.senderFrame !== e.sender.mainFrame || !state || isLocked(t.identity)) return null;
+  const capable = !!state.available;
+  const changed = (capable || t.musicState) && (t.mediaCapable !== capable || t.playing !== !!state.playing);
+  const oldEffects = JSON.stringify(mediaEffects(t));
+  if (capable || t.musicState) { t.mediaCapable = capable; t.playing = !!state.playing; }
+  const sameTrack = t.musicState?.key === state.key && capable;
+  if (!sameTrack) t.syncState = '';
+  t.musicState = { ...(sameTrack ? t.musicState : null), ...state, at: Date.now() };
+  if (changed || oldEffects !== JSON.stringify(mediaEffects(t))) pushState();
+  if (changed) persist();
+  return t;
+}
+ipcMain.on('cue:player-changed', (e, state) => {
+  const t = receivedMedia(e, state);
+  if (t?.id === activeId && stripOpen) e.sender.send('cue:music', 'status');
 });
 ipcMain.on('cue:music-state', (e, st) => {
-  if (e.sender === liveContents(byId(activeId)?.view)) sendEvent('music-state', st);
+  const t = receivedMedia(e, st);
+  if (t?.id === activeId && stripOpen) {
+    const marks = [...(t.temporaryMarks || []), ...(store.data.mediaMarks || [])].filter((m) => m.folder === t.identity && m.key === mediaMarkKey(t));
+    sendEvent('music-state', { ...st, marks });
+  }
 });
 ipcMain.on('cue:note', (e, n) => {
   const t = byWC(e.sender);
@@ -3673,7 +3781,12 @@ function uiCommandRaw(cmd, a = {}) {
     case 'stop': if (wc) wc.stop(); break;
     case 'mute': if (t) setMuted(t, !t.muted); break;
     case 'volume': if (t) setVolume(t, a.value); break;
-    case 'media': if (t) { ensureView(t).webContents.send('cue:media', a.cmd || 'toggle'); } break;
+    case 'media': if (t) {
+      const player = liveContents(ensureView(t));
+      const toggle = () => { if (liveContents(t.view) === player) player.send('cue:media', a.cmd || 'toggle'); };
+      if (player.isLoadingMainFrame()) player.once('did-finish-load', toggle);
+      else toggle();
+    } break;
     case 'rename': if (t) { const n = String(a.name || '').trim().slice(0, 60); t.name = n || null; pushState(); persist(); } break;
     case 'tab-menu': tabMenu(t); break;
     case 'reorder': reorder(a); break;
@@ -3868,9 +3981,36 @@ function uiCommandRaw(cmd, a = {}) {
       break;
     }
     case 'follow-track': followPlayer(stripOpen && settings().kits.music && a.on ? wc : null); break;
+    case 'track-sync-state': {
+      if (!stripOpen || !t || !wc || followTarget !== wc || t.id !== activeId) break;
+      const sync = ['finding', 'locked', 'paused'].includes(a.state) ? a.state : '';
+      if (t.syncState !== sync) { t.syncState = sync; pushState(); }
+      break;
+    }
+    case 'open-music-tab':
+      if (t) {
+        activate(t.id);
+        stripOpen = true;
+        watchMusic(liveContents(t.view));
+        layout(); pushState();
+      }
+      break;
     case 'practice-hover':
       setPracticeTarget(wc, stripOpen && settings().kits.music && ['tempo', 'transpose'].includes(a.zone) ? a.zone : ''); break;
-    case 'strip': stripOpen = !stripOpen; if (!stripOpen) setPracticeTarget(null, ''); layout(); pushState(); break;
+    case 'strip':
+      stripOpen = !stripOpen;
+      watchMusic(stripOpen ? wc : null);
+      if (!stripOpen) { followPlayer(null); setPracticeTarget(null, ''); }
+      layout(); pushState(); break;
+    case 'exit-page-fullscreen': if (t) exitPageFullScreen(t); break;
+    case 'clear-media-marks': if (t) {
+      const key = mediaMarkKey(t);
+      store.data.mediaMarks = (store.data.mediaMarks || []).filter((m) => m.folder !== t.identity || m.key !== key);
+      t.temporaryMarks = (t.temporaryMarks || []).filter((m) => m.key !== key);
+      t.marks = [];
+      store.save();
+      wc?.send('cue:music', 'status');
+    } break;
     case 'music': if (wc) wc.send('cue:music', a.op, a.value); break;
     case 'tool': runTool(a.name, t); break;
     case 'open-page': openCuePage(a.page, openFolder()); break;
@@ -4146,7 +4286,7 @@ function setSetting(key, value) {
   else if (key.startsWith('agentSites.')) { s.agentSites = { ...s.agentSites, [key.slice(11)]: !!value }; }
   // label.<folder> is the Google address the folder holds; it lives on the folder now.
   else if (key.startsWith('label.')) { const who = key.slice(6); if (isPerson(who)) setFolderEmail({ id: who, email: value }); else s.identityLabels[who] = value; }
-  else if (key.startsWith('kit.')) { s.kits[key.slice(4)] = !!value; buildMenu(); if (key === 'kit.music' && !value) stripOpen = false; layout(); }
+  else if (key.startsWith('kit.')) { s.kits[key.slice(4)] = !!value; buildMenu(); if (key === 'kit.music' && !value) { stripOpen = false; watchMusic(null); followPlayer(null); } layout(); }
   else if (key.startsWith('spaceLogin.')) { if (isPerson(value)) s.spaceLogins[key.slice(11)] = value; }
   else if (key === 'sharedPairs') { s.sharedPairs = Array.isArray(value) ? value : []; wireSharing(); }
   // quick.<slot>.name / quick.<slot>.url - a number key he has re-pointed. The menu carries the
@@ -4385,6 +4525,7 @@ function openAI(which, url) {
   if (!aiView) {
     aiIdentity = id;
     aiView = new WebContentsView({ webPreferences: { session: sessionFor(id), preload: TAB_PRELOAD, contextIsolation: true, sandbox: true } });
+    aiView.webContents.on('before-input-event', fullscreenEscape);
     aiView.setBackgroundColor('#FFFFFF');
     const view = aiView;
     const wc = view.webContents;
@@ -5090,6 +5231,8 @@ async function imagePalette(t, p) {
   sendEvent('palette', { colors: tools.palette(img) });
 }
 
+function mediaMarkKey(t) { return t.musicState?.key || t.url; }
+
 async function runTool(name, t, boardId) {
   if (!t) return;
   if (name === 'boards' || name === 'library' || name === 'bills' || name === 'thumbcheck') { openCuePage(name, t.identity); return; }
@@ -5142,13 +5285,23 @@ async function runTool(name, t, boardId) {
     } else if (name === 'record') {
       sendEvent(recTabId ? 'rec-stop' : 'rec-start');
     } else if (name === 'mark') {
-      const s = await wc.executeJavaScript(tools.VIDEO_TIME, true);
-      if (s == null) { sendEvent('toast', 'Play audio or video on this page to mark its time.'); return; }
-      const whole = Math.floor(s);
+      const seconds = await wc.executeJavaScript(tools.VIDEO_TIME, true);
+      const position = seconds ?? (t.musicState?.available ? t.musicState.position : null);
+      if (!Number.isFinite(position) || liveContents(t.view) !== wc) { sendEvent('toast', 'Open media to add a time marker.'); return; }
+      const whole = Math.floor(position);
       const yt = t.url.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/);
-      t.marks.push(yt ? `${tools.stamp(whole)} https://youtu.be/${yt[1]}?t=${whole}` : `${tools.stamp(whole)} ${t.url}`);
-      copy(t.marks.join('\n'));
-      sendEvent('toast', `Marked ${tools.stamp(whole)}. All ${t.marks.length} copied.`);
+      const link = yt ? `https://youtu.be/${yt[1]}?t=${whole}` : t.url;
+      const saved = { folder: t.identity, key: mediaMarkKey(t), time: position, label: tools.stamp(whole), url: link };
+      t.marks.push(`${saved.label} ${link}`);
+      const prior = store.data.mediaMarks || [];
+      const mine = prior.filter(m => m.folder === t.identity);
+      if (!t.private && !t.temp && !folderById(t.identity)?.historyOff) {
+        store.data.mediaMarks = [saved, ...mine.slice(0, 149), ...prior.filter(m => m.folder !== t.identity)];
+        store.save();
+      } else (t.temporaryMarks ||= []).unshift(saved);
+      copy(`${saved.label} ${link}`);
+      if (stripOpen) wc.send('cue:music', 'status');
+      sendEvent('toast', `Marked ${saved.label} · link copied`);
     } else if (name === 'frame') {
       const g = await wc.executeJavaScript(tools.GRAB_FRAME, true);
       if (!g || g.error) { sendEvent('toast', g?.error || 'Play a video on this page to grab its frame.'); return; }
@@ -5649,6 +5802,10 @@ function buildMenu() {
         { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: cmd('zoom', { dir: 1 }) },
         { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: cmd('zoom', { dir: -1 }) },
         { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: cmd('zoom', { reset: true }) },
+        { label: 'Exit Video Full Screen', click: mainOnly(() => {
+          const win = BaseWindow.getFocusedWindow() || mainWin;
+          exitPageFullScreen(tabs.find((tab) => tab.fullscreen && hostWindow(tab) === win) || byId(activeId));
+        }) },
         { type: 'separator' },
         ...(MAC ? [] : [{ role: 'togglefullscreen' }, { type: 'separator' }]), // the Mac adds its own Full Screen item
         { label: 'One Tab', accelerator: 'CmdOrCtrl+Alt+1', click: cmd('split', { mode: 'single' }) },
@@ -5868,6 +6025,7 @@ function createMain() {
   // could stall indefinitely — which is exactly when you are recording a tab
   // and looking at something else.
   uiView.webContents.setBackgroundThrottling(false);
+  uiView.webContents.on('before-input-event', fullscreenEscape);
   uiView.setBackgroundColor('#00000000');
   mainWin.contentView.addChildView(uiView);
   uiView.webContents.loadFile(UI_HTML);
@@ -5892,11 +6050,8 @@ function createMain() {
   // normal window - controls off the bottom, the picture the wrong shape. The Vanish
   // window has always done this; the main one had not. Now both let the page know.
   mainWin.on('leave-full-screen', () => {
-    const t = byId(activeId);
-    if (!t || !t.fullscreen) return;
-    t.fullscreen = false; layout(); pushState();
-    liveContents(t.view)?.executeJavaScript('document.fullscreenElement && document.exitFullscreen()', true).catch(() => {});
-    settleAfterFullScreen(t);
+    const t = tabs.find((tab) => tab.fullscreen && hostWindow(tab) === mainWin);
+    if (t) exitPageFullScreen(t);
   });
   mainWin.on('closed', () => { quitting = true; mainWin = null; if (stageWin && !stageWin.isDestroyed()) stageWin.destroy(); app.quit(); });
 
