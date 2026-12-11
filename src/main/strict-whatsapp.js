@@ -22,7 +22,11 @@ async function strictPage(a) {
   }
   if (!a.message || a.message.length>700 || !a.message.endsWith(a.reference)) return held('invalid alert');
   if (found()) return {state:'found'};
-  if (chat.draftMessage || chat.draft || document.querySelector('footer [contenteditable=true]')?.textContent?.trim())
+  // WhatsApp also stores an empty draft as {text:'',timestamp:...}.
+  const draft=chat.draftMessage;
+  const knownEmpty=draft && typeof draft==='object' && typeof draft.text==='string' &&
+    !draft.text.trim() && Object.keys(draft).every(key=>['text','timestamp','$$unknownFieldCount'].includes(key));
+  if ((draft && !knownEmpty) || chat.draft || document.querySelector('footer [contenteditable=true]')?.textContent?.trim())
     return held('draft present');
   const cutoff=Date.now()/1000-900;
   let total=0;

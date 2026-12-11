@@ -23,6 +23,7 @@ const a={accountPhone:account,chat:recipient,action:'send',message:'Fixture '+re
   assert.equal((await strictPage(a)).state,'held'); rows.pop();
   chat.archive=true;assert.equal((await strictPage(a)).state,'held');chat.archive=false;
   chat.draft='unsent';assert.equal((await strictPage(a)).state,'held');delete chat.draft;
+  chat.draftMessage={text:'',timestamp:0};
   assert.equal(calls,0);assert.equal((await strictPage(a)).state,'sent');assert.equal(calls,1);
   assert.equal((await strictPage({...a,action:'relayreceipt'})).state,'found');
   assert.equal((await strictPage(a)).state,'found'); assert.equal(calls,1);
