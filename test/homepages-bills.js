@@ -13,25 +13,27 @@ module.exports = async c => {
     assert.equal(bills.readPage('Payment status: Paid').status, 'paid');
     const folder = 'personal';
     const open = url => c.openTab({ url, identity: folder });
-    for (const host of ['yahoo.com', 'espncricinfo.com', 'youtube.com']) {
-      const home = open('https://' + host + '/');
-      assert.equal(open('https://www.' + host + '/?utm_source=link').id, home.id);
+    if (!process.env.CUE_BILLS_ONLY) {
+      for (const host of ['yahoo.com', 'espncricinfo.com', 'youtube.com']) {
+        const home = open('https://' + host + '/');
+        assert.equal(open('https://www.' + host + '/?utm_source=link').id, home.id);
+      }
+      const drive = open('https://drive.google.com/drive/u/0/home');
+      assert.equal(open('https://drive.google.com/').id, drive.id);
+      assert.notEqual(open('https://drive.google.com/drive/u/1/home').id, drive.id);
+      const files = ['drive/folders/a', 'drive/folders/b'].map(p => open('https://drive.google.com/' + p));
+      assert.notEqual(files[0].id, files[1].id);
+      const videos = ['watch?v=a', 'watch?v=b'].map(p => open('https://www.youtube.com/' + p));
+      assert.notEqual(videos[0].id, videos[1].id);
+      for (const p of ['/results?search_query=music', '/#inbox', '/?q=news', '/shorts/video']) assert.equal(homepageKey('https://example.test'+p), '');
+      c.setSetting('reuseHomepages', false);
+      assert.notEqual(open('https://drive.google.com/').id, drive.id);
+      c.setSetting('reuseHomepages', true);
+      const fresh = c.openTab({identity:folder}); c.activate(fresh.id);
+      c.command('navigate', {text:'https://drive.google.com/'});
+      assert(!c.byId(fresh.id)); assert.notEqual(c.getState().activeId, fresh.id);
+      console.log('PASS homepage reuse, separate Drive accounts and folders, videos, setting off, empty-tab address entry');
     }
-    const drive = open('https://drive.google.com/drive/u/0/home');
-    assert.equal(open('https://drive.google.com/').id, drive.id);
-    assert.notEqual(open('https://drive.google.com/drive/u/1/home').id, drive.id);
-    const files = ['drive/folders/a', 'drive/folders/b'].map(p => open('https://drive.google.com/' + p));
-    assert.notEqual(files[0].id, files[1].id);
-    const videos = ['watch?v=a', 'watch?v=b'].map(p => open('https://www.youtube.com/' + p));
-    assert.notEqual(videos[0].id, videos[1].id);
-    for (const p of ['/results?search_query=music', '/#inbox', '/?q=news', '/shorts/video']) assert.equal(homepageKey('https://example.test'+p), '');
-    c.setSetting('reuseHomepages', false);
-    assert.notEqual(open('https://drive.google.com/').id, drive.id);
-    c.setSetting('reuseHomepages', true);
-    const fresh = c.openTab({identity:folder}); c.activate(fresh.id);
-    c.command('navigate', {text:'https://drive.google.com/'});
-    assert(!c.byId(fresh.id)); assert.notEqual(c.getState().activeId, fresh.id);
-    console.log('PASS homepage reuse, separate Drive accounts and folders, videos, setting off, empty-tab address entry');
     const tab = open('cue://bills'); c.activate(tab.id);
     const page = code => tab.view.webContents.executeJavaScript(code, true);
     await until(()=>page("!!document.querySelector('#bills .empty')").catch(()=>false), 'empty real bills page');

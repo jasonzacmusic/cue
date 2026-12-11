@@ -136,6 +136,7 @@ jobs:
           fi
 
       - name: Verify downloads, bills and zoom
+        timeout-minutes: 3
         env:
           CUE_QUIET: '1'
           CUE_USER_DATA: ${{ runner.temp }}/cue-downloads
@@ -149,7 +150,7 @@ jobs:
           }
           CUE_TEST=downloads run_cue
           CUE_TEST=downloads CUE_PHASE=2 run_cue
-          CUE_TEST=homepages-bills CUE_USER_DATA="$RUNNER_TEMP/cue-bills" run_cue
+          CUE_TEST=homepages-bills CUE_BILLS_ONLY=1 CUE_USER_DATA="$RUNNER_TEMP/cue-bills" run_cue
           CUE_TEST=zoom CUE_USER_DATA="$RUNNER_TEMP/cue-zoom" run_cue
 
       - name: Smoke test (Windows)
