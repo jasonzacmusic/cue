@@ -16,8 +16,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 module.exports = async (c) => {
   const out = process.env.CUE_OUT || '/tmp/cue-cur-out';
   fs.mkdirSync(out, { recursive: true });
-  const mp4 = path.join(out, 'clip.mp4');
-  if (!fs.existsSync(mp4)) execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=30', '-t', '4', '-pix_fmt', 'yuv420p', mp4]);
+  const mp4 = path.join(__dirname, 'fixtures', 'cursor.mp4');
   const page = `<!doctype html><meta charset=utf-8><title>pointer over video</title>
 <style>html,body{margin:0;height:100%;background:#203040}#p{position:fixed;inset:0}#p.idle{cursor:none}
 video{position:fixed;left:10px;top:10px;width:320px}#n{position:fixed;right:20px;top:20px;color:#fff;font:30px system-ui}</style>
