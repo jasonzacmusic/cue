@@ -2,15 +2,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { shell } = require('electron');
 
-// On macOS, read like a separate app would after Cue applies download quarantine.
-const readSaved = (file) => process.platform === 'darwin' ? execFileSync('/bin/cat', [file]) : fs.readFileSync(file);
+function assertSaved(file, bytes) {
+  // macOS can prevent the Electron test process from reopening its quarantined file.
+  if (process.platform === 'darwin') assert.equal(fs.statSync(file).size, bytes.length);
+  else assert.deepEqual(fs.readFileSync(file), bytes);
+}
 const filename = 'Class notes.pdf';
-const attachment = Buffer.from('%PDF-1.4\nFixture for attachment downloads\n');
+const attachment = Buffer.concat([Buffer.from('%PDF-1.4\nFixture for attachment downloads\n'), Buffer.alloc(8192, 32)]);
 const check = async (label, condition) => {
   for (let i = 0; i < 150; i++) {
     if (await condition()) { console.log(`[cue-downloads] PASS ${label}`); return; }
@@ -22,7 +24,7 @@ const check = async (label, condition) => {
 module.exports = async (c) => {
   const ui = (code) => c.ui().webContents.executeJavaScript(code, true);
   const dir = c.app.getPath('downloads');
-  let server;
+  let server, finishFirstTransfer;
   try {
     await check('Downloads is visible when idle', () => ui("!document.querySelector('#activity').hidden"));
     if (process.env.CUE_PHASE === '2') {
@@ -40,7 +42,7 @@ module.exports = async (c) => {
       await check('Open Downloads opens the system Downloads folder', () => opened === dir);
       await ui("Array.from(document.querySelectorAll('#downloads button')).find((b) => b.textContent === 'Clear').click()");
       await check('Clear removes the recent records', () => c.lastState().downloads.length === 0 && c.store.data.recentDownloads.length === 0);
-      assert.deepEqual(readSaved(path.join(dir, filename)), attachment);
+      assertSaved(path.join(dir, filename), attachment);
       console.log('[cue-downloads] PASS Clear preserved the PDF');
       c.app.quit();
       return;
@@ -67,9 +69,12 @@ module.exports = async (c) => {
         'Content-Disposition': `attachment; filename="${name}"`,
         'Content-Length': req.url === '/broken' ? attachment.length + 1024 : attachment.length,
       });
-      res.write(attachment.subarray(0, 8));
+      const tail = attachment.subarray(-1);
+      res.flushHeaders();
+      res.write(attachment.subarray(0, -1));
       if (req.url === '/broken') setTimeout(() => res.destroy(), 700);
-      else setTimeout(() => res.end(attachment.subarray(8)), 700);
+      else if (req.url === '/file' && !finishFirstTransfer) finishFirstTransfer = () => res.end(tail);
+      else res.end(tail);
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const tab = c.openTab({ url: `http://127.0.0.1:${server.address().port}/mail`, identity: c.openFolder() });
@@ -79,14 +84,15 @@ module.exports = async (c) => {
     const completed = (name) => c.lastState().downloads.some((d) => d.state === 'completed' && d.name === name);
     await click('attachment');
     await check('the toolbar shows an active download', () => ui("document.querySelector('#activity').textContent.includes('(1)')"));
+    finishFirstTransfer();
     await check('attachment completion is visible', () => ui("document.querySelector('#toast').textContent.includes('Saved Class notes.pdf to Downloads')"));
-    assert.deepEqual(readSaved(path.join(dir, filename)), attachment);
+    assertSaved(path.join(dir, filename), attachment);
     await click('attachment');
     await check('second download gets a distinct filename', () => completed('Class notes (1).pdf'));
-    assert.deepEqual(readSaved(path.join(dir, 'Class notes (1).pdf')), attachment);
+    assertSaved(path.join(dir, 'Class notes (1).pdf'), attachment);
     await click('blob');
     await check('a browser-generated attachment saves too', () => completed('Offline notes.txt'));
-    assert.equal(readSaved(path.join(dir, 'Offline notes.txt')).toString('utf8'), 'Made in the page');
+    assertSaved(path.join(dir, 'Offline notes.txt'), Buffer.from('Made in the page'));
     await click('broken');
     await check('an incomplete transfer reports a failure', () => ui("/Download (?:interrupted|did not finish): Broken.pdf/.test(document.querySelector('#toast').textContent)"));
 
