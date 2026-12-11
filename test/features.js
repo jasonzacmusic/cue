@@ -29,8 +29,8 @@ function wav(freq = 440, secs = 6) {
 
 const PAGES = {
   '/login': `<title>Login</title><form onsubmit="event.preventDefault();document.title='sent:'+pw.value.length"><input id=u type=email><input id=pw type=password><button id=go>Sign in</button></form>`,
-  '/billing/soon': `<title>Billing</title><p>Your next invoice on ${inDays(2)} for $20.00</p>`,
-  '/billing/bad': `<title>Billing</title><p>Payment failed. Update your card.</p>`,
+  '/billing/soon': `<title>Billing</title><p>Next payment due on ${inDays(2)}</p><p>Amount due: $20.00</p>`,
+  '/billing/bad': `<title>Billing</title><p>Payment status: Failed</p>`,
   '/long': `<title>Long</title><body style="margin:0"><div style="height:6000px;background:linear-gradient(red,blue)">long</div></body>`,
   '/colour': `<title>Colour</title><body style="margin:0;background:#00FF00"></body>`,
   '/img': `<title>Image</title><body style="margin:0"><canvas id=c width=400 height=300 style="display:block"></canvas><script>const x=c.getContext('2d');x.fillStyle='#FF0000';x.fillRect(0,0,200,300);x.fillStyle='#0000FF';x.fillRect(200,0,200,300)</script></body>`,
@@ -112,7 +112,7 @@ module.exports = async function run(c) {
 
   const ui = (code) => uwc.executeJavaScript(code, true);
   check('activity starts collapsed', await ui("document.querySelector('#livebox').hidden && document.querySelector('#downloads').hidden"));
-  check('the queue control is hidden off air', await ui("document.querySelector('#activity').hidden"));
+  check('Downloads stays visible off air', await ui("!document.querySelector('#activity').hidden && document.querySelector('#activity').textContent.includes('Downloads')"));
   c.command('live', { on: true }); await sleep(350);
   await ui("document.querySelector('#activity').click()");
   check('Live lets you show both panels', await ui("!document.querySelector('#livebox').hidden && !document.querySelector('#downloads').hidden") && c.getState().live);
@@ -332,10 +332,13 @@ module.exports = async function run(c) {
   const bl = c.openTab({ url: `${base}/billing/soon`, identity: 'personal' }); bl.groupOverride = 'ai'; await loaded(bl);
   bl.view.webContents.reload(); await until(() => c.store.data.bills.length, 7000);
   const b = c.store.data.bills[0];
-  check('bills: reads date and amount off the page', b && b.amountINR === 20 * c.store.data.usdToInr && !!b.renews, b);
-  check('bills: warns before the charge', c.store.data.alerts.some((a) => /due in 2 days/.test(a.title)));
-  bl.view.webContents.loadURL(`${base}/billing/bad`); await until(() => c.store.data.bills[0].status === 'failed', 7000);
-  check('bills: spots a failed card', c.store.data.bills[0].status === 'failed');
+  check('bills: page date and original amount are suggestions', b?.observedAmount?.value === 20 && b.observedAmount.currency === 'USD' && !!b.renews, b);
+  check('bills: a suggestion cannot trigger a reminder', !c.store.data.alerts.some((a) => a.kind === 'bill'));
+  await c.internal['bills.save']({ bill: { ...b, amountINR: 22 } });
+  check('bills: a reviewed bill warns before the charge', c.store.data.alerts.some((a) => /due in 2 days/.test(a.title)));
+  bl.view.webContents.loadURL(`${base}/billing/bad`);
+  await until(() => c.store.data.bills.some((bill) => bill.source === 'page' && bill.status === 'failed'), 7000);
+  check('bills: a failed-payment suggestion leaves tracked bills alone', b.status === 'ok' && c.store.data.bills.some((bill) => bill.source === 'page' && bill.status === 'failed'));
   c.closeTab(bl.id);
 
   // ---- archive
@@ -535,6 +538,9 @@ module.exports = async function run(c) {
   dl.view.webContents.downloadURL(`${base}/installer.dmg`);
   const dd = await until(() => lastState && lastState.downloads.find((d) => d.name.startsWith('installer') && d.state === 'completed'));
   check('downloads: sorted by type', dd && dd.kind === 'Installers', dd && dd.kind);
+  await ui("document.querySelector('#activity').click()");
+  check('completed downloads have visible file and reveal buttons', await ui("!!document.querySelector('#downloads .dl.done .dl-btn[aria-label]')"));
+  await ui("document.querySelector('#activity').click()");
   c.closeTab(dl.id);
 
   // ---- problems log for agents

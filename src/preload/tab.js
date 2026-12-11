@@ -564,6 +564,15 @@ function wearChrome() {
 
 const KEY = `k${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 const init = ipcRenderer.sendSync('cue:tab-init') || { volume: 1, originalSound: false, safe: false, hold: false };
+if (window === window.top && window.visualViewport) {
+  let lastScale = 1;
+  window.visualViewport.addEventListener('resize', () => {
+    const scale = window.visualViewport.scale;
+    if (Math.abs(lastScale - scale) < 0.001) return;
+    lastScale = scale;
+    ipcRenderer.send('cue:visual-zoom', scale);
+  });
+}
 contextBridge.executeInMainWorld({ func: wearChrome });
 contextBridge.executeInMainWorld({ func: install, args: [{ ...init, key: KEY }] });
 if (init.ytAds && /^(www|m|music)\.youtube\.com$/.test(location.hostname)) contextBridge.executeInMainWorld({ func: quietYouTube });

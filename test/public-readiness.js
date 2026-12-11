@@ -44,12 +44,12 @@ module.exports = async (c) => {
 
     // 2. Global bills & groups
     const bills = require('../src/main/bills');
-    const eur = bills.readPage('Next renewal on May 15, 2027. Amount: €19.99');
-    const gbp = bills.readPage('Payment failed. Due on June 1, 2027 £12.50');
-    const inrOnUsd = bills.fromPage([], 'https://vendor.test/billing', 'Payment status: Paid. Renews on July 1, 2027 ₹850', 1, 'USD');
-    const eurOnEur = bills.fromPage([], 'https://euro.test/billing', 'Renews on July 1, 2027 €29.50', 0.92, 'EUR');
+    const eur = bills.readPage('Next renewal on May 15, 2027\nAmount due: €19.99');
+    const gbp = bills.readPage('Payment status: Failed\nDue on June 1, 2027 £12.50');
+    const inrOnUsd = bills.fromPage([], 'https://vendor.test/billing', 'Payment status: Paid\nRenews on July 1, 2027 ₹850');
+    const eurOnEur = bills.fromPage([], 'https://euro.test/billing', 'Renews on July 1, 2027 €29.50');
     check('bills: parses EUR and GBP currencies', eur.amount && eur.amount.currency === 'EUR' && eur.amount.value === 19.99 && gbp.amount && gbp.amount.currency === 'GBP' && gbp.amount.value === 12.5, { eur, gbp });
-    check('bills: converts INR to USD instead of mis-recording 850 USD', inrOnUsd && inrOnUsd.amountINR === 10 && eurOnEur && eurOnEur.amountINR === 29.5, { inrOnUsd: inrOnUsd?.amountINR, eurOnEur: eurOnEur?.amountINR });
+    check('bills: keeps source currencies without an assumed conversion', inrOnUsd?.observedAmount.currency === 'INR' && inrOnUsd.amountINR === null && eurOnEur?.observedAmount.value === 29.5);
 
     const { groupFor } = require('../src/main/groups');
     check('groups: global mainstream sites file into sensible groups',

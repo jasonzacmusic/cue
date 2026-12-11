@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Page zoom controls</title>
+<style>
+  body { margin: 1px; color: CanvasText; font: 13px system-ui, sans-serif; }
+  .controls { display: flex; align-items: stretch; height: 34px; border: 1px solid GrayText; border-radius: 9px; background: Canvas; }
+  button { background: none; border: 0; border-radius: 7px; min-width: 33px; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { background: color-mix(in srgb, CanvasText 12%, Canvas); }
+  button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  #reset { flex: 1; border-radius: 0; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="controls" role="group" aria-label="Page zoom">
+  <button type="button" id="out" aria-label="Zoom out" title="Zoom out">−</button>
+  <button type="button" id="reset" aria-label="Reset zoom to 100%" title="Reset zoom to 100%">100%</button>
+  <button type="button" id="in" aria-label="Zoom in" title="Zoom in">+</button>
+</div>
+</body>
+</html>

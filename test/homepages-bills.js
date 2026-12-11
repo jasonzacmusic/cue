@@ -59,7 +59,8 @@ module.exports = async c => {
     assert.equal(await page("document.querySelectorAll('#bills h3').length"),4);
     await page("document.querySelector('#alertFilter').value='website';document.querySelector('#alertFilter').dispatchEvent(new Event('change'))");
     assert.equal(await page("document.querySelectorAll('li.alert').length"),0);
-    await page("document.querySelector('#readAlerts').click()");
+    assert.equal(await page("document.querySelector('#readAlerts').hidden"), true);
+    await page("document.querySelector('#alertFilter').value='bill';document.querySelector('#alertFilter').dispatchEvent(new Event('change'));document.querySelector('#readAlerts').click()");
     await until(()=>c.store.data.alerts.every(a=>a.seen),'mark read');
     await page("[...document.querySelectorAll('li.bill')].find(n=>n.textContent.includes('Missed payment')).querySelector('button').click()");
     await until(()=>c.store.data.bills.find(b=>b.name==='Missed payment').status==='paid','mark overdue bill paid');
@@ -69,6 +70,32 @@ module.exports = async c => {
     assert.equal(bills.fromPage([], 'https://shop.test/plans', 'Plan costs $20. Update your payment details.', 1),null);
     const paid = {status:'paid',renews:'2026-01-31',repeat:'monthly'};
     bills.roll(paid,new Date(2026,1,1)); assert.equal(paid.renews,'2026-02-28'); assert.equal(paid.status,'ok');
+    const inferred = bills.fromPage([], 'https://shop.test/account/billing', 'Due date: 2026-11-09\nAmount due: INR 880.00');
+    assert.equal(bills.status(inferred), 'review');
+    assert.equal(bills.reminder(inferred), null);
+    assert.equal(bills.readPage('Due date: 2026-11-09').renews, '2026-11-09');
+    assert.equal(bills.readPage('Due date: 2026-02-29').renews, undefined);
+    assert.equal(bills.fromPage([], 'https://mail.google.com/mail/u/0/#inbox', 'Due date: 2026-11-09'), null);
+    assert.deepEqual(bills.readPage('Next payment due on 2026-11-09\nAmount due: EUR 29.50\nAmount due: EUR 49.50'), { renews: '2026-11-09' });
+    assert.deepEqual(bills.readPage('Due date: 2026-11-09\nDue date: 2026-11-11'), {});
+    const oldManual = c.store.data.bills.find(b => b.name === 'Week boundary');
+    c.checkBills(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7));
+    c.checkBills(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 8));
+    const notices = c.store.data.alerts.filter(a => a.billId === oldManual.id);
+    assert.equal(notices.filter(a => !a.seen).length, 1);
+    assert.match(notices[0].title, /overdue by 1 day$/);
+    c.internal['bills.save']({ bill: { ...oldManual, status: 'paid' } });
+    assert(c.store.data.alerts.filter(a => a.billId === oldManual.id).every(a => a.seen));
+
+    c.addAlert({ kind: 'agent', title: 'Shared update' });
+    const shared = (await c.internal['alerts.list']()).find(a => a.title === 'Shared update');
+    await c.internal['alerts.read']({ ids: [shared.id] });
+    assert((await c.internal['alerts.list']()).find(a => a.id === shared.id).seen);
+    await c.internal['alerts.clear']();
+    const other = c.addFolder({ name: 'Another account' }).folder.id;
+    c.setFolder(other);
+    assert.equal(!!(await c.internal['alerts.list']()).find(a => a.id === shared.id).seen, false);
+    console.log('PASS page suggestions excluded, invalid and ambiguous data ignored, current reminders and account-specific alert actions');
     console.log('PASS generic pricing ignored and paid monthly renewal advances to month end');
     c.app.exit(0);
   } catch (e) { console.error(e); c.app.exit(1); }

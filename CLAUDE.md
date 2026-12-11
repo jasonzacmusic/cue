@@ -4,6 +4,10 @@ Cue is Nathaniel School of Music's free, open-source browser, built on Electron 
 Owner: Jason Zac, a non-coder who works by voice. GitHub (`main`) is the source of truth.
 `AGENTS.md` points here so Codex reads the same file.
 
+## 0.7.27 — Downloads, bill reminders and page zoom
+
+Downloads stays visible in the toolbar, displays transfer progress, and keeps recent completed files per account. Each file has a reveal action and the list opens the system Downloads folder. Bills found by reading a website appear under Needs review. Only tracked bills count toward totals or trigger reminders. A zoomed page shows minus, its current percentage, and plus in the lower-right corner. Click the percentage to return to 100%.
+
 ## 0.7.26 — WhatsApp pictures go as photos, never stickers
 
 On 5-Dec-2026 `cue_whatsapp send` with a JPEG made a 512x512 sticker twice while reporting "as a photo". The chat footer's lone `input[type=file][accept="image/*"]` is WhatsApp's "New sticker" box, and the media round fed it. Media now goes only through a box that also takes video, or the attach menu's "Photos & videos" item (`MENU_ITEM` in `whatsapp.js`, matched by exact aria-label) and the chooser it opens; never a bare image/* box. The success check reads the new bubble: `data-testid="image-thumb"` (or a video) is a photo, `sticker-container` fails loudly. The stand-in in `test/whatsapp.js` carries the sticker box and a "Sticker Trap" chat.

@@ -4,6 +4,7 @@ const send = (cmd, args) => window.cue.send(cmd, args);
 let S = null;
 let editingOmni = false;
 let activityOpen = false;
+let downloadsRequested = false;
 
 // A small screen with a smaller screen in its corner: the mini player.
 const MINI = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="1.3" y="3" width="13.4" height="10" rx="1.7"/><rect x="8" y="7.6" width="5.3" height="4" rx="1" fill="currentColor" stroke="none"/></svg>';
@@ -1112,9 +1113,10 @@ function renderBar() {
   $('#syncscroll').classList.toggle('on', !!S.settings.syncScroll);
   $('#syncplay').classList.toggle('on', !!S.settings.syncPlay);
   const activity = $('#activity');
-  activity.hidden = !S.live && !activityOpen && !S.downloads.some(d => d.state === 'progressing');
-  activity.textContent = (S.live ? 'Queue ' : 'Downloads ') + (activityOpen ? '▴' : '▾');
-  activity.setAttribute('aria-label', S.live ? 'Live queue and downloads' : 'Downloads');
+  const busy = S.downloads.filter((d) => d.state === 'progressing').length;
+  const activityLabel = S.live ? (S.settings.showDownloads !== false ? 'Queue & downloads' : 'Queue') : 'Downloads';
+  activity.textContent = `${activityLabel}${busy ? ` (${busy})` : ''} ${activityOpen ? '▴' : '▾'}`;
+  activity.setAttribute('aria-label', activityLabel);
   const mute = $('#mastermute'), muted = !!S.settings.masterMuted;
   if (mute.dataset.muted !== String(muted)) {
     mute.dataset.muted = String(muted);
@@ -1375,7 +1377,7 @@ function renderAI() {
 
 function renderDownloads() {
   const box = $('#downloads');
-  const show = activityOpen && (!S.live || S.settings.showDownloads !== false);
+  const show = !S.folderLocked && activityOpen && (downloadsRequested || !S.live || S.settings.showDownloads !== false);
   box.hidden = !show;
   box.replaceChildren();
   if (!show) return;
@@ -1385,8 +1387,12 @@ function renderDownloads() {
   const clear = el('button', 'dl-clear', 'Clear');
   tip(clear, 'Clear this list', 'The files stay in your Downloads folder');
   clear.onclick = () => send('downloads-clear');
-  clear.hidden = !S.downloads.length;
-  head.append(clear);
+  clear.hidden = !S.downloads.some((d) => d.state !== 'progressing');
+  const folder = el('button', 'dl-clear', 'Open Downloads');
+  folder.onclick = () => send('downloads-folder');
+  const actions = el('div', 'dl-acts');
+  actions.append(folder, clear);
+  head.append(actions);
   box.append(head);
 
   if (!S.downloads.length) box.append(el('span', 'note', 'No recent downloads'));
@@ -1419,19 +1425,19 @@ function renderDownloads() {
 
     const acts = el('span', 'dl-acts');
     if (done) {
+      r.title = d.file;
       const open = el('button', 'dl-btn', d.kind === 'Installers' ? 'Install' : 'Open');
       tip(open, d.kind === 'Installers' ? 'Open the installer' : 'Open this file',
         d.kind === 'Installers' ? 'It moves to the Trash a day later' : '');
       open.onclick = (e) => { e.stopPropagation(); send('download-run', { id: d.id }); };
       acts.append(open);
-      const show2 = el('button', 'dl-btn quiet', '􀈕');
-      show2.textContent = IS_MAC ? 'Finder' : 'Folder';
-      tip(show2, IS_MAC ? 'Show it in Finder' : 'Show in folder');
+      const show2 = el('button', 'dl-btn', IS_MAC ? 'Show in Finder' : 'Show in folder');
+      show2.setAttribute('aria-label', `${show2.textContent}: ${d.name}`);
       show2.onclick = (e) => { e.stopPropagation(); send('download-open', { id: d.id }); };
       acts.append(show2);
     } else if (!bad) acts.append(el('span', 'dl-pct', d.total ? `${pct}%` : ''));
     r.append(acts);
-    r.onclick = () => send('download-open', { id: d.id });
+    if (done) r.onclick = () => send('download-open', { id: d.id });
     box.append(r);
   }
 }
@@ -1895,6 +1901,7 @@ $('#syncscroll').onclick = () => send('setting', { key: 'syncScroll', value: !S.
 $('#syncplay').onclick = () => send('setting', { key: 'syncPlay', value: !S.settings.syncPlay });
 $('#activity').onclick = () => {
   activityOpen = !activityOpen;
+  downloadsRequested = false;
   send('activity-open', { on: activityOpen });
   if (activityOpen && (S.settings.sideHidden || document.body.classList.contains('rail'))) {
     send('setting', { key: 'sideHidden', value: false });
@@ -2388,7 +2395,7 @@ function settingsRooms(lockTarget) {
       build: (p) => {
         toggles(p, ...Object.entries(S.kits).map(([k, v]) => toggle(`kit.${k}`, s.kits[k], v.name, v.what)));
         toggles(p,
-          toggle('showDownloads', s.showDownloads !== false, 'Show downloads in the live queue panel', 'Off hides the list at the bottom of the sidebar. Files still download to your Downloads folder.'),
+          toggle('showDownloads', s.showDownloads !== false, 'Show downloads in the live queue panel', 'You can still open Downloads from the File menu.'),
           toggle('sideHidden', s.sideHidden, 'Sidebar hidden until you reach for it', keysFor('The whole sidebar slides away (⌘\\).') + ' Move the pointer to the left edge and it comes back.'));
       } },
 
@@ -3067,7 +3074,7 @@ function sharePicker(d) {
 
 // ---------------------------------------------------------------- wiring
 window.cue.onState((s) => {
-  if (S?.live && !s.live && activityOpen) { activityOpen = false; send('activity-open', { on: false }); }
+  if (S?.live && !s.live && activityOpen && !downloadsRequested) { activityOpen = false; send('activity-open', { on: false }); }
   const refreshMusic = s.strip && (!S?.strip || S.activeId !== s.activeId);
   if (S && S.activeId !== s.activeId && $('#metro-follow').getAttribute('aria-pressed') === 'true') metronome.stop();
   S = s; render();
@@ -3252,7 +3259,7 @@ window.cue.onEvent((name, data) => {
   else if (name === 'rec-stop') stopRecording();
   else if (name === 'open-settings') openSettings(typeof data === 'string' ? data : undefined);
   else if (name === 'open-downloads') {
-    activityOpen = true; send('activity-open', { on: true });
+    downloadsRequested = true; activityOpen = true; send('activity-open', { on: true });
     if (S.settings.sideHidden) send('setting', { key: 'sideHidden', value: false });
     if (document.body.classList.contains('rail')) send('side-width', { w: 260 });
     render();

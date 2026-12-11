@@ -1,95 +1,131 @@
-// Bills radar. Reads a billing page's text when you open it, and warns before a card is charged.
-// Every site words this differently, so the reader only claims what the page says plainly.
+// Recognize possible bills on billing pages. Only reviewed bills can count or send reminders.
 const crypto = require('crypto');
 
-const BILLING_URL = /(billing|invoice|subscription|payment|\/plans?\b|\/usage\b|\/account\b|\/settings\/plan)/i;
-const FAILED = /(payment (has )?failed|card (was |has been )?declined|unable to charge your card|unable to process your payment|payment method (has )?expired)/i;
-const PAID = /\b(?:invoice|payment|receipt)(?:\s+(?:status|is|was|has been))?\s*[:–—-]?\s*paid\b|\bpaid\s+(?:invoice|receipt)\b/i;
-const HYPOTHETICAL = /\b(?:if|unless|when|not|never|why|what if)\b/i;
-const NEXT = /(next|upcoming|renew(s|al)?|due)[^\n]{0,40}?(?:on\s+|date:?\s+|:\s*)?((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d\d|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+20\d\d|20\d\d-\d\d-\d\d)/i;
-const MONEY = /(₹|INR\s?|€|EUR\s?|£|GBP\s?|A\$|AUD\s?|C\$|CAD\s?|¥|JPY\s?|\$|USD\s?)\s?(\d[\d,]*(?:\.\d{1,2})?)/;
-const PER_USD = { USD: 1, INR: 85, EUR: 0.92, GBP: 0.79, AUD: 1.54, CAD: 1.38, JPY: 155 };
+const BILLING_HOSTS = new Set(['billing.stripe.com', 'pay.google.com', 'payments.google.com']);
+const BILLING_PATH = /(?:^|\/)(?:billing|invoices?|subscriptions?|payments?|payment-methods)(?:[/?#]|$)/i;
+const DUE_LINE = /^(?:(?:your )?(?:next|upcoming) (?:invoice|payment)(?: is)? due|(?:next )?renewal(?: date)?|renews|(?:amount )?due(?: date)?|payment due(?: date)?)\s*(?:on\s+|:\s*)?/i;
+const DATE = /^(20\d\d-\d\d-\d\d|[a-z]+\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d\d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+\.?,?\s+20\d\d)(?=\s|[.,;:–—]|$)/i;
+const MONEY = /^(₹|INR|€|EUR|£|GBP|A\$|AUD|C\$|CAD|¥|JPY|\$|USD)\s*(\d[\d,]*(?:\.\d{1,2})?)(?![\d,]|\.\d)/i;
+const CURRENCY = { '₹': 'INR', '€': 'EUR', '£': 'GBP', 'A$': 'AUD', 'C$': 'CAD', '¥': 'JPY', '$': 'USD' };
+const STATUS = /^(?:payment|invoice) status\s*:\s*(paid|failed|declined|unpaid|open)\b|^(payment (?:has )?failed|card (?:was |has been )?declined|unable to (?:charge your card|process your payment))\b/i;
+const QUALIFIER = /\b(?:if|unless|when|example|sample|previous|last|not|never)\b/i;
 
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const reviewRequired = (b) => b.source === 'page' || (b.source !== 'manual' && b.note === 'Found on this page');
+
+function isBillingPage(url) {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) && (BILLING_HOSTS.has(u.hostname) || BILLING_PATH.test(u.pathname + u.hash));
+  } catch { return false; }
+}
+
+function parseDay(value) {
+  if (/^20\d\d-\d\d-\d\d$/.test(value)) {
+    const day = new Date(value + 'T00:00:00');
+    return iso(day) === value ? value : '';
+  }
+  const cleaned = value.replace(/(\d)(st|nd|rd|th)\b/i, '$1');
+  const day = new Date(cleaned);
+  const shown = cleaned.match(/\b(\d{1,2})\b/);
+  return shown && day.getDate() === Number(shown[1]) ? iso(day) : '';
+}
+
+function readMoney(text) {
+  const match = text.trim().match(MONEY);
+  if (!match) return null;
+  const unit = match[1].toUpperCase();
+  const value = Number(match[2].replace(/,/g, ''));
+  return Number.isFinite(value) ? { value, currency: CURRENCY[unit] || unit } : null;
+}
 
 function readPage(text) {
   const out = {};
-  const statements = text.split(/[\n.!?]+/).filter(line => !HYPOTHETICAL.test(line));
-  if (statements.some(line => FAILED.test(line))) out.status = 'failed';
-  else if (statements.some(line => PAID.test(line))) out.status = 'paid';
-  const n = text.match(NEXT);
-  if (n) { const d = new Date(n[3].replace(/(\d)(st|nd|rd|th)/i, '$1')); if (!Number.isNaN(+d)) out.renews = iso(d); }
-  const near = n ? text.slice(Math.max(0, n.index - 120), n.index + n[0].length + 120) : text;
-  const m = near.match(MONEY);
-  if (m) {
-    const sym = m[1].trim().toUpperCase();
-    const code = sym === '₹' || sym === 'INR' ? 'INR'
-      : sym === '€' || sym === 'EUR' ? 'EUR'
-      : sym === '£' || sym === 'GBP' ? 'GBP'
-      : sym === 'A$' || sym === 'AUD' ? 'AUD'
-      : sym === 'C$' || sym === 'CAD' ? 'CAD'
-      : sym === '¥' || sym === 'JPY' ? 'JPY'
-      : 'USD';
-    out.amount = { value: Number(m[2].replace(/,/g, '')), currency: code, usd: code === 'USD' };
+  const dates = new Set();
+  const statuses = new Set();
+  const amounts = new Map();
+  const recordAmount = (price) => { if (price) amounts.set(price.currency + '|' + price.value, price); };
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (QUALIFIER.test(line)) continue;
+    const found = line.match(STATUS);
+    if (found) {
+      const label = (found[1] || '').toLowerCase();
+      statuses.add(label === 'paid' ? 'paid' : label === 'open' || label === 'unpaid' ? 'ok' : 'failed');
+    }
+    const prefix = line.match(DUE_LINE);
+    const date = prefix && line.slice(prefix[0].length).match(DATE);
+    if (date) {
+      const day = parseDay(date[1]);
+      if (day) {
+        dates.add(day);
+        const rest = line.slice(prefix[0].length + date[1].length).replace(/^[\s.:;–—-]+/, '');
+        recordAmount(readMoney(rest.replace(/^(?:amount(?: due)?|total due)\s*:\s*/i, '')));
+      }
+    }
+    const labeled = line.match(/^(?:amount due|total due|invoice total|amount)\s*:?\s+(.+)$/i);
+    if (labeled) recordAmount(readMoney(labeled[1]));
   }
+  // Multi-invoice tables and conflicting payment states do not establish one bill.
+  if (dates.size > 1 || statuses.size > 1) return out;
+  if (dates.size) out.renews = [...dates][0];
+  if (statuses.size) out.status = [...statuses][0];
+  if (amounts.size === 1) out.amount = [...amounts.values()][0];
   return out;
 }
 
 function daysUntil(dateStr, now = new Date()) {
-  const a = new Date(`${dateStr}T00:00:00`); const b = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((a - b) / 86400000);
+  const day = new Date(dateStr + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') || !Number.isFinite(+day) || day.toISOString().slice(0, 10) !== dateStr) return null;
+  return (+day - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000;
 }
 
-// A missed payment stays overdue. Only a paid recurring bill starts another cycle.
+// A missed payment stays overdue. A paid monthly bill advances by exactly one cycle.
 function roll(bill, now = new Date()) {
-  if (bill.status !== 'paid' || bill.repeat === 'once' || !bill.renews || !(daysUntil(bill.renews, now) < 0)) return bill;
+  const days = daysUntil(bill.renews, now);
+  if (reviewRequired(bill) || bill.status !== 'paid' || bill.repeat !== 'monthly' || days === null || days >= 0) return;
   const due = new Date(bill.renews + 'T00:00:00');
   const day = bill.monthDay || due.getDate();
   const last = new Date(due.getFullYear(), due.getMonth() + 2, 0);
   last.setDate(Math.min(day, last.getDate()));
   bill.renews = iso(last); bill.monthDay = day; bill.status = 'ok';
-  return bill;
 }
 
 function status(bill, now = new Date()) {
+  if (reviewRequired(bill)) return 'review';
   if (bill.status === 'failed' || bill.status === 'paid') return bill.status;
-  if (bill.status === 'due' || (bill.renews && daysUntil(bill.renews, now) <= 7)) return 'due';
-  return 'ok';
+  const days = daysUntil(bill.renews, now);
+  return bill.status === 'due' || (days !== null && days <= 7) ? 'due' : 'ok';
 }
 
 function reminder(b, now = new Date()) {
   const st = status(b, now);
   if (st !== 'due' && st !== 'failed') return null;
-  const days = b.renews ? daysUntil(b.renews, now) : null;
+  const days = daysUntil(b.renews, now);
   let detail = 'marked due';
+  let phase = st;
   if (st === 'failed') detail = 'payment failed';
-  else if (days === 0) detail = 'due today';
-  else if (days < 0) detail = 'overdue by ' + -days + (days === -1 ? ' day' : ' days');
-  else if (days > 0) detail = 'due in ' + days + (days === 1 ? ' day' : ' days');
-  const phase = st === 'due' && days !== null && days <= 0 ? (days === 0 ? 'today' : 'overdue') : st;
+  else if (days === 0) { phase = 'today'; detail = 'due today'; }
+  else if (days < 0) { phase = 'overdue'; detail = 'overdue by ' + -days + (days === -1 ? ' day' : ' days'); }
+  else if (days > 0 && days <= 7) detail = 'due in ' + days + (days === 1 ? ' day' : ' days');
   return { key: phase + '|' + (b.renews || ''), title: b.name + ': ' + detail };
 }
 
-function fromPage(bills, url, text, usdToInr, currency) {
-  const u = new URL(url);
+function fromPage(bills, url, text, dismissed = []) {
+  if (!isBillingPage(url)) return null;
   const read = readPage(text);
-  if (!read.status && !read.renews) return null;
-  const host = u.hostname.replace(/^www\./, '');
-  let b = bills.find((x) => { if (x.source !== 'page' && x.note !== 'Found on this page') return false; try { return new URL(x.url).hostname.replace(/^www\./, '') === host; } catch { return false; } });
-  if (!b) { b = { id: crypto.randomUUID(), name: host, url, amountINR: 0, renews: '', status: 'ok', note: 'Found on this page', source: 'page' }; bills.push(b); }
-  if (read.status) b.status = read.status;
-  if (read.renews) b.renews = read.renews;
-  if (read.amount) {
-    const target = String(currency || (Number(usdToInr) > 20 ? 'INR' : 'USD')).toUpperCase();
-    const rate = Number(usdToInr) > 0 ? Number(usdToInr) : (PER_USD[target] || 1);
-    const src = read.amount.currency || (read.amount.usd ? 'USD' : 'INR');
-    const converted = src === target ? read.amount.value
-      : src === 'USD' ? read.amount.value * rate
-      : (read.amount.value / (PER_USD[src] || 1)) * rate;
-    b.amountINR = target === 'INR' || target === 'JPY' ? Math.round(converted) : Math.round(converted * 100) / 100;
-  }
-  b.url = url;
+  if ((!read.status || read.status === 'ok') && !read.renews) return null;
+  const key = crypto.createHash('sha256').update(JSON.stringify([url, read])).digest('hex');
+  if (dismissed.includes(key) || bills.some((b) => b.suggestionKey === key)) return null;
+  // Keep separate invoices on distinct pages. Update an unreviewed observation when that page changes.
+  const b = bills.find((b) => reviewRequired(b) && b.url === url) || {
+    id: crypto.randomUUID(), name: new URL(url).hostname.replace(/^www\./, ''), url, source: 'page', repeat: 'once', note: '',
+  };
+  Object.assign(b, {
+    suggestionKey: key, amountINR: null, observedAmount: read.amount || null, observedAt: Date.now(),
+    renews: read.renews || '', status: read.status || 'ok',
+  });
   return b;
 }
 
-module.exports = { BILLING_URL, readPage, daysUntil, roll, status, reminder, fromPage, iso };
+module.exports = { isBillingPage, readPage, daysUntil, roll, status, reminder, fromPage, reviewRequired, iso };

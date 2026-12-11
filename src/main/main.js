@@ -40,6 +40,7 @@ const { makeGmail } = require('./gmail');
 const attachKit = require('./attach');
 const presets = require('./presets');
 const { liveContents, refreshPointer } = require('./view-contents');
+const { changeZoom, wireZoom, createZoomControls } = require('./zoom');
 
 app.setName('Cue');
 if (process.env.CUE_USER_DATA) app.setPath('userData', process.env.CUE_USER_DATA);
@@ -435,6 +436,7 @@ app.on('web-contents-created', (_e, wc) => {
 let store;
 let mainWin = null;
 let uiView = null;
+let zoomControls;
 let stageWin = null;
 let stageStandby = null;
 let shield = null;
@@ -449,6 +451,7 @@ let overlay = false;
 let nextId = 1;
 const closedStack = [];
 const downloads = [];
+const RECENT_DOWNLOAD_LIMIT = 8;
 const agentLog = [];
 // The AI door. The key sits in a file in his account, so anything running as him
 // could otherwise drive the browser: the door itself is the permission, and it is
@@ -688,14 +691,38 @@ function sessionFor(identity) {
     }
     // Filed under the folder it came from: the downloads list shows one folder's files only.
     const d = { id: Date.now() + Math.random(), name: path.basename(file), file, kind: fileKind(file), received: 0, total: item.getTotalBytes(), state: 'progressing', folder: identity };
-    downloads.unshift(d); downloads.length = Math.min(downloads.length, 30);
-    item.on('updated', (_ev, state) => { d.received = item.getReceivedBytes(); d.state = state; pushState(); });
+    downloads.unshift(d);
+    let interrupted = false;
+    const report = (message) => {
+      if (!forAgent && !live && !vanish?.focused() && identity === openFolder() && !isLocked(identity)) tell(message);
+    };
+    item.on('updated', (_ev, state) => {
+      d.received = item.getReceivedBytes();
+      d.state = state;
+      if (state === 'interrupted' && !interrupted) {
+        interrupted = true;
+        report(`Download interrupted: ${d.name}`);
+      }
+      pushState();
+    });
     item.once('done', (_ev, state) => {
       d.state = state; d.received = item.getReceivedBytes();
       if (state === 'completed') d.total = d.received;
       if (item.getSavePath()) { d.file = item.getSavePath(); d.name = path.basename(d.file); }
       if (state === 'completed') markDownloaded(d.file, item.getURL());
+      if (!downloads.includes(d)) return; // the account may have been removed during the transfer
+      const recent = downloads.filter((row) => row.folder === identity && row.state !== 'progressing');
+      for (const row of recent.slice(RECENT_DOWNLOAD_LIMIT)) downloads.splice(downloads.indexOf(row), 1);
+      const folder = folderById(identity);
+      if (state === 'completed' && folder && !folder.historyOff) {
+        const saved = store.data.recentDownloads;
+        const older = saved.filter((row) => row.folder === identity).slice(0, RECENT_DOWNLOAD_LIMIT - 1);
+        store.data.recentDownloads = [d, ...older, ...saved.filter((row) => row.folder !== identity)];
+        store.save();
+      }
       pushState();
+      if (state === 'completed') report(`Saved ${d.name} to Downloads`);
+      else if (state === 'interrupted' && !interrupted) report(`Download did not finish: ${d.name}`);
     });
     pushState();
     warnLowDisk(item, dir);
@@ -1285,9 +1312,11 @@ async function removeFolder({ id, confirmed } = {}) {
   if (d.everydayPinned) delete d.everydayPinned[id];
   d.archived = (d.archived || []).filter((a) => a.identity !== id);
   d.alerts = (d.alerts || []).filter((a) => a.folder !== id);
-  d.bills = (d.bills || []).filter((b) => b.folder !== id);
+  d.bills = (d.bills || []).filter((b) => billFolder(b) !== id);
+  d.dismissedBills = (d.dismissedBills || []).filter((b) => b.folder !== id);
   closedStack.splice(0, closedStack.length, ...closedStack.filter((c) => c.identity !== id));
   downloads.splice(0, downloads.length, ...downloads.filter((x) => x.folder !== id));
+  d.recentDownloads = d.recentDownloads.filter((x) => x.folder !== id);
   delete lockTouched[id]; saveLockTry('lockTries', id, null); saveLockTry('passChangeTries', id, null); unlocked.delete(id);
   d.folders = userFolders().filter((x) => x.id !== id);
   if (!byId(activeId)) {
@@ -1342,11 +1371,12 @@ function ensureView(t) {
     },
   });
   view.setBackgroundColor('#FFFFFF');
-  // Pinch on the trackpad to zoom the page, the way Safari and Chrome do.
-  // Electron ships with it switched off, which is why only Cmd+/Cmd- worked.
   const wc = view.webContents;
-  wc.setVisualZoomLevelLimits(1, 5).catch(() => {});
   t.view = view; t.sleeping = false;
+  wireZoom(t, wc, (changed) => {
+    if (activeId === t.id || t.popout) layoutPageZoom();
+    if (changed) persist();
+  });
   const contentsId = wc.id;
   wc.once('destroyed', () => forgetDeadView(t, view, contentsId));
   wireTab(t);
@@ -1360,7 +1390,6 @@ function ensureView(t) {
     view.setBounds({ x: 0, y: 0, width, height });
   }
   wc.loadURL(guardUrl(t.url)).catch(() => {});
-  if (t.zoom) wc.setZoomLevel(t.zoom);
   return view;
 }
 
@@ -2425,6 +2454,21 @@ function onTop(view) {
 let panes = [];
 let gutters = [];
 let wasFull = false;
+function layoutPageZoom() {
+  const t = byId(activeId);
+  const pane = panes.find((p) => p.id === activeId);
+  if (mainWin && zoomControls) zoomControls(!overlay && !peek && t && !t.fullscreen && !isLocked(t.identity) ? pane?.rect : null);
+  for (const tab of tabs) {
+    if (!tab.popoutZoom || !tab.popout || tab.popout.isDestroyed()) continue;
+    const [width, height] = tab.popout.getContentSize();
+    tab.popoutZoom(tab.fullscreen ? null : { x: 0, y: 0, width, height });
+  }
+}
+function zoomTab(t, options) {
+  if (!changeZoom(t, options)) return;
+  layoutPageZoom();
+  persist();
+}
 function layout() {
   if (!mainWin || mainWin.isDestroyed()) return;
   for (const t of tabs) if (t.view && !liveContents(t.view)) forgetDeadView(t, t.view);
@@ -2483,6 +2527,7 @@ function layout() {
   for (const t of tabs) {
     if (t.host === 'popout' && t.popout && t.view) { const [pw, ph] = t.popout.getContentSize(); t.view.setBounds({ x: 0, y: 0, width: pw, height: ph }); }
   }
+  layoutPageZoom();
 }
 
 function setSplit(mode) {
@@ -2898,6 +2943,8 @@ function popOut(t) {
   const w = new BaseWindow({ width: 1280, height: 720, useContentSize: true, title: `Cue · ${t.title}`, backgroundColor: '#FFFFFF' });
   t.popout = w;
   moveView(t, w, 'popout');
+  t.popoutZoom = createZoomControls(w, () => t.popout === w && !isLocked(t.identity) ? t : null, zoomTab);
+  w.once('closed', () => { t.popoutZoom = null; });
   w.on('resize', layout);
   w.on('closed', () => { if (t.popout === w) { t.popout = null; t.mini = false; if (t.view) moveView(t, mainWin, 'main'); layout(); pushState(); } });
   layout(); pushState();
@@ -3217,7 +3264,7 @@ function sendState() {
     // Settings without anything that belongs to another folder: no account names, and only this
     // folder's own nine number keys.
     settings: { ...s, identityLabels: undefined, presetUndo: undefined, quickKeys: shut ? [] : quickKeysFor(here), sharedPairs: undefined, obs: { ...s.obs, password: s.obs.password ? '••••' : '' } },
-    recordHistory: !folderById(here)?.historyOff, collapsed: store.data.collapsed, obs: obs.status, downloads: shut ? [] : downloads.filter((d) => d.folder === here).slice(0, 8),
+    recordHistory: !folderById(here)?.historyOff, collapsed: store.data.collapsed, obs: obs.status, downloads: shut ? [] : downloads.filter((d) => d.folder === here).slice(0, RECENT_DOWNLOAD_LIMIT),
     agent: { port: AGENT_PORT, on: doorOpen, listening: s.agentPort !== false, last: (() => { const l = agentLog[agentLog.length - 1]; return l ? { agent: l.agent, tool: l.tool, ok: l.ok } : null; })(),
       sites: Object.entries(AGENT_SITES).map(([id, v]) => ({ id, name: v.name, what: v.what })) },
     update: updater ? updater.state() : null,
@@ -3695,9 +3742,49 @@ function uiCommandRaw(cmd, a = {}) {
     case 'collapse': store.data.collapsed[a.group] = !store.data.collapsed[a.group]; store.save(); pushState(); break;
     case 'setting': setSetting(a.key, a.value); break;
     case 'find': if (wc) { if (a.stop || !a.text) wc.stopFindInPage('clearSelection'); else wc.findInPage(a.text, { forward: a.forward !== false, findNext: !!a.next }); } break;
-    case 'zoom': if (vanish.focused()) { vanish.zoom(a); break; } if (wc) { t.zoom = a.reset ? 0 : t.zoom + (a.dir || 0) * 0.5; wc.setZoomLevel(t.zoom); persist(); } break;
-    case 'download-open': { const d = downloads.find((x) => x.id === a.id && x.folder === openFolder()); if (d) shell.showItemInFolder(d.file); break; }
-    case 'downloads-clear': { const keep = downloads.filter((x) => x.folder !== openFolder()); downloads.splice(0, downloads.length, ...keep); pushState(); break; }
+    case 'zoom': {
+      if (vanish.focused()) { vanish.zoom(a); break; }
+      const focus = BaseWindow.getFocusedWindow();
+      const popped = focus && tabs.find((tab) => tab.popout === focus);
+      zoomTab(popped || t, a);
+      break;
+    }
+    case 'download-open':
+    case 'download-run': {
+      const folder = openFolder();
+      if (isLocked(folder)) break;
+      const d = downloads.find((x) => x.id === a.id && x.folder === folder && x.state === 'completed');
+      if (!d) break;
+      try { fs.statSync(d.file); } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+          sendEvent('toast', 'This file has been moved or removed.');
+          break;
+        }
+        // Let the system file manager handle permissions, including Mac download quarantine.
+      }
+      if (cmd === 'download-open') { shell.showItemInFolder(d.file); break; }
+      shell.openPath(d.file).then((error) => {
+        if (error) { sendEvent('toast', 'Cue could not open this file. Try Show in folder.'); return; }
+        if (d.kind === 'Installers') {
+          store.data.installersOpened.push({ file: d.file, at: Date.now() });
+          store.save();
+        }
+      });
+      break;
+    }
+    case 'downloads-folder':
+      if (!isLocked(openFolder())) shell.openPath(app.getPath('downloads')).then((error) => {
+        if (error) sendEvent('toast', 'Cue could not open the Downloads folder.');
+      });
+      break;
+    case 'downloads-clear': {
+      const folder = openFolder();
+      if (isLocked(folder)) break;
+      const keep = downloads.filter((x) => x.folder !== folder || x.state === 'progressing');
+      downloads.splice(0, downloads.length, ...keep);
+      store.data.recentDownloads = store.data.recentDownloads.filter((x) => x.folder !== folder);
+      store.save(); pushState(); break;
+    }
     case 'obs-connect': obs.connect(settings().obs); break;
     case 'share-choose': {
       const offer = pendingShare;
@@ -3802,11 +3889,6 @@ function uiCommandRaw(cmd, a = {}) {
     // Only a login of the folder that is open can be changed from its Settings.
     case 'pw-auto': { const pw = vault.get(a.pw); if (pw && pw.identity === openFolder() && !isLocked(pw.identity)) vault.setAuto(a.pw, a.on); break; }
     case 'pw-remove': { const pw = vault.get(a.pw); if (pw && pw.identity === openFolder() && !isLocked(pw.identity)) vault.remove(a.pw); break; }
-    case 'download-run': {
-      const d = downloads.find((x) => x.id === a.id && x.folder === openFolder());
-      if (d) { shell.openPath(d.file); if (d.kind === 'Installers') { store.data.installersOpened.push({ file: d.file, at: Date.now() }); store.save(); } }
-      break;
-    }
     case 'make-default': app.setAsDefaultProtocolClient('http'); app.setAsDefaultProtocolClient('https'); break;
     case 'set-scene': if (t) { t.obsScene = a.scene || ''; pushState(); persist(); } break;
     case 'update-check': if (updater) updater.check({ quiet: false }); break;
@@ -4519,52 +4601,75 @@ async function confirmAssistant({id,doc}) {
 function addAlert(a) {
   store.data.alerts.unshift({ id: Date.now() + Math.random(), at: Date.now(), held: false, ...a });
   store.data.alerts.length = Math.min(store.data.alerts.length, 200);
-  for (const tab of tabs) if (['cue://bills','cue://bills/'].includes(tab.url) && (!a.folder || tab.identity === a.folder))
-    liveContents(tab.view)?.send('cue:alerts-updated');
-  store.save(); pushState();
+  billAlertChanged(a.folder);
 }
-const alertsOf = (folder) => store.data.alerts.filter((a) => !a.folder || a.folder === folder);
+const alertsOf = (folder) => store.data.alerts.flatMap((a) => {
+  if (a.folder) return a.folder === folder ? [a] : [];
+  if (a.dismissedBy?.includes(folder)) return [];
+  return [{ ...a, seen: a.seen || a.readBy?.includes(folder) }];
+});
 // Bills from before folders were kept for the whole browser; they are filed under Personal, as the
 // history is.
 const billFolder = (b) => b.folder || 'personal';
 const billsOf = (folder) => store.data.bills.filter((b) => billFolder(b) === folder);
-const alertCount = (folder = openFolder()) => alertsOf(folder).filter((a) => !a.seen && !a.unverifiedSite).length;
+const alertCount = (folder = openFolder()) => alertsOf(folder).filter((a) => !a.seen && !a.unverifiedSite && !a.unverifiedBill).length;
 const billCount = (folder = openFolder()) => billsOf(folder).filter((b) => ['due', 'failed'].includes(bills.status(b))).length;
 
-function checkBills() {
-  store.data.bills.forEach((b) => bills.roll(b));
-  for (const b of store.data.bills) {
-    const notice = bills.reminder(b);
-    if (!notice || notice.key === b.warned) continue;
-    b.warned = notice.key;
-    // Each bill has one current unread reminder. Keep prior notices in history.
-    for (const alert of store.data.alerts) if (alert.billId === b.id && alert.folder === billFolder(b)) alert.seen = true;
-    const amount = Number(b.amountINR);
-    const body = amount > 0 ? new Intl.NumberFormat(undefined, { style: 'currency', currency: store.data.currency || 'USD' }).format(amount) : '';
-    addAlert({ kind: 'bill', billId: b.id, source: b.name, title: notice.title, body, url: b.url, folder: billFolder(b), held: live });
+function billAlertChanged(folder) {
+  for (const tab of tabs) {
+    if (/^cue:\/\/bills\/?$/.test(tab.url) && (!folder || tab.identity === folder)) liveContents(tab.view)?.send('cue:alerts-updated');
   }
   store.save(); pushState();
 }
 
+function checkBills(now = new Date()) {
+  for (const b of store.data.bills) {
+    bills.roll(b, now);
+    const notice = bills.reminder(b, now);
+    const folder = billFolder(b);
+    const prior = store.data.alerts.filter((a) => a.billId && a.billId === b.id && (a.folder || 'personal') === folder);
+    if (!notice) {
+      delete b.warned;
+      for (const alert of prior) alert.seen = true;
+      continue;
+    }
+    const amount = b.amountINR;
+    const body = Number.isFinite(amount) ? new Intl.NumberFormat(undefined, { style: 'currency', currency: store.data.currency || 'USD' }).format(amount) : '';
+    if (notice.key === b.warned) {
+      const current = prior.find((a) => a.billKey === notice.key) || prior.find((a) => !a.billKey && !a.seen && !a.unverifiedBill);
+      if (current) Object.assign(current, { billKey: notice.key, source: b.name, title: notice.title, body, url: b.url });
+      continue;
+    }
+    b.warned = notice.key;
+    for (const alert of prior) alert.seen = true;
+    addAlert({ kind: 'bill', billKey: notice.key, billId: b.id, source: b.name, title: notice.title, body, url: b.url, folder, held: live });
+  }
+  billAlertChanged();
+}
+
+function refreshBillsAtMidnight() {
+  const now = new Date();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  setTimeout(() => { checkBills(); refreshBillsAtMidnight(); }, +tomorrow - +now + 500).unref();
+}
+
 function readBillPage(t) {
-  // It used to read only pages filed under "AI & Subscriptions", and a tab lands
-  // in that group by its address - so a bill on any other site was never seen,
-  // and the radar sat empty. Now any page whose own address says billing,
-  // invoice, subscription or plan is read, in any folder but Vanish.
-  if (!kit('business') || t.identity === 'vanish' || !/^https?:/.test(t.url || '') || !bills.BILLING_URL.test(t.url)) return;
+  if (!kit('business') || t.identity === 'vanish' || !bills.isBillingPage(t.url)) return;
   const url = t.url;
   const folder = t.identity;
+  const wc = liveContents(t.view);
+  if (!wc) return;
+  const stillHere = () => !wc.isDestroyed() && t.view?.webContents === wc && t.url === url && wc.getURL() === url && t.identity === folder && !isLocked(folder);
   setTimeout(async () => {
-    if (!t.view || t.url !== url) return;
+    if (!stillHere()) return;
     try {
-      const text = await t.view.webContents.executeJavaScript('document.body ? document.body.innerText.slice(0, 40000) : ""', true);
-      // Read against this folder's own bills, and a new one is filed in this folder.
-      const mine = billsOf(folder);
-      const b = bills.fromPage(mine, url, text, store.data.usdToInr, store.data.currency);
-      if (b) {
-        if (!store.data.bills.includes(b)) { b.folder = folder; store.data.bills.push(b); }
-        checkBills();
-      }
+      const text = await wc.executeJavaScript('document.body ? document.body.innerText.slice(0, 40000) : ""');
+      if (!stillHere()) return;
+      const dismissed = (store.data.dismissedBills || []).filter((x) => x.folder === folder).map((x) => x.key);
+      const b = bills.fromPage(billsOf(folder), url, text, dismissed);
+      if (!b) return;
+      if (!store.data.bills.includes(b)) { b.folder = folder; store.data.bills.push(b); }
+      billAlertChanged(folder);
     } catch {}
   }, 2500);
 }
@@ -4662,42 +4767,63 @@ const internal = {
   }, false),
   'boards.removeItem': inPage(({ itemId }, f) => lib.in(f).boardRemoveItem(itemId)),
   'bills.list': inPage((_a, f) => {
+    const now = new Date();
     const mine = billsOf(f);
-    return { bills: mine.map((b) => ({ ...b, savedStatus: b.status, status: bills.status(b) })), usdToInr: store.data.usdToInr, currency: store.data.currency || 'USD' };
+    return { bills: mine.map((b) => ({ ...b, savedStatus: b.status, status: bills.status(b, now), daysUntil: bills.daysUntil(b.renews, now) })), usdToInr: store.data.usdToInr, currency: store.data.currency || 'USD' };
   }, { bills: [], usdToInr: 1, currency: 'USD' }),
   'bills.save': inPage(({ bill }, f) => {
     const cur = store.data.bills.find((b) => b.id === bill.id);
     if (bill.id && (!cur || billFolder(cur) !== f)) throw new Error('Bill unavailable');
+    if (cur && bills.reviewRequired(cur) && cur.suggestionKey !== bill.suggestionKey) {
+      throw new Error('The suggestion changed. Review the latest details before confirming.');
+    }
     const fields = { name: String(bill.name || '').trim().slice(0, 80), note: String(bill.note || '').trim().slice(0, 200),
-      amountINR: Number(bill.amountINR || 0), renews: bill.renews || '', url: String(bill.url || '').trim(),
-      status: bill.status || 'ok', repeat: bill.repeat || cur?.repeat || 'once' };
-    if (!fields.name || !Number.isFinite(fields.amountINR) || fields.amountINR < 0 ||
+      amountINR: bill.amountINR == null || bill.amountINR === '' ? null : Number(bill.amountINR), renews: bill.renews || '', url: String(bill.url || '').trim(),
+      status: bill.status || 'ok', repeat: bill.repeat || cur?.repeat || 'once', source: 'manual' };
+    if (!fields.name || (fields.amountINR !== null && (!Number.isFinite(fields.amountINR) || fields.amountINR < 0)) ||
         !['ok', 'paid', 'due', 'failed'].includes(fields.status) || !['once', 'monthly'].includes(fields.repeat) ||
         (fields.renews && (!/^\d{4}-\d{2}-\d{2}$/.test(fields.renews) || bills.iso(new Date(fields.renews + 'T00:00:00')) !== fields.renews)) ||
         (fields.url && !/^https?:$/.test(new URL(fields.url).protocol))) throw new Error('Invalid bill details');
     if (!cur || cur.renews !== fields.renews) fields.monthDay = fields.renews ? Number(fields.renews.slice(-2)) : 0;
     if (cur) Object.assign(cur, fields);
-    else store.data.bills.push({ ...fields, id: crypto.randomUUID(), folder: f, source: 'manual' });
-    if (cur && !bills.reminder(cur)) {
-      delete cur.warned;
-      for (const alert of alertsOf(f)) if (alert.billId === cur.id) alert.seen = true;
-    }
+    else store.data.bills.push({ ...fields, id: crypto.randomUUID(), folder: f });
     checkBills();
     return true;
   }),
   'bills.delete': inPage(({ id }, f) => {
-    store.data.bills = store.data.bills.filter(b => !(b.id === id && billFolder(b) === f));
+    const b = billsOf(f).find((x) => x.id === id);
+    if (!b) return;
+    if (b.suggestionKey) {
+      const prior = store.data.dismissedBills || [];
+      const mine = prior.filter((x) => x.folder === f);
+      store.data.dismissedBills = [{ folder: f, key: b.suggestionKey }, ...mine.slice(0, 49), ...prior.filter((x) => x.folder !== f)];
+    }
+    store.data.bills = store.data.bills.filter((x) => x !== b);
     for (const alert of alertsOf(f)) if (alert.billId === id) alert.seen = true;
-    store.save(); pushState();
+    billAlertChanged(f);
   }),
-  'bills.setRate': inPage(({ usdToInr }) => { store.data.usdToInr = Number(usdToInr) || store.data.usdToInr; store.save(); }),
+  'bills.setRate': inPage(({ usdToInr }) => {
+    const rate = Number(usdToInr);
+    if (!Number.isFinite(rate) || rate <= 0) throw new Error('Invalid exchange rate');
+    store.data.usdToInr = rate; store.save();
+  }),
   'alerts.list': inPage((_a, f) => alertsOf(f), []),
   'alerts.read': inPage(({ ids }, f) => {
     if (!Array.isArray(ids)) return;
-    for (const alert of alertsOf(f)) if (ids.includes(alert.id)) alert.seen = true;
-    store.save(); pushState();
+    for (const alert of store.data.alerts) {
+      if (!ids.includes(alert.id)) continue;
+      if (alert.folder === f) alert.seen = true;
+      else if (!alert.folder && !alert.readBy?.includes(f)) (alert.readBy ||= []).push(f);
+    }
+    billAlertChanged(f);
   }),
-  'alerts.clear': inPage((_a, f) => { store.data.alerts = store.data.alerts.filter((a) => a.folder && a.folder !== f); store.save(); pushState(); }),
+  'alerts.clear': inPage((_a, f) => {
+    store.data.alerts = store.data.alerts.filter((a) => a.folder !== f);
+    for (const alert of store.data.alerts) {
+      if (!alert.folder && !alert.dismissedBy?.includes(f)) (alert.dismissedBy ||= []).push(f);
+    }
+    billAlertChanged(f);
+  }),
   'library.bookmarks': inPage((_a, f) => lib.in(f).bookmarks(''), []),
   'library.history': inPage(({ q }, f) => lib.in(f).history(q, 500), []),
   'library.sites': inPage(({ q }, f) => {
@@ -5297,7 +5423,7 @@ const agentApi = {
     if (a.identity || a.folder) folder = agentFolder(a.identity || a.folder);
     return addAlert({ kind: 'agent', source: a.source || 'AI agent', title: a.title, body: a.body || '', url: a.url || '', ...(folder && folder !== 'agent' ? { folder } : {}) });
   },
-  bills: () => store.data.bills.filter((b) => agentsMay(billFolder(b))).map((b) => ({ ...b, savedStatus: b.status, status: bills.status(b) })),
+  bills: () => store.data.bills.filter((b) => agentsMay(billFolder(b)) && !bills.reviewRequired(b)).map((b) => ({ ...b, savedStatus: b.status, status: bills.status(b) })),
   // WhatsApp is its own narrow door. A general agent may not click or type in the person's own
   // tabs, and that stays true; this tool can work in a folder's WhatsApp tab because it can
   // do nothing else there — list chats, read one, send a message they asked for, and say whether
@@ -5735,6 +5861,7 @@ function createMain() {
     ...b, minWidth: 760, minHeight: 480, title: 'Cue', backgroundColor: '#E3E6E9',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', trafficLightPosition: { x: 16, y: 18 },
   });
+  zoomControls = createZoomControls(mainWin, () => byId(activeId), zoomTab);
   uiView = new WebContentsView({ webPreferences: { preload: UI_PRELOAD, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
   // Cue's own chrome must never be throttled. When the window sat behind
   // another app, Chromium slowed this renderer down and starting a recording
@@ -6117,6 +6244,29 @@ const MIGRATIONS = {
       if (bill) { a.kind = 'bill'; a.billId = bill.id; }
     }
   },
+  'bill-record-ids': (_s, data) => {
+    for (const b of data.bills || []) {
+      if (b.id) continue;
+      b.id = crypto.randomUUID();
+      for (const a of data.alerts || []) {
+        if (a.kind === 'bill' && !a.billId && a.source === b.name && a.url === b.url &&
+            (a.folder || 'personal') === billFolder(b)) a.billId = b.id;
+      }
+    }
+  },
+  'review-page-bills': (_s, data) => {
+    const unreviewed = (data.bills || []).filter(bills.reviewRequired);
+    for (const b of unreviewed) {
+      delete b.warned;
+      for (const alert of data.alerts || []) {
+        if (alert.billId === b.id || (!alert.origin && alert.kind !== 'website' && alert.url === b.url &&
+          (alert.folder || 'personal') === billFolder(b) && alert.title?.startsWith(b.name + ': '))) {
+          alert.seen = true;
+          alert.unverifiedBill = true;
+        }
+      }
+    }
+  },
 };
 function runMigrations() {
   const done = store.data.migrated && typeof store.data.migrated === 'object' ? store.data.migrated : {};
@@ -6143,7 +6293,7 @@ app.whenReady().then(async () => {
   // anything in, so none of them ever reaches it.
   store = new Store(app.getPath('userData'), 'cue.json', {
     tabs: [], activeIndex: 0, bounds: null, split: { mode: 'single', ids: [] }, savedSplit: null, savedSpaceSplit: {}, collapsed: {}, permissions: {},
-    space: SPACES_DEFAULT[0], spaceSplit: {}, folder: 'personal', whose: {}, aiWhich: 'claudecode', bills: [], alerts: [], archived: [], installersOpened: [],
+    space: SPACES_DEFAULT[0], spaceSplit: {}, folder: 'personal', whose: {}, aiWhich: 'claudecode', bills: [], alerts: [], archived: [], installersOpened: [], recentDownloads: [],
     settings: {
       autoGroup: true, onePlayer: false, syncScroll: false, originalSound: false, safeShare: true,
       stageWidth: 1920, stageHeight: 1080, obs: { host: '127.0.0.1', port: 4455, password: '' },
@@ -6157,6 +6307,8 @@ app.whenReady().then(async () => {
     Object.assign(store.data, { financeNamed: true, tidyDefaults: true, quietDefaults: true, stripDefaults: true, groupsRepaired: true, welcome: 'pending' });
   }
   runMigrations();
+  if (!Array.isArray(store.data.recentDownloads)) store.data.recentDownloads = [];
+  downloads.push(...store.data.recentDownloads);
   masterMuted = !!settings().masterMuted;
   store.data.settings = { ...{ sideWidth: 248, sideHidden: false, aiWidth: 440, autoGroup: true, onePlayer: false, syncScroll: false, syncPlay: false, originalSound: false, safeShare: true, stageWidth: 1920, stageHeight: 1080, defaultIdentity: 'personal', agentPort: false, sleepMinutes: 15, archiveDays: 0, tempClear: 'quit', linksJustForNow: false, reuseHomepages: true, cacheCapMB: 1024, lowDiskGB: 5, tidyInstallers: true, githubUser: '', blockAds: true, warnDangerous: true, httpsFirst: true, hideRealIP: true, autoUpdate: true, adsAllowed: [], newTabPlace: 'next', videoSwitch: 'both', vanishOnePlayer: false, vanishNewTab: 'go', vanishNewTabPlace: 'next', vanishPauseOnBlur: false, vanishHideFromCapture: true, vanishFullScreen: false, showDownloads: true, quietSites: [], muteSites: [], openOn: 'last', homeApp: '', agentSites: { whatsapp: false, gmail: false }, alwaysPinned: [], everyday: [] }, ...store.data.settings };
   if (!Array.isArray(store.data.settings.adsAllowed)) store.data.settings.adsAllowed = [];
@@ -6260,6 +6412,7 @@ app.whenReady().then(async () => {
   // Lock passcode-protected accounts automatically when the screen locks or the computer sleeps.
   try {
     powerMonitor.on('lock-screen', () => { try { lockForSleep(); } catch (e) { logProblem('lock-screen', e); } });
+    powerMonitor.on('resume', () => checkBills());
     powerMonitor.on('suspend', () => { try { lockForSleep(); } catch (e) { logProblem('lock-suspend', e); } });
   } catch {}
   await setupBlocker();
@@ -6274,7 +6427,7 @@ app.whenReady().then(async () => {
     }, 4000);
   }
   setTimeout(() => { try { archiveOldTabs(); } catch (e) { logProblem('tidy', e); } }, 20000);
-  checkBills(); tidyInstallers(); loadRepos(); setTimeout(() => trimCaches().catch((e) => logProblem('trim', e)), 60000);
+  checkBills(); refreshBillsAtMidnight(); tidyInstallers(); loadRepos(); setTimeout(() => trimCaches().catch((e) => logProblem('trim', e)), 60000);
   setInterval(() => trimCaches().catch((e) => logProblem('trim', e)), 30 * 60000); // caches are checked all day, not only at launch
   const launchLink = process.argv.slice(1).find((x) => /^https?:\/\//.test(x)); if (launchLink) pendingUrls.push(launchLink);
   try { pendingUrls.forEach((url) => openFromApp(url, { file: /^file:/i.test(url) })); } catch (e) { logProblem('launch-url', e); }

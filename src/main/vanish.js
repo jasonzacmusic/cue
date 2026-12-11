@@ -7,6 +7,7 @@ const { PICTURE_IN_PICTURE, protectedSite } = require('./video');
 const { homepageKey } = require('./homepage');
 const vanishKeys = require('./vanish-keys');
 const { liveContents, refreshPointer } = require('./view-contents');
+const { changeZoom, wireZoom, createZoomControls } = require('./zoom');
 
 const BAR = 86; // tab strip + address bar
 
@@ -16,6 +17,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
   let win = null; let ui = null; let activeId = null; let nextId = -1; let full = false; // full: a video has taken over the window
   let winFull = false; // he asked for full screen himself (the key, or "Open Vanish in full screen")
   let windowedBounds = null;
+  let zoomControls;
   const pref = (k) => (prefs() || {})[k];
   // One place for a notice that belongs to Vanish: a line in its own toolbar, never the main window.
   const say = (text) => liveContents(ui)?.send('vanish:note', String(text));
@@ -78,10 +80,8 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
   }
 
   // Cmd+ and Cmd- work here as in the main window, one tab at a time, kept in memory only.
-  function zoom({ dir = 0, reset = false } = {}) {
-    const a = byId(activeId); if (!a) return;
-    a.zoom = reset ? 0 : Math.max(-8, Math.min(9, (a.zoom || 0) + dir * 0.5));
-    liveContents(a.view)?.setZoomLevel(a.zoom);
+  function zoom(options) {
+    if (changeZoom(byId(activeId), options)) layout();
   }
 
   function layout() {
@@ -94,6 +94,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
       t.view.setBounds(full ? { x: 0, y: 0, width: w, height: h } : { x: 0, y: BAR, width: w, height: Math.max(0, h - BAR) });
       t.view.setVisible(t.id === activeId);
     }
+    zoomControls?.(full ? null : { x: 0, y: BAR, width: w, height: h - BAR });
   }
 
   function focusBar() {
@@ -260,7 +261,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     t.view = view;
     win.contentView.addChildView(view);
     const wc = view.webContents;
-    wc.setVisualZoomLevelLimits(1, 5).catch(() => {}); // pinch to zoom, as in the main window
+    wireZoom(t, wc, () => { if (activeId === t.id) layout(); });
     pageMute(wc, t.muted);
     wc.once('destroyed', () => {
       if (t.view !== view) return;
@@ -276,7 +277,6 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     wc.on('did-navigate', () => { t.favicon = null; sync(); sayProtected(wc.getURL()); }); wc.on('did-navigate-in-page', sync);
     wc.on('did-start-loading', () => { t.loading = true; state(); });
     wc.on('did-stop-loading', () => { t.loading = false; sync(); });
-    wc.on('did-finish-load', () => { if (t.zoom) wc.setZoomLevel(t.zoom); }); // a new page keeps the tab's size
     wc.on('enter-html-full-screen', () => { full = true; fillScreen(true); settle(t); });
     wc.on('leave-html-full-screen', () => { full = false; fillScreen(false); settle(t); });
     wc.on('media-started-playing', () => {
@@ -385,6 +385,7 @@ function createVanish({ session, preload, uiPreload, uiFile, startFile, resolveI
     });
     // Kept out of Zoom shares, OBS and screenshots unless he turns that off in Settings > Vanish.
     win.setContentProtection(pref('vanishHideFromCapture') !== false);
+    zoomControls = createZoomControls(win, () => byId(activeId), (_tab, options) => zoom(options));
     // The strip shares the wiped session, so tab icons never reach Cue's normal cache.
     ui = new WebContentsView({ webPreferences: { session: session(), preload: uiPreload, contextIsolation: true, sandbox: true } });
     ui.setBackgroundColor('#0B0B0D');
