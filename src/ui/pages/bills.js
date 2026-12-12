@@ -30,15 +30,15 @@
   const call = (cmd, args = {}) => window.cueInternal.invoke(cmd, args);
 
   // ---- state ----
-  let bills = []; let rate = 1; let alerts = [];
+  let inbox = null; let bills = []; let rate = 1; let alerts = [];
   let editing = null;      // bill id being edited, or 'new'
   let confirmDel = null;
 
   async function load() {
     try {
       const r = (await call('bills.list')) || {};
-      bills = r.bills || []; if (r.usdToInr > 0) rate = r.usdToInr; if (r.currency) currency = r.currency;
-    } catch (e) { bills = []; toast('Could not load your bills.'); }
+      inbox = r.inbox; bills = r.bills || []; if (r.usdToInr > 0) rate = r.usdToInr; if (r.currency) currency = r.currency;
+    } catch (e) { inbox = null; bills = []; toast('Could not load your bills.'); }
     try { alerts = (await call('alerts.list')) || []; } catch (e) { alerts = []; }
     render();
   }
@@ -224,7 +224,7 @@
     for (const a of visible.slice().sort((x, y) => (y.at || 0) - (x.at || 0))) {
       const li = el('li', 'alert' + (a.held ? ' held' : ''));
       const top = el('div', 'top'); top.appendChild(el('span', 'src', a.source || 'Cue'));
-      top.append(el('span', 'badge', ({bill:'Bill reminder',website:'Website',agent:'Agent',other:'Cue',history:'History'})[kind(a)] || 'Cue'));
+      top.append(el('span', 'badge', ({review:'Billing review',bill:'Bill reminder',website:'Website',agent:'Agent',other:'Cue',history:'History'})[kind(a)] || 'Cue'));
       if (isUnread(a)) {
         const read = el('button', 'btn small', 'Mark read');
         read.onclick = async () => { await call('alerts.read', { ids: [a.id] }); await refreshAlerts(); };
@@ -236,13 +236,93 @@
       li.appendChild(top);
       const when = el('div', 'when', a.at ? ago(a.at) : ''); if (a.at) when.title = new Date(a.at).toLocaleString(); li.appendChild(when);
       li.appendChild(el('div', 'ttl', a.title || 'Notification'));
+      if (a.kind === 'review') {
+        const button = el('button','btn small go','Review');
+        button.onclick=()=>{ $('searchMail').value=''; $('category').value=''; renderInbox(); $('inbox').scrollIntoView(); };
+        li.appendChild(button);
+      }
       if (a.body) li.appendChild(el('div', 'body', a.body));
       if (a.url) { const g = el('button', 'btn small go', 'Open'); g.type = 'button'; g.addEventListener('click', () => open(a.url)); li.appendChild(g); }
       ul.appendChild(li);
     }
   }
 
-  function render() { renderStrip(); renderBills(); renderAlerts(); }
+  function renderInbox() {
+    const area = $('inbox');
+    area.hidden = !inbox;
+    if (!inbox) return;
+    const stamp = at => at ? new Date(at).toLocaleString() : 'Unavailable';
+    $('coverage').textContent = 'Gmail · ' + stamp(inbox.checked) + (inbox.failed || inbox.stale ? ' · Refresh needed' : '') +
+      (inbox.limited ? ' · Partial results' : '') + ' · Matching mail only. Open the original to verify. No automatic payments or cancellations.';
+    const grid = $('meters');
+    grid.replaceChildren();
+    $('usageTitle').hidden = !inbox.meters.length;
+    const usd = n => money(n,'USD');
+    for (const m of inbox.meters) {
+      const tile = el('article','metercard');
+      tile.append(el('b','',m.name));
+      if (m.input != null) {
+        tile.append(el('strong','',(m.input+m.output).toLocaleString()+' tokens'),
+          el('div','',m.input.toLocaleString()+' in · '+m.output.toLocaleString()+' out'),
+          el('small','','Since '+stamp(m.since)));
+      } else if (m.spent != null) {
+        tile.append(el('strong','',usd(m.spent)+(m.budget>0 ? ' of '+usd(m.budget) : ' recorded')));
+        if (m.budget>0) {
+          const bar = el('progress'); bar.max=m.budget; bar.value=m.spent;
+          bar.setAttribute('aria-label',m.name+' budget used');
+          tile.append(bar);
+        }
+        if (m.forecast != null) tile.append(el('div',m.forecast>m.budget && m.budget>0 ? 'risk' : '',usd(m.forecast)+' projected'));
+        if (m.requests != null) tile.append(el('div','',m.requests.toLocaleString()+' daily requests'));
+        if (m.balance != null) tile.append(el('div','','Balance '+usd(m.balance)));
+      }
+      tile.append(el('small','',(Date.now()-m.at>86400000 ? 'Stale · ' : '')+stamp(m.at)));
+      grid.append(tile);
+    }
+    const filter = $('category');
+    const chosen = filter.value;
+    const list = [...inbox.history,...inbox.groups];
+    filter.replaceChildren(new Option('All categories',''));
+    for (const label of [...new Set(list.map(r=>r.category))].sort()) filter.add(new Option(label,label));
+    filter.value = chosen;
+    const visible = r => (!$('recurring').checked || r.pattern || r.note) && (!filter.value || r.category===filter.value) &&
+      (r.name+' '+r.category+' '+(r.note||'')).toLowerCase().includes($('searchMail').value.trim().toLowerCase());
+    const action = (label,url) => {
+      const b = el('button','btn small',label);
+      b.type='button'; b.onclick=()=>open(url); return b;
+    };
+    const history = $('reviewItems'), feed = $('mailItems');
+    history.replaceChildren(); feed.replaceChildren();
+    for (const r of inbox.history.filter(visible)) {
+      const row = el('article','sourcecard');
+      row.append(el('small','',r.category+' · '+new Date(r.at).toLocaleDateString()),
+        el('h3','',r.name), el('b','',r.amount), el('p','',r.note));
+      if (r.link) row.append(action('Review with provider',r.link));
+      r.events.forEach((e,i)=>row.append(action('Email'+(r.events.length>1?' '+(i+1):''),e.url)));
+      history.append(row);
+    }
+    for (const g of inbox.groups.filter(visible)) {
+      const box=el('details','mailgroup');
+      const top=el('summary','',g.name+' · '+g.category+' · '+g.events.length+(g.events.length===1?' email':' emails')+(g.pattern?' · '+g.pattern:''));
+      const last = g.events[0];
+      top.append(el('small','','Latest · '+last.type+' · '+stamp(last.at)));
+      box.append(top);
+      if (g.link) box.append(action('Review with provider',g.link));
+      for (const e of g.events) {
+        const row=el('div','mailrow');
+        row.append(el('span','',stamp(e.at)+' · '+e.type+(e.amount?' · mentions '+e.amount:'')),action('Open email',e.url));
+        box.append(row);
+      }
+      feed.append(box);
+    }
+    $('registerTitle').textContent='Review list · '+history.childElementCount;
+    $('mailTitle').textContent='Mail by sender · '+feed.childElementCount;
+  }
+  $('recurring').onchange=renderInbox;
+  $('category').onchange=renderInbox;
+  $('searchMail').oninput=renderInbox;
+
+  function render() { renderInbox(); renderStrip(); renderBills(); renderAlerts(); }
 
   $('addBtn').addEventListener('click', () => { editing = 'new'; confirmDel = null; render(); });
   $('clearAlerts').addEventListener('click', async () => {

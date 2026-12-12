@@ -119,11 +119,24 @@ async function startAgentPort({ port, tokenFile, api }) {
       const t = api.get(a.id); const wc = await needAwake(t, true, sc);
       const p = await wc.executeJavaScript(findJS({ ref: a.ref, selector: a.selector, text: a.text }), true);
       if (!p) throw new Error('Could not find that element. Call snapshot first and click by ref.');
-      await sleep(80);
+      // The target has already been scrolled into view. Wait for observable
+      // page work after input instead of sleeping unconditionally before it.
+      // Keep the existing grace period for asynchronous or unchanged pages.
+      const observe = code => wc.executeJavaScriptInIsolatedWorld(1003, [{code}]);
+      await observe(`(() => {
+        globalThis.settled = new Promise(resolve => {
+          const done = () => { watcher.disconnect(); clearTimeout(timer); resolve(true); };
+          const watcher = new MutationObserver(done);
+          watcher.observe(document.body || document.documentElement, {subtree:true,childList:true,characterData:true});
+          const timer = setTimeout(done, 300);
+        });
+      })()`);
+      if (need(t,true,sc)!==wc) throw Error('Page changed. Take a new snapshot.');
       wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
       wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
       wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
-      await sleep(300); await waitLoad(wc, 8000);
+      await Promise.race([observe('globalThis.settled').catch(()=>{}),sleep(300)]);
+      await waitLoad(wc, 8000);
       return { clicked: p.tag, url: wc.getURL() };
     },
     type: async (a, sc) => {
@@ -134,7 +147,9 @@ async function startAgentPort({ port, tokenFile, api }) {
         if (!p) throw new Error('Could not find that field.');
         wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
         wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
-        await sleep(80);
+        // Round trip through the renderer to finish dispatching the focus events.
+        if (!await wc.executeJavaScript('document.hasFocus() || document.activeElement !== document.body')) await sleep(80);
+        if (need(t,true,sc)!==wc) throw Error('Page changed. Take a new snapshot.');
       }
       if (a.clear) { await wc.executeJavaScript('document.execCommand("selectAll")', true); }
       await wc.insertText(String(a.value ?? a.textToType ?? ''));

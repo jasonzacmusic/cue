@@ -18,6 +18,7 @@ const { settle, settledMessage } = require('./settle');
 const { Library } = require('./db');
 const { Vault } = require('./vault');
 const bills = require('./bills');
+const billingInbox = require('./billing-inbox');
 const { askLocal } = require('./local-assistant');
 const mcpConnect = require('./mcp-connect');
 const tabAgent = require('./tab-agent');
@@ -4770,7 +4771,37 @@ function billAlertChanged(folder) {
   store.save(); pushState();
 }
 
+function billingFor(folder, now = Date.now()) {
+  if (!kit('business') || !isPerson(folder) || isLocked(folder)) return null;
+  const dir = app.getPath('userData');
+  return billingInbox.inbox(dir, folder, emailOf(folder), process.env.CUE_TEST ? dir : app.getPath('home'), now);
+}
+
+function checkBillingSources(now) {
+  for (const { id:folder } of userFolders()) {
+    if (isLocked(folder)) continue;
+    const account = billingInbox.hash(folder+'|'+emailOf(folder).toLowerCase());
+    store.data.alerts = store.data.alerts.filter(a => !a.billingKey || a.folder !== folder || a.account === account);
+    const notices = billingInbox.notices(billingFor(folder, +now), +now);
+    const active = new Set(notices.map(n => n.key));
+    for (const a of store.data.alerts) {
+      if (a.folder === folder && a.billingKey && !active.has(a.billingKey)) a.seen = true;
+    }
+    const history = store.data.billingHistory ||= {};
+    const key = account;
+    const known = new Set(history[key] || []);
+    for (const n of notices) {
+      const prior = store.data.alerts.find(a => a.folder === folder && a.billingKey === n.key);
+      if (prior) Object.assign(prior, { title:n.title, body:n.body });
+      else if (!known.has(n.key)) addAlert({kind:'review', account, billingKey:n.key, title:n.title, body:n.body, source:'Billing review', folder, held:live});
+      known.add(n.key);
+    }
+    if (known.size) history[key] = [...known].slice(-90);
+  }
+}
+
 function checkBills(now = new Date()) {
+  checkBillingSources(now);
   for (const b of store.data.bills) {
     bills.roll(b, now);
     const notice = bills.reminder(b, now);
@@ -4917,7 +4948,7 @@ const internal = {
   'bills.list': inPage((_a, f) => {
     const now = new Date();
     const mine = billsOf(f);
-    return { bills: mine.map((b) => ({ ...b, savedStatus: b.status, status: bills.status(b, now), daysUntil: bills.daysUntil(b.renews, now) })), usdToInr: store.data.usdToInr, currency: store.data.currency || 'USD' };
+    return { inbox: billingFor(f), bills: mine.map((b) => ({ ...b, savedStatus: b.status, status: bills.status(b, now), daysUntil: bills.daysUntil(b.renews, now) })), usdToInr: store.data.usdToInr, currency: store.data.currency || 'USD' };
   }, { bills: [], usdToInr: 1, currency: 'USD' }),
   'bills.save': inPage(({ bill }, f) => {
     const cur = store.data.bills.find((b) => b.id === bill.id);
