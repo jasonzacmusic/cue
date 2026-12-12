@@ -10,6 +10,15 @@ async function prepare({ buildPath }) {
   const pkg = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
   pkg.version = version;
   fs.writeFileSync(packageFile, JSON.stringify(pkg));
+  // This predecessor only visits the local update fixture. Load the real
+  // bundled protection without concurrent external list downloads in CI.
+  // The candidate remains unmodified, including its production feeds.
+  const main = path.join(buildPath, 'src', 'main', 'main.js');
+  const app = fs.readFileSync(main, 'utf8');
+  const needle = 'shield = createShield({ dir:';
+  if (!app.includes(needle)) throw Error('Cannot isolate fixture network');
+  fs.writeFileSync(main, app.replace(needle,
+    'shield = createShield({ fetchImpl: async () => ({ok:false,status:503}), dir:'));
   const updater = path.join(buildPath, 'src', 'main', 'updater.js');
   const source = fs.readFileSync(updater, 'utf8');
   fs.writeFileSync(updater, source.replace(
