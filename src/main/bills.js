@@ -3,12 +3,12 @@ const crypto = require('crypto');
 
 const BILLING_HOSTS = new Set(['billing.stripe.com', 'pay.google.com', 'payments.google.com']);
 const BILLING_PATH = /(?:^|\/)(?:billing|invoices?|subscriptions?|payments?|payment-methods)(?:[/?#]|$)/i;
-const DUE_LINE = /^(?:(?:your )?(?:next|upcoming) (?:invoice|payment)(?: is)? due|(?:next )?renewal(?: date)?|renews|(?:amount )?due(?: date)?|payment due(?: date)?)\s*(?:on\s+|:\s*)?/i;
-const DATE = /^(20\d\d-\d\d-\d\d|[a-z]+\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d\d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+\.?,?\s+20\d\d)(?=\s|[.,;:–—]|$)/i;
+const DUE_LINE = /^(?:(?:your )?(?:next|upcoming) (?:invoice|payment)(?: is)? due|(?:next )?renewal(?: date)?|(?:(?:your )?(?:subscription|plan) )?(?:automatically )?renews(?: automatically)?|(?:amount )?due(?: date)?|payment due(?: date)?)\s*(?:on\s+|:\s*)?/i;
+const DATE = /^(20\d\d-\d\d-\d\d|\d{1,2}\/\d{1,2}\/20\d\d|[a-z]+\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d\d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+\.?,?\s+20\d\d)(?=\s|[.,;:–—]|$)/i;
 const MONEY = /^(₹|INR|€|EUR|£|GBP|A\$|AUD|C\$|CAD|¥|JPY|\$|USD)\s*(\d[\d,]*(?:\.\d{1,2})?)(?![\d,]|\.\d)/i;
 const CURRENCY = { '₹': 'INR', '€': 'EUR', '£': 'GBP', 'A$': 'AUD', 'C$': 'CAD', '¥': 'JPY', '$': 'USD' };
 const STATUS = /^(?:payment|invoice) status\s*:\s*(paid|failed|declined|unpaid|open)\b|^(payment (?:has )?failed|card (?:was |has been )?declined|unable to (?:charge your card|process your payment))\b/i;
-const QUALIFIER = /\b(?:if|unless|when|example|sample|previous|last|not|never)\b/i;
+const QUALIFIER = /\b(?:if|unless|when|example|sample|previous(?:ly)?|last|not|never|could|might|cancelled|canceled|refunded|reversed)\b/i;
 
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const reviewRequired = (b) => b.source === 'page' || (b.source !== 'manual' && b.note === 'Found on this page');
@@ -21,6 +21,12 @@ function isBillingPage(url) {
 }
 
 function parseDay(value) {
+  const local = value.match(/^(\d{1,2})\/(\d{1,2})\/(20\d\d)$/);
+  if (local) {
+    // Ambiguous numeric dates do not establish day vs month.
+    if (+local[1] <= 12 && +local[1] !== +local[2]) return '';
+    return parseDay(local[3]+'-'+local[2].padStart(2,'0')+'-'+local[1].padStart(2,'0'));
+  }
   if (/^20\d\d-\d\d-\d\d$/.test(value)) {
     const day = new Date(value + 'T00:00:00');
     return iso(day) === value ? value : '';
@@ -49,7 +55,7 @@ function readPage(text) {
     const line = raw.trim();
     if (QUALIFIER.test(line)) continue;
     const found = line.match(STATUS);
-    if (found) {
+    if (found && !/\b(?:successful|succeeded|now paid|resolved|retry|earlier|history)\b/i.test(line)) {
       const label = (found[1] || '').toLowerCase();
       statuses.add(label === 'paid' ? 'paid' : label === 'open' || label === 'unpaid' ? 'ok' : 'failed');
     }
@@ -106,7 +112,7 @@ function reminder(b, now = new Date()) {
   let phase = st;
   if (st === 'failed') detail = 'payment failed';
   else if (days === 0) { phase = 'today'; detail = 'due today'; }
-  else if (days < 0) { phase = 'overdue'; detail = 'overdue by ' + -days + (days === -1 ? ' day' : ' days'); }
+  else if (days !== null && days < 0) { phase = 'overdue'; detail = 'overdue by ' + -days + (days === -1 ? ' day' : ' days'); }
   else if (days > 0 && days <= 7) detail = 'due in ' + days + (days === 1 ? ' day' : ' days');
   return { key: phase + '|' + (b.renews || ''), title: b.name + ': ' + detail };
 }

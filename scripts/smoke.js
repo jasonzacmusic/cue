@@ -13,7 +13,7 @@ const MARKER = 'CUE_SMOKE_OK';
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-smoke-'));
 const child = spawn(exe, args, {
-  env: { ...process.env, CUE_SMOKE: '1', CUE_USER_DATA: userData },
+  env: { ...process.env, CUE_SMOKE: '1', CUE_QUIET: '1', CUE_USER_DATA: userData },
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
 });

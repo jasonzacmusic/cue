@@ -1,0 +1,29 @@
+{
+  "about": "One list of ad, tracker, exception and dangerous-site cases that every Cue must decide the same way: desktop (Mac, Windows, Linux) through src/main/shield.js and Quest through quest/shield. The dangerous host is synthetic (.invalid can never exist), so no test ever touches a real malware site.",
+  "danger": [
+    { "host": "cue-shield-test-malware.invalid", "kind": "malware" },
+    { "host": "cue-shield-test-phish.invalid", "kind": "phishing" },
+    { "host": "198.51.100.242", "kind": "malware" }
+  ],
+  "cases": [
+    { "name": "Google ad script on a news page", "url": "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "page": "https://news.example.com/story", "type": "script", "block": true },
+    { "name": "DoubleClick ad frame", "url": "https://securepubads.g.doubleclick.net/gampad/ads?iu=/1/x", "page": "https://news.example.com/story", "type": "sub_frame", "block": true },
+    { "name": "Google Analytics tracker", "url": "https://www.google-analytics.com/analytics.js", "page": "https://shop.example.com/", "type": "script", "block": true },
+    { "name": "Facebook pixel on someone else's page", "url": "https://connect.facebook.net/en_US/fbevents.js", "page": "https://shop.example.com/", "type": "script", "block": true },
+    { "name": "A site's own script", "url": "https://shop.example.com/app.js", "page": "https://shop.example.com/", "type": "script", "block": false },
+    { "name": "A site's own picture", "url": "https://cdn.example.com/photo.jpg", "page": "https://shop.example.com/", "type": "image", "block": false },
+    { "name": "YouTube's player stays untouched", "url": "https://www.youtube.com/s/player/abc/base.js", "page": "https://www.youtube.com/watch?v=x", "type": "script", "block": false },
+    { "name": "Netflix's own logging on Netflix", "url": "https://logs.netflix.com/log/www/cl/2", "page": "https://www.netflix.com/browse", "type": "xmlhttprequest", "block": false },
+    { "name": "Google sign-in reporting on Google", "url": "https://play.google.com/log?format=json", "page": "https://accounts.google.com/signin", "type": "xmlhttprequest", "block": false },
+    { "name": "Instagram's own device cookie call on Instagram", "url": "https://www.instagram.com/ajax/bz", "page": "https://www.instagram.com/", "type": "xmlhttprequest", "block": false },
+    { "name": "JioHotstar streaming player on JioHotstar", "url": "https://secure-media.hotstarext.com/player/bundle.js", "page": "https://www.jiohotstar.com/in/home", "type": "script", "block": false },
+    { "name": "Prime Video browser check on Prime Video", "url": "https://m.media-amazon.com/images/G/01/digital/video/player.js", "page": "https://www.primevideo.com/region/eu/", "type": "script", "block": false },
+    { "name": "Malware site opened as a page", "url": "https://cue-shield-test-malware.invalid/download", "page": "https://cue-shield-test-malware.invalid/download", "type": "main_frame", "danger": "malware" },
+    { "name": "Phishing site opened as a page", "url": "https://login.cue-shield-test-phish.invalid/bank", "page": "https://login.cue-shield-test-phish.invalid/bank", "type": "main_frame", "danger": "phishing" },
+    { "name": "Trojan botnet C2 IP contacted by a page", "url": "http://198.51.100.242/gate.php", "page": "https://shop.example.com/", "type": "xmlhttprequest", "block": true },
+    { "name": "Credential-spoofing @ phishing URL", "url": "https://accounts.google.com@evil-login.example.org/signin", "page": "https://accounts.google.com@evil-login.example.org/signin", "type": "main_frame", "danger": "phishing" },
+    { "name": "Cyrillic IDN homograph Apple phishing URL", "url": "https://xn--pple-43d.com/id/signin", "page": "https://xn--pple-43d.com/id/signin", "type": "main_frame", "danger": "phishing" },
+    { "name": "File pulled from a malware host by a trusted page", "url": "https://cue-shield-test-malware.invalid/x.exe", "page": "https://shop.example.com/", "type": "xmlhttprequest", "block": true }
+  ],
+  "allowSite": { "host": "news.example.com", "url": "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "page": "https://news.example.com/story", "type": "script" }
+}

@@ -43,6 +43,21 @@
 .alert .go { grid-column: 2; grid-row: 2 / span 2; align-self: end; }
 @media (max-width: 900px) { .strip { grid-template-columns: 1fr 1fr; } .tile.rate-tile { grid-column: 1 / -1; } .form { grid-template-columns: repeat(2, minmax(0, 1fr)); } .form .span2, .form .span3 { grid-column: span 1; } }
 @media (max-width: 560px) { .form { grid-template-columns: 1fr; } .form .span2, .form .span3 { grid-column: 1 / -1; } .strip { grid-template-columns: 1fr; } .bill { grid-template-columns: minmax(0, 1fr) auto; } .bill .bd { grid-column: 1; grid-row: 2; justify-self: start; } .bill .sub { grid-row: 3; grid-column: 1 / -1; } .bill .acts { grid-column: 1 / -1; grid-row: 4; justify-content: flex-start; } .alert { grid-template-columns: 1fr; } .alert .when, .alert .go { grid-column: 1; grid-row: auto; } }
+#meters,#reviewItems {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px}
+.metercard,.sourcecard,.mailgroup {border:1px solid var(--line);border-radius:14px;padding:16px;overflow-wrap:anywhere}
+#inbox small,#coverage,.sourcecard p {display:block;color:var(--muted);font-size:13px;line-height:1.5}
+#inbox h3 {margin:6px 0;font-size:16px}
+.metercard strong {display:block;font-size:19px;margin:8px 0}
+.metercard progress {width:100%;accent-color:#409781}
+.metercard .risk {color:#cd782a;font-weight:700}
+.mailrow {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px}
+.mailgroup {margin-bottom:6px}
+.mailgroup summary {cursor:pointer;font-weight:600}
+#inbox .btn {margin:4px}
+#inbox .sechead {flex-wrap:wrap}
+#inbox input {max-width:100%;padding:8px}
+#reviewItems,#mailItems {max-height:425px;overflow:auto}
+#inbox {margin-top:22px}
 </style>
 </head>
 <body>
@@ -57,10 +72,22 @@
 
   <div class="strip" id="strip"></div>
 
+  <section id="inbox" hidden>
+    <div class="sechead" id="usageTitle"><h2>Cloud spending and API usage</h2></div>
+    <div id="meters"></div>
+    <div class="sechead"><h2>Billing evidence</h2>
+      <input type="search" id="searchMail" aria-label="Search billing evidence" placeholder="Find a provider">
+      <label><input type="checkbox" id="recurring"> Recurring clues and review list</label>
+      <select id="category" aria-label="Expense category"></select>
+    </div>
+    <p id="coverage"></p>
+    <h3 id="registerTitle"></h3><div id="reviewItems"></div>
+    <h3 id="mailTitle"></h3><div id="mailItems"></div>
+  </section>
   <div class="sechead"><h2>Bills by due date</h2><button class="btn primary" id="addBtn" type="button">+ Add a bill</button></div>
   <ul class="list" id="bills"></ul>
 
-  <div class="sechead"><h2>Alerts, newest first</h2><label>Show <select id="alertFilter"><option value="all">All alerts</option><option value="bill">Bill reminders</option><option value="website">Website notifications</option><option value="agent">Agent updates</option><option value="other">Other Cue alerts</option><option value="history">Unverified history</option></select></label><button type="button" class="btn small" id="readAlerts" hidden>Mark as read</button><button class="btn small" id="clearAlerts" type="button">Clear all alerts</button></div>
+  <div class="sechead"><h2>Alerts, newest first</h2><label>Show <select id="alertFilter"><option value="all">All alerts</option><option value="review">Billing review</option><option value="bill">Bill reminders</option><option value="website">Website notifications</option><option value="agent">Agent updates</option><option value="other">Other Cue alerts</option><option value="history">Unverified history</option></select></label><button type="button" class="btn small" id="readAlerts" hidden>Mark as read</button><button class="btn small" id="clearAlerts" type="button">Clear all alerts</button></div>
   <ul class="list" id="alerts"></ul>
 </div>
 <script src="bills.js"></script>

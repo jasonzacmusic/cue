@@ -3,3 +3,6 @@ The gzip contains the two complete text lists, including their original attribut
 Licence: https://easylist.to/pages/licence.html
 Source: https://github.com/ghostery/adblocker/tree/6f0610bf5eec1f31c4975ce0e707cdf47023e5b5/packages/adblocker/assets/easylist
 Files: easylist.txt and easyprivacy.txt, concatenated with one newline before gzip compression.
+
+Offline danger baseline from Cue Quest commit 1f07d77. Feed URLs and classification
+are in src/main/shield.js (URLhaus, Feodo Tracker, PUP and phishing filters).
