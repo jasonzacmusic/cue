@@ -26,12 +26,15 @@ const path = require('path');
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
 
-// abuse.ch's URLhaus (live malware distribution) and the phishing feed built
-// from OpenPhish, PhishTank and ipthreat. Both are plain host files, both are
-// free, neither needs a key.
+// abuse.ch's URLhaus (live malware & Trojan distribution), abuse.ch Feodo Tracker
+// (active banking-Trojan & botnet C2 servers), PUP/scareware hosts, and the
+// phishing feed built from OpenPhish, PhishTank and IPThreat. Plain host/IP files,
+// free, no API key needed.
 const DANGER_LISTS = [
-  { kind: 'malware', url: 'https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts-online.txt' },
-  { kind: 'phishing', url: 'https://malware-filter.gitlab.io/malware-filter/phishing-filter-hosts.txt' },
+  { id: 'urlhaus', kind: 'malware', url: 'https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt' },
+  { id: 'feodo', kind: 'malware', url: 'https://feodotracker.abuse.ch/downloads/ipblocklist.txt' },
+  { id: 'pup', kind: 'malware', url: 'https://malware-filter.gitlab.io/pup-filter/pup-filter-hosts.txt' },
+  { id: 'phishing', kind: 'phishing', url: 'https://malware-filter.gitlab.io/malware-filter/phishing-filter-hosts.txt' },
 ];
 
 // Sites that must behave exactly as they do in Chrome, whatever a filter list
@@ -104,15 +107,127 @@ const NEVER_TOUCH = [
 // the last place a guess should land.
 const COSMETIC_OFF = /^https:\/\/(accounts\.google\.[a-z.]+\/|([\w-]+\.)*(youtube\.com|youtube-nocookie\.com|netflix\.com|primevideo\.com|hotstar\.com|jiohotstar\.com|sonyliv\.com|zee5\.com|jiocinema\.com|apple\.com|spotify\.com)\/)/;
 
-const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase(); } catch { return ''; } };
+const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+const LOCAL_HOST_RE = /^(localhost|0\.|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[::1\])/i;
 
-// "0.0.0.0 bad.example" -> "bad.example", comments and blank lines dropped.
+// RFC 3492 Punycode decoder for single DNS labels ("xn--pple-43d" -> "аpple"), zero dependencies.
+function decodePunycode(label) {
+  if (!label.startsWith('xn--')) return label;
+  const input = label.slice(4).toLowerCase();
+  const out = [];
+  const delim = input.lastIndexOf('-');
+  if (delim > 0) for (let i = 0; i < delim; i++) out.push(input.charCodeAt(i));
+  let n = 128; let i = 0; let bias = 72;
+  const adapt = (delta, numPoints, first) => {
+    let d = first ? Math.floor(delta / 700) : (delta >> 1);
+    d += Math.floor(d / numPoints);
+    let k = 0;
+    while (d > 455) { d = Math.floor(d / 35); k += 36; }
+    return k + Math.floor((36 * d) / (d + 38));
+  };
+  let pos = delim > -1 ? delim + 1 : 0;
+  while (pos < input.length) {
+    const oldi = i; let w = 1;
+    for (let k = 36; ; k += 36) {
+      if (pos >= input.length) return label;
+      const c = input.charCodeAt(pos++);
+      const digit = c - 48 < 10 ? c - 22 : (c - 97 < 26 ? c - 97 : 36);
+      if (digit >= 36) return label;
+      i += digit * w;
+      const t = k <= bias ? 1 : (k >= bias + 26 ? 26 : k - bias);
+      if (digit < t) break;
+      w *= (36 - t);
+    }
+    const len = out.length + 1;
+    bias = adapt(i - oldi, len, oldi === 0);
+    n += Math.floor(i / len);
+    i %= len;
+    if (n > 0x10FFFF) return label;
+    out.splice(i++, 0, n);
+  }
+  try { return String.fromCodePoint(...out); } catch { return label; }
+}
+
+const CONFUSABLE_MAP = {
+  '\u0430': 'a', '\u0432': 'b', '\u0441': 'c', '\u0501': 'd', '\u0435': 'e', '\u0261': 'g', '\u04bb': 'h',
+  '\u0456': 'i', '\u0458': 'j', '\u043a': 'k', '\u04cf': 'l', '\u043c': 'm', '\u043e': 'o', '\u0440': 'p',
+  '\u051b': 'q', '\u0455': 's', '\u0442': 't', '\u0443': 'y', '\u0445': 'x', '\u0433': 'r', '\u043f': 'n',
+  '\u03b1': 'a', '\u03b2': 'b', '\u03b5': 'e', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v', '\u03bf': 'o',
+  '\u03c1': 'p', '\u03c4': 't', '\u03c5': 'u', '\u03c7': 'x', '\u03c9': 'w',
+};
+const PROTECTED_BRANDS = /^(google|gmail|youtube|apple|icloud|netflix|primevideo|amazon|hotstar|jiohotstar|jiocinema|whatsapp|instagram|facebook|microsoft|outlook|github|paypal|paytm|razorpay|phonepe|hdfcbank|icicibank|onlinesbi|axisbank|kotak|nathanielschool)$/;
+const CRED_LURE_RE = /(google|gmail|youtube|apple|icloud|netflix|primevideo|amazon|hotstar|jiohotstar|whatsapp|instagram|facebook|microsoft|paypal|paytm|razorpay|hdfc|icici|sbi|axis|bank|login|signin|account|verify|secure)/i;
+
+// Catches zero-hour phishing tricks before a list ever hears about the domain:
+//   1. "https://accounts.google.com@evil.site/login" (@ authority credential spoofing)
+//   2. "https://xn--pple-43d.com" (Cyrillic/Greek IDN homograph impersonation)
+function deceptiveUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  const host = u.hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase();
+  if (!host || LOCAL_HOST_RE.test(host) || host.endsWith('.local')) return null;
+  if (u.username || u.password) {
+    // A malformed %-escape must not throw: verdict() runs inside navigation handlers.
+    let auth = `${u.username}:${u.password}`;
+    try { auth = decodeURIComponent(auth); } catch { /* keep it raw */ }
+    if (u.username.includes('.') || CRED_LURE_RE.test(auth)) return 'phishing';
+  }
+  if (host.includes('xn--')) {
+    for (const part of host.split('.')) {
+      if (!part.startsWith('xn--')) continue;
+      const decoded = decodePunycode(part);
+      if (decoded === part) continue;
+      // Mixed ASCII Latin + Cyrillic/Greek/Armenian inside one label is almost always a homograph spoof.
+      if (/[a-z]/.test(decoded) && /[\u0370-\u058F]/.test(decoded)) return 'phishing';
+      const skeleton = [...decoded].map((ch) => CONFUSABLE_MAP[ch] || ch).join('').replace(/[^a-z0-9]/g, '');
+      if (PROTECTED_BRANDS.test(skeleton)) return 'phishing';
+    }
+  }
+  return null;
+}
+
+const BIDI_SPOOF_RE = /[\u202A-\u202E\u2066-\u2069]/;
+const DOUBLE_EXT_TROJAN_RE = /\.(pdf|docx?|xlsx?|pptx?|rtf|txt|csv|jpe?g|png|gif|webp|svg|mp3|mp4|mkv|avi|mov|wav|flac|zip)\.(exe|scr|bat|cmd|com|msi|msp|vbs|vbe|jse|wsf|wsh|hta|ps1|pif|cpl|reg|apk|dex|sh|command|js|lnk|app|pkg|dmg|desktop|appimage|deb|rpm)(\.|$)/i;
+
+// Catches Trojan download disguises (right-to-left override filenames and double-extension
+// executables pretending to be PDFs, music or photos) as well as dangerous redirect hops.
+function downloadThreat(filename, urls = [], verdictFn = null) {
+  const name = String(filename || '').trim();
+  if (BIDI_SPOOF_RE.test(name)) return { kind: 'malware', reason: 'The filename contains text direction controls' };
+  if (DOUBLE_EXT_TROJAN_RE.test(name)) return { kind: 'malware', reason: 'A program has a document or media extension in its name' };
+  if (typeof verdictFn === 'function') {
+    for (const u of urls) {
+      const hit = u && verdictFn(u);
+      if (hit) return { kind: hit, reason: `${hostOf(u)} is reported for ${hit}` };
+    }
+  }
+  return null;
+}
+
+// Every feed keeps only its own hosts, so a host that a list drops (cleaned up, or a false
+// alarm) stops being blocked at the next refresh. The bundled baseline snapshot stands in only
+// until every feed has arrived at least once. feeds: { feedId: [host, ...] }.
+function combineFeeds(feeds, lists, baseline) {
+  const out = new Map();
+  const complete = lists.every((l) => feeds[l.id] && feeds[l.id].length);
+  if (!complete && baseline) for (const [h, k] of baseline) out.set(h, k);
+  for (const l of lists) for (const h of (feeds[l.id] || [])) out.set(h, l.kind);
+  return out;
+}
+
+// "0.0.0.0 bad.example" or "185.x.x.x" -> "bad.example" / "185.x.x.x", comments and private IPs dropped.
 function parseHosts(text) {
   const out = [];
   for (const line of String(text).split('\n')) {
-    if (!line || line[0] === '#') continue;
-    const host = line.trim().split(/\s+/).pop();
-    if (host && host.includes('.') && !host.startsWith('#')) out.push(host.toLowerCase());
+    const trimmed = line.trim();
+    if (!trimmed || trimmed[0] === '#' || trimmed[0] === '!') continue;
+    const host = trimmed.split('#')[0].trim().split(/\s+/).pop().toLowerCase();
+    if (!/^(?:[a-z0-9_-]+\.)+[a-z0-9-]+$/.test(host) || host.length > 253) continue;
+    if (!host || !host.includes('.') || host[0] === '#' || host[0] === '!') continue;
+    if (IPV4_RE.test(host) && LOCAL_HOST_RE.test(host)) continue;
+    out.push(host);
   }
   return out;
 }
@@ -210,69 +325,105 @@ function createShield({ dir, fetchImpl, log }) {
   }
 
   // ------------------------------------------------------------ dangerous sites
-  function loadDangerCache() {
+  // danger-hosts.txt holds "host<TAB>kind<TAB>feed" so each feed can be replaced on its own.
+  const bundledDanger = path.join(__dirname, '../../assets/shield/danger-baseline.txt.gz');
+  let feeds = {};          // feedId -> [host, ...]
+  let baseline = null;     // Map host -> kind, from the bundled snapshot, read once
+  const legacyFeed = (kind) => (kind === 'malware' ? 'urlhaus' : 'phishing');
+  function readBaseline() {
+    if (baseline) return baseline;
+    baseline = new Map();
     try {
-      const lines = fs.readFileSync(dangerPath, 'utf8').split('\n');
-      const map = new Map();
-      for (const line of lines) {
-        const [host, kind] = line.split('\t');
-        if (host) map.set(host, kind === 'malware' ? 'malware' : 'phishing');
+      if (fs.existsSync(bundledDanger)) {
+        const text = require('node:zlib').gunzipSync(fs.readFileSync(bundledDanger)).toString('utf8');
+        for (const line of text.split('\n')) {
+          const [host, kind] = line.split('\t');
+          if (host) baseline.set(host, kind === 'malware' ? 'malware' : 'phishing');
+        }
       }
-      if (map.size) danger = map;
     } catch {}
+    return baseline;
+  }
+  function rebuildDanger() {
+    const complete = DANGER_LISTS.every((l) => feeds[l.id] && feeds[l.id].length);
+    danger = combineFeeds(feeds, DANGER_LISTS, complete ? null : readBaseline());
+  }
+  function loadDangerCache() {
+    feeds = {};
+    try {
+      if (fs.existsSync(dangerPath)) {
+        for (const line of fs.readFileSync(dangerPath, 'utf8').split('\n')) {
+          const [host, kind, feed] = line.split('\t');
+          if (!host) continue;
+          const id = feed || legacyFeed(kind);
+          if (!DANGER_LISTS.some((l) => l.id === id)) continue;
+          (feeds[id] = feeds[id] || []).push(host);
+        }
+      }
+    } catch {}
+    // Cold start or offline first launch: the bundled baseline covers any feed not yet on disk,
+    // so there is never a zero-protection window before fetchDanger() completes.
+    rebuildDanger();
   }
 
   async function fetchDanger() {
     const tags = stamp().dangerTags || {};
     const nextTags = { ...tags };
-    const fresh = new Map();   // kind -> hosts that just arrived
     let changed = false;
     let reached = 0;
     for (const list of DANGER_LISTS) {
+      const key = list.id;
       try {
-        const headers = tags[list.kind] ? { 'If-None-Match': tags[list.kind] } : {};
-        const res = await fetcher(list.url, { headers });
-        if (res.status === 304 && danger.size) { reached++; continue; }          // nothing new; a few hundred bytes spent
+        // Only ask "has it changed?" when this feed's hosts are actually on disk.
+        const have = feeds[key] && feeds[key].length;
+        const headers = have && tags[key] ? { 'If-None-Match': tags[key] } : {};
+        const res = await fetcher(list.url, { headers, signal: AbortSignal.timeout(20000) });
+        if (res.status === 304 && have) { reached++; continue; }          // nothing new; a few hundred bytes spent
         if (!res.ok) continue;
         const hosts = parseHosts(await res.text());
         if (!hosts.length) continue;
         reached++;
-        fresh.set(list.kind, hosts);
-        nextTags[list.kind] = res.headers.get('etag') || '';
+        feeds[key] = hosts;                                                  // replaces only this feed's hosts
+        nextTags[key] = res.headers.get('etag') || '';
         changed = true;
-      } catch (e) { note({ tool: 'shield', error: `${list.kind}: ${e.message}` }); }
+      } catch (e) { note({ tool: 'shield', error: `${key}: ${e.message}` }); }
     }
     if (!changed) {
       if (reached === DANGER_LISTS.length) putStamp({ dangerAt: Date.now() });  // asked, nothing new - do not ask again tomorrow
       return;
     }
-    // Each list replaces only its own hosts. A list that answered 304, or that
-    // could not be reached at all, keeps the hosts already on disk.
-    const got = new Map();
-    for (const [host, kind] of danger) if (!fresh.has(kind)) got.set(host, kind);
-    for (const [kind, hosts] of fresh) for (const h of hosts) got.set(h, kind);
-    danger = got;
-    putStamp({ ...(reached === DANGER_LISTS.length ? { dangerAt: Date.now() } : {}), dangerTags: nextTags });
+    const before = new Set(danger.keys());
+    rebuildDanger();
+    const counts = {};
+    for (const l of DANGER_LISTS) counts[l.id] = (feeds[l.id] || []).length;
+    putStamp({ ...(reached === DANGER_LISTS.length ? { dangerAt: Date.now() } : {}), dangerTags: nextTags, dangerByFeed: counts });
     try {
-      fs.writeFileSync(dangerPath, [...danger].map(([h, k]) => `${h}\t${k}`).join('\n'));
+      const lines = [];
+      for (const l of DANGER_LISTS) for (const h of (feeds[l.id] || [])) lines.push(`${h}\t${l.kind}\t${l.id}`);
+      fs.writeFileSync(dangerPath, lines.join('\n'));
     } catch (e) { note({ tool: 'shield', error: e.message }); }
-    feedDangerToEngine();
+    feedDangerToEngine(before);
   }
 
   // The warning page stops you walking in the front door. These filters stop a
   // page you trust from quietly pulling a file off one of those hosts.
-  function feedDangerToEngine() {
+  function feedDangerToEngine(before) {
     if (!blocker || !danger.size) return;
     try {
-      blocker.updateFromDiff({ added: [...danger.keys()].map((h) => `||${h}^$all`) });
+      const removed = before ? [...before].filter((h) => !danger.has(h)).map((h) => `||${h}^$all`) : [];
+      blocker.updateFromDiff({ added: [...danger.keys()].map((h) => `||${h}^$all`), removed });
     } catch (e) { note({ tool: 'shield', error: `feed: ${e.message}` }); }
   }
 
   // bad.example matches bad.example and pay.bad.example, nothing else.
+  // Also catches zero-hour deceptive URLs (@-authority spoofing and IDN homographs).
   function verdict(url) {
+    const spoof = deceptiveUrl(url);
+    if (spoof) return spoof;
     if (!danger.size) return null;
     let host = hostOf(url);
-    if (!host) return null;
+    if (!host || LOCAL_HOST_RE.test(host)) return null;
+    if (IPV4_RE.test(host)) return danger.get(host) || null;
     while (host.includes('.')) {
       const hit = danger.get(host);
       if (hit) return hit;
@@ -345,7 +496,9 @@ function createShield({ dir, fetchImpl, log }) {
     refreshDanger: () => fetchDanger(),
     refreshAds,
     hostOf,
+    deceptiveUrl,
+    downloadThreat: (filename, urls) => downloadThreat(filename, urls, verdict),
   };
 }
 
-module.exports = { createShield, parseHosts };
+module.exports = { createShield, parseHosts, combineFeeds, deceptiveUrl, downloadThreat, decodePunycode, NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS }; // shared with the Quest build (quest/shield)

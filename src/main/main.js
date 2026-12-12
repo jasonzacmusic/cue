@@ -681,9 +681,16 @@ function sessionFor(identity) {
   });
 
   ses.on('will-download', (_e, item, fromWc) => {
-    const bad = shield && settings().warnDangerous !== false && shield.verdict(item.getURL());
+    const chain = [...(item.getURLChain?.() || []), item.getURL()].filter(Boolean);
+    const threat = shield && settings().warnDangerous !== false && shield.downloadThreat(item.getFilename(), chain);
     const forAgent = identity !== 'vanish' ? takeAgentDownload(item, fromWc) : null;
-    if (bad) { item.cancel(); if (forAgent) forAgent.fail(`Cue stopped that download: ${shield.hostOf(item.getURL())} is reported for ${bad}.`); tell(`Cue stopped a download from ${shield.hostOf(item.getURL())}. That site is reported for ${bad}.`); return; }
+    if (threat) {
+      item.cancel();
+      const message = 'Cue blocked a download. ' + threat.reason + '.';
+      if (forAgent) forAgent.fail(message);
+      tell(message);
+      return;
+    }
     // An agent's download goes to Downloads/Cue Agents, with no save dialog (cue_download).
     const dir = forAgent ? agentDownloadDir() : app.getPath('downloads');
     let name = item.getFilename(); let file = path.join(dir, name); let n = 1;
