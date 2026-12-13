@@ -113,6 +113,7 @@
     const hint = inlineFeed();
     if (parseDeoMeta(hint) && !Array.isArray(hint?.scenes)) return stereoLayout(hint) || null;
     const words = videoHints(video);
+    if (/\b(mono|2d)\b/.test(words)) return 'mono';
     if (/\b(tb|ou|over[- ]?under|top[- ]?bottom)\b/.test(words)) return 'tb';
     if (/\b(sbs|lr|rl|left[- ]?right|side[- ]?by[- ]?side)\b/.test(words)) return 'sbs';
     return null;
@@ -133,6 +134,7 @@
     const saysTb = /\b(tb|ou|over[- ]?under|top[- ]?bottom)\b/.test(words);
     const saysSbs = guessPacking(video) === 'sbs' || /\b(sbs|side[- ]?by[- ]?side|3d)\b/.test(words);
     const saysVr = says180 || says360 || saysFisheye || /\b(vr|virtual reality|immersive)\b/.test(words);
+    if (guessPacking(video) === 'mono') return saysFisheye ? 'fisheye' : says180 ? '180' : says360 ? '360' : 'flat';
     if (saysFisheye) return Math.abs(ratio - 2) < 0.25 || saysSbs ? 'fisheye-sbs' : 'fisheye';
     if (says180 && (saysTb || saysSbs || Math.abs(ratio - 2) < 0.12)) return '180-sbs';
     if (says180) return '180';
@@ -148,7 +150,7 @@
   .cue-vr-pill{position:fixed;z-index:2147483646;display:flex;gap:6px;padding:6px;border-radius:999px;
     background:rgba(10,14,22,.86);backdrop-filter:blur(8px);font:600 15px/1 system-ui,sans-serif;
     box-shadow:0 4px 18px rgba(0,0,0,.45);transition:opacity .2s}
-  .cue-vr-pill button,.cue-vr-bar button,.cue-vr-drawer button{all:unset;cursor:pointer;color:#e8eefc;padding:9px 14px;
+  .cue-vr-pill button,.cue-vr-bar button,.cue-vr-drawer button{all:unset;cursor:pointer;color:#e8eefc;padding:12px 15px;min-height:20px;text-align:center;
     border-radius:999px;background:rgba(255,255,255,.09);font:600 14px/1 system-ui,sans-serif;white-space:nowrap}
   .cue-vr-pill button:hover,.cue-vr-bar button:hover,.cue-vr-drawer button:hover{background:rgba(255,255,255,.22)}
   .cue-vr-pill button[data-on],.cue-vr-bar button[data-on],.cue-vr-drawer button[data-on]{background:#2f7cf6;color:#fff}
@@ -158,7 +160,7 @@
   .cue-vr-stage canvas{flex:1;width:100%;min-height:0;touch-action:none;cursor:grab}
   .cue-vr-stage canvas[data-picking]{cursor:crosshair}
   .cue-vr-stage canvas:active{cursor:grabbing}
-  .cue-vr-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;padding:8px 10px;
+  .cue-vr-bar{max-height:38vh;overflow:auto;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;padding:8px 10px;
     background:rgba(10,14,22,.94);border-top:1px solid rgba(255,255,255,.08)}
   .cue-vr-drawer{display:none;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:center;padding:10px 14px;
     background:rgba(14,19,30,.96);border-top:1px solid rgba(255,255,255,.1);color:#dce4f7;font:500 13px/1.2 system-ui,sans-serif}
@@ -531,6 +533,9 @@
       view.packing = ['mono', 'sbs', 'tb'][(stereoPacking() + 1) % 3];
       mark();
     });
+    const formatDrawer = document.createElement('div');
+    formatDrawer.className = 'cue-vr-drawer';
+    const formatButton = button('Format', () => setDrawer(formatDrawer, formatButton));
     const shapeButtons = SHAPES.map((shape) => {
       const b = button(shape.label, () => {
         view.shape = shape.id;
@@ -640,8 +645,8 @@
     // Drawer toggles (only 1 drawer open at a time so video stays huge)
     let openDrawer = null;
     const setDrawer = (which, btn) => {
-      [opticsDrawer, mrDrawer, toolsDrawer, playlist].forEach((d) => { d.dataset.open = '0'; });
-      [btnOptics, btnMr, btnTools, btnPlaylist].forEach((b) => { delete b.dataset.on; });
+      [formatDrawer, opticsDrawer, mrDrawer, toolsDrawer, playlist].forEach((d) => { d.dataset.open = '0'; });
+      [formatButton, btnOptics, btnMr, btnTools, btnPlaylist].forEach((b) => { delete b.dataset.on; });
       if (openDrawer === which) { openDrawer = null; return; }
       openDrawer = which;
       which.dataset.open = '1';
@@ -657,6 +662,7 @@
 
     // Optics Drawer (HereSphere-inspired comfort & optical calibration)
     const slPitch = slider('Tilt', -80, 80, 1, 0, (deg) => { view.pitch = (deg * Math.PI) / 180; view.lyingDown = false; syncLyingBtn(); });
+    const slHeight = slider('Screen height', -80, 80, 1, 0, (v) => { view.panY = v / 100; });
     const slLens = slider('Lens', 0.75, 1.30, 0.01, 1.0, (v) => { view.lensScale = v; });
     const slBarrel = slider('Barrel', -0.25, 0.3, 0.01, 0, (v) => { view.barrel = v; });
     const slIpd = slider('IPD scale', 0.5, 1.5, 0.02, 1, (v) => { view.ipd = v; });
@@ -681,7 +687,7 @@
       btnAuto.toggleAttribute('data-on', view.auto);
       view.autoShift = 0;
     });
-    opticsDrawer.append(btnLying, btnEyeSwap, btnAuto, slPitch, slLens, slBarrel, slIpd, slShift, slBright, slContrast, slSat);
+    opticsDrawer.append(btnLying, btnEyeSwap, btnAuto, slPitch, slHeight, slLens, slBarrel, slIpd, slShift, slBright, slContrast, slSat);
 
     // MR Chroma-Key Drawer (DeoVR-inspired passthrough masking)
     const selectKey = (mode) => {
@@ -907,12 +913,12 @@
       view.yaw = 0; view.pitch = 0; view.zoom = 1; view.panX = 0; view.panY = 0; view.fov = 1.55;
       view.lensScale = 1.0; view.barrel = 0; view.ipd = 1; view.stereoShift = 0; view.autoShift = 0; view.brightness = 1.0; view.contrast = 1.0; view.saturation = 1.0;
       view.lyingDown = false; syncLyingBtn();
-      slBarrel.__set(0); slIpd.__set(1); slPitch.__set(0); slLens.__set(1.0); slShift.__set(0); slBright.__set(1.0); slContrast.__set(1.0); slSat.__set(1.0);
+      slBarrel.__set(0); slIpd.__set(1); slPitch.__set(0); slHeight.__set(0); slLens.__set(1.0); slShift.__set(0); slBright.__set(1.0); slContrast.__set(1.0); slSat.__set(1.0);
     };
 
+    formatDrawer.append(...shapeButtons, packingButton);
     bar.append(
-      button('Watch VR', watchVr), quality, packingButton, sep(),
-      ...shapeButtons, sep(),
+      button('Watch VR', watchVr), formatButton, quality, sep(),
       button('\u2212', () => zoomBy(1 / 1.15)), button('+', () => zoomBy(1.15)),
       button('Centre', resetAll),
       sep(), btnOptics, btnMr, btnTools, btnPlaylist, btnNative,
@@ -923,11 +929,13 @@
       button('✕ Close', () => close()),
     );
     function mark() {
+      const format = SHAPES.find((entry) => entry.id === view.shape)?.label || 'Flat';
+      formatButton.textContent = format.replace(' 3D', '') + ' · ' + ['Mono', 'SBS', 'TB'][stereoPacking()];
       packingButton.textContent = ['Eyes · Mono', 'Eyes · SBS', 'Eyes · Top/bottom'][stereoPacking()];
       shapeButtons.forEach((b) => { if (b.dataset.shape === view.shape) b.dataset.on = ''; else delete b.dataset.on; });
     }
     mark();
-    stage.append(canvas, note, opticsDrawer, mrDrawer, toolsDrawer, playlist, bar);
+    stage.append(canvas, note, formatDrawer, opticsDrawer, mrDrawer, toolsDrawer, playlist, bar);
     shadow.appendChild(stage);
     document.documentElement.appendChild(host);
     if (startWithPlaylist) setDrawer(playlist, btnPlaylist);
@@ -1079,9 +1087,10 @@
     function upload() {
       if (video.readyState < 2 || !video.videoWidth || gl.isContextLost()) return false;
       const source = video.currentSrc;
-      if (failedSource?.video === video && failedSource.src === source) return false;
+      if (failedSource?.video === video && failedSource.src === source &&
+          (!failedSource.width || (failedSource.width === video.videoWidth && failedSource.height === video.videoHeight))) return false;
       if (video.videoWidth * video.videoHeight > 16777216) {
-        failedSource = { video, src: source };
+        failedSource = { video, src: source, width: video.videoWidth, height: video.videoHeight };
         say('Use Native VR for high-resolution direct video, or lower the site resolution for this canvas.');
         return false;
       }
@@ -1119,7 +1128,7 @@
       if (pose && center) {
         const p = pose.position;
         gl.uniform3f(where.eyePosition,
-          center.x + (p.x - center.x) * view.ipd, center.y + (p.y - center.y) * view.ipd, center.z + (p.z - center.z) * view.ipd);
+          (p.x - center.x) * view.ipd, (p.y - center.y) * view.ipd, (p.z - center.z) * view.ipd);
       }
       gl.uniform1f(where.yaw, view.yaw);
       gl.uniform1f(where.pitch, view.pitch);
@@ -1180,7 +1189,7 @@
     function draw(now) {
       if (closed || xrSession) return;
       frame = requestAnimationFrame(draw);
-      if (native) return;
+      if (native || entering) return;
       if (gl.isContextLost()) return;
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.max(1, Math.round(canvas.clientWidth * ratio));
@@ -1238,6 +1247,7 @@
         session.updateRenderState({ baseLayer: layer });
         const reference = await session.requestReferenceSpace('local');
         if (closed || xrSession !== session) return;
+        let recenter = true;
         const stickClicks = new WeakMap();
         const drawXr = (now, xrFrame) => {
           if (closed || xrSession !== session) return;
@@ -1253,6 +1263,11 @@
         const drawEyes = (now, xrFrame) => {
           const pose = xrFrame.getViewerPose(reference);
           if (!pose) return;
+          if (recenter) {
+            const rotation = pose.transform.matrix;
+            view.yaw = Math.atan2(-rotation[8], rotation[10]);
+            recenter = false;
+          }
           if (!session.domOverlayState) {
             for (const input of session.inputSources) {
               const axes = input.gamepad?.axes;
@@ -1261,8 +1276,12 @@
               const click = input.gamepad.mapping === 'xr-standard' && !!input.gamepad.buttons[3]?.pressed;
               const wasClick = stickClicks.get(input);
               stickClicks.set(input, click);
+              if (click && !wasClick) {
+                recenter = true;
+                view.panY = view.panX = view.pitch = 0;
+              }
               if (input.handedness === 'left') {
-                if (click && !wasClick) view.eyeSwap = 1 - view.eyeSwap;
+
                 if (Math.abs(x) > 0.2) view.stereoShift = Math.max(-0.08, Math.min(0.08, view.stereoShift + x * 0.0004));
                 if (Math.abs(y) > 0.2) view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch - y * 0.01));
               } else {
@@ -1313,7 +1332,7 @@
       }
       clearSource();
       if (shadow.fullscreenElement === stage) document.exitFullscreen().catch(() => {});
-      if (gl) {
+      if (gl && !gl.isContextLost()) {
         gl.deleteTexture(texture || null);
         gl.deleteTexture(sampleTexture || null);
         gl.deleteFramebuffer(sampleTarget || null);

@@ -1,4 +1,4 @@
-From 1ed52242212e13a1846728543270d5ea21259669 Mon Sep 17 00:00:00 2001
+From 11daada24bd851bfd4f39b72b3837fecedcf9667 Mon Sep 17 00:00:00 2001
 From: Cue <cue@localhost>
 Date: Sun, 13 Dec 2026 13:31:13 +0530
 Subject: [PATCH] Cue Quest 0.7.0: focused windows, finger keyboard, safer
@@ -8,18 +8,22 @@ Subject: [PATCH] Cue Quest 0.7.0: focused windows, finger keyboard, safer
  app/build.gradle                              |   3 +-
  .../com/igalia/wolvic/VRBrowserActivity.java  |  30 ++-
  .../wolvic/browser/CueCinemaPlayer.java       |  11 +-
+ .../com/igalia/wolvic/browser/HistoryStore.kt |   6 +-
  .../browser/persistence/WindowState.java      |   1 +
- .../wolvic/ui/widgets/KeyboardWidget.java     |  46 +++-
+ .../wolvic/ui/widgets/KeyboardWidget.java     |  54 +++-
  .../ui/widgets/NavigationBarWidget.java       |  20 +-
- .../wolvic/ui/widgets/TopBarWidget.java       | 119 ++++++-----
+ .../igalia/wolvic/ui/widgets/TabsWidget.java  |  15 +-
+ .../wolvic/ui/widgets/TopBarWidget.java       | 220 +++++++++++-----
  .../wolvic/ui/widgets/WindowWidget.java       |  18 ++
- .../com/igalia/wolvic/ui/widgets/Windows.java | 196 ++++++++++++++----
- app/src/main/cpp/BrowserWorld.cpp             | 107 ++++++++--
- app/src/main/cpp/CueCinemaSurface.cpp         |   7 +-
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 240 ++++++++++++++----
+ .../dialogs/ClearHistoryDialogWidget.java     |   1 +
+ app/src/main/cpp/BrowserWorld.cpp             | 125 +++++++--
+ app/src/main/cpp/CueCinemaSurface.cpp         |  15 +-
+ app/src/main/cpp/CueCinemaSurface.h           |   1 +
  app/src/main/cpp/VRVideo.cpp                  |  22 +-
  app/src/main/res/values/non_L10n.xml          |   4 +-
  app/src/main/res/values/options_values.xml    |   4 +-
- 14 files changed, 455 insertions(+), 133 deletions(-)
+ 18 files changed, 620 insertions(+), 170 deletions(-)
 
 diff --git a/app/build.gradle b/app/build.gradle
 index be519f8..ceef519 100644
@@ -164,6 +168,30 @@ index de5f2c2..0d46e5c 100644
          closed = true;
          client.dispatcher().cancelAll();
          player.clearVideoSurface(surface);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/HistoryStore.kt b/app/src/common/shared/com/igalia/wolvic/browser/HistoryStore.kt
+index 25a7a89..790957a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/HistoryStore.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/HistoryStore.kt
+@@ -114,7 +114,8 @@ class HistoryStore constructor(val context: Context) {
+     }
+ 
+     fun recordVisit(aURL: String, pageVisit: PageVisit) = GlobalScope.future {
+-        if(BLOCK_LIST.stream().noneMatch {
++        if (androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
++                .getBoolean("cue_save_visits", true) && BLOCK_LIST.stream().noneMatch {
+                     aURL.startsWith(it)
+                 }) {
+             storage.recordVisit(aURL, pageVisit)
+@@ -123,7 +124,8 @@ class HistoryStore constructor(val context: Context) {
+     }
+ 
+     fun recordObservation(aURL: String, observation: PageObservation) = GlobalScope.future {
+-        if(BLOCK_LIST.stream().noneMatch {
++        if (androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
++                .getBoolean("cue_save_visits", true) && BLOCK_LIST.stream().noneMatch {
+                     aURL.startsWith(it)
+                 }) {
+             storage.recordObservation(aURL, observation)
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowState.java b/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowState.java
 index 53de748..35f3e4a 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowState.java
@@ -177,7 +205,7 @@ index 53de748..35f3e4a 100644
  
      // NOTE: Enum values may be null when deserialized by GSON.
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
-index 000a9df..51773d0 100644
+index 000a9df..1e1205e 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
 @@ -128,6 +128,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
@@ -189,7 +217,27 @@ index 000a9df..51773d0 100644
      private float mCueWidth = 1.0f;
      private float mCueDrop = 0.26f;   // metres below the line of sight
      private float mCueDistance = 0.42f; // metres in front of the eyes
-@@ -462,6 +464,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -213,6 +215,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private boolean isInsideAnyControlButton(int x, int y) {
+         return (mCloseKeyboardButton.getVisibility() == VISIBLE &&
+                 ViewUtils.isInsideView(mCloseKeyboardButton, x, y)) ||
++                (mCueTypingPreview != null && mCueTypingPreview.getVisibility() == VISIBLE &&
++                        ViewUtils.isInsideView(mCueTypingPreview, x, y)) ||
+                 (mKeyboardMoveBar.getVisibility() == VISIBLE &&
+                         ViewUtils.isInsideView(mKeyboardMoveBar, x, y)) ||
+                 (mKeyboardVoiceButton.getVisibility() == VISIBLE &&
+@@ -393,6 +397,10 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mCueQuickTypeScroll = findViewById(R.id.cueQuickTypeScroll);
+         mCueQuickTypeRow = findViewById(R.id.cueQuickTypeRow);
+         mCueTypingPreview = findViewById(R.id.cueTypingPreview);
++        // The preview occupies the same row as the original grab bar.
++        mCueTypingPreview.setOnTouchListener(new MoveTouchListener());
++        mCueTypingPreview.setContentDescription("Drag to move keyboard");
++        mCueTypingPreview.setClickable(true);
+         loadCueKeyboardPrefs();
+         populateCueQuickTypeBar();
+         mKeyWidth = getResources().getDimensionPixelSize(R.dimen.keyboard_key_width);
+@@ -462,6 +470,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
      private void loadCueKeyboardPrefs() {
          android.content.SharedPreferences p = getContext().getSharedPreferences(CUE_KB_PREFS, Context.MODE_PRIVATE);
          mCueNear = p.getBoolean("near", true);
@@ -198,7 +246,7 @@ index 000a9df..51773d0 100644
          mCueSize = p.getFloat("size", mCueSize);
          mCueWidth = p.getFloat("width", mCueWidth);
          mCueDrop = p.getFloat("drop", mCueDrop);
-@@ -474,6 +478,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -474,6 +484,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
      private void saveCueKeyboardPrefs() {
          getContext().getSharedPreferences(CUE_KB_PREFS, Context.MODE_PRIVATE).edit()
                  .putBoolean("near", mCueNear)
@@ -207,7 +255,7 @@ index 000a9df..51773d0 100644
                  .putFloat("size", mCueSize)
                  .putFloat("width", mCueWidth)
                  .putFloat("drop", mCueDrop)
-@@ -507,7 +513,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -507,7 +519,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
              pl.anchorY = 0.5f;
              pl.horizontalOffset = 0.0f;
              pl.verticalOffset = 0.0f;
@@ -216,7 +264,7 @@ index 000a9df..51773d0 100644
              pl.translationY = WidgetPlacement.unitFromMeters(-mCueDrop);
              pl.translationZ = WidgetPlacement.unitFromMeters(-mCueDistance);
              pl.rotationAxisX = 1.0f;
-@@ -542,8 +548,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -542,8 +554,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
              pl.rotation = (float) Math.toRadians(WidgetPlacement.floatDimension(context, R.dimen.keyboard_world_rotation));
          }
          if (mKeyboardMoveBar != null) {
@@ -226,7 +274,7 @@ index 000a9df..51773d0 100644
          }
          if (mCueTypingPreview != null) {
              // Near me, the page you are typing into is far away: show the words on the keyboard.
-@@ -552,6 +557,24 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -552,6 +563,24 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
          }
      }
  
@@ -251,7 +299,16 @@ index 000a9df..51773d0 100644
      private void cueAnchorToHead() {
          if (mCueNear && getContext() instanceof com.igalia.wolvic.VRBrowserActivity) {
              ((com.igalia.wolvic.VRBrowserActivity) getContext()).cueAnchorKeyboard();
-@@ -1631,6 +1654,20 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -1596,7 +1625,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             shown = "\u2026" + shown.substring(shown.length() - 64);
+         }
+         if (shown.isEmpty()) {
+-            mCueTypingPreview.setText("Your typing shows here");
++            mCueTypingPreview.setText("✥  Drag to move keyboard");
+             mCueTypingPreview.setAlpha(0.55f);
+         } else {
+             mCueTypingPreview.setText(shown + "\u258F");
+@@ -1631,6 +1660,20 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
              return;
          }
  
@@ -272,7 +329,7 @@ index 000a9df..51773d0 100644
          // 0. Fit: make the keyboard bigger, smaller, wider, move it, tilt it
          mCueQuickTypeRow.addView(makeCueChip(
                  "⚙ Fit", Color.parseColor("#E6B45309"), Color.parseColor("#99FBBF24"), v -> {
-@@ -1734,10 +1771,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -1734,10 +1777,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
                  populateCueQuickTypeBar();
              }));
              mCueQuickTypeRow.addView(makeCueChip("◎ Here", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"),
@@ -330,31 +387,139 @@ index a832289..6b7138b 100644
          }
  
          mAttachedWindow.setVisible(false);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+index 33d481a..59d194b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+@@ -270,19 +270,8 @@ public class TabsWidget extends UIDialog {
+                         closed.add(aSender.getSession());
+                         mTabDelegate.onTabsClose(closed);
+                     }
+-                    if (mTabs.size() > 1) {
+-                        ArrayList<Session> latestTabs = SessionStore.get().getSortedSessions(mPrivateMode);
+-                        if (latestTabs.size() != (mTabs.size() - 1) && latestTabs.size() > 0) {
+-                            aSender.attachToSession(latestTabs.get(0), mBitmapCache);
+-                            return;
+-                        }
+-                        mTabs.remove(holder.getBindingAdapterPosition() - 1);
+-                        mAdapter.notifyItemRemoved(holder.getBindingAdapterPosition());
+-                        updateTabCounter();
+-
+-                    } else {
+-                        onDismiss();
+-                    }
++                    // The close is asynchronous. Rebind from the actual sessions on next open.
++                    onDismiss();
+                 }
+ 
+                 @Override
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
-index 1f9a9dc..7317f79 100644
+index 1f9a9dc..23a8773 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
-@@ -320,21 +320,27 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
-         mFocusedRow.addView(mWindowsRow);
-         mFocusedRow.addView(mMainRow);
+@@ -97,6 +97,10 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private TextPromptWidget mSearchPrompt;
+     private boolean mRenderedPrivate;
+     private boolean mMoreOpen = false;
++    private boolean cueQuickOpen;
++    private LinearLayout cueSound, cueLibrary;
++    private TextView cueHistory, cueAudio;
++    private final java.util.Map<View, HorizontalScrollView> cueRows = new java.util.HashMap<>();
+     private boolean mWindowsOpen = false;
+     private LinearLayout mWindowsSwitcherRow;
+     private LinearLayout mWindowsRow;
+@@ -287,7 +291,18 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         return null;
+     }
  
++    private void cueAttachRow(LinearLayout row) {
++        HorizontalScrollView scroll = new HorizontalScrollView(getContext());
++        scroll.setFillViewport(true);
++        scroll.addView(row, new HorizontalScrollView.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, dp(ROW_HEIGHT_DP)));
++        mFocusedRow.addView(scroll, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.MATCH_PARENT, dp(ROW_HEIGHT_DP)));
++        cueRows.put(row, scroll);
++    }
++
+     private void updateUI() {
++        cueRows.clear();
+         removeAllViews();
+         mRenderedFocusedMode = null;
+ 
+@@ -314,30 +329,77 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mTabActions = makeRow();
+         mTabActionScroller.addView(mTabActions);
+         mFocusedRow.addView(mTabActionScroller);
+-        mFocusedRow.addView(mMoreRowViews);
+-        mFocusedRow.addView(mMoreRowLayout);
+-        mFocusedRow.addView(mWindowsSwitcherRow);
+-        mFocusedRow.addView(mWindowsRow);
+-        mFocusedRow.addView(mMainRow);
+-
 -        // Main row: effortless tab-to-tab, window-to-window, and clear single-window close.
 -        mMainRow.addView(makePill("◀", STYLE_NEUTRAL, 5.5f, () -> {
-+        mMainRow.addView(makePill("＋ Tab", STYLE_ACTIVE_BLUE, 6f, () -> {
++        cueSound = makeRow();
++        cueLibrary = makeRow();
++        cueAttachRow(cueSound);
++        cueAttachRow(cueLibrary);
++        cueAudio = makePill("Sound", STYLE_NEUTRAL, 5f, this::cueUpdateAudio);
++        cueSound.addView(cueAudio);
++        cueSound.addView(makePill("−", STYLE_NEUTRAL, 5f, () -> cueVolume(-1)));
++        cueSound.addView(makePill("+", STYLE_NEUTRAL, 5f, () -> cueVolume(1)));
++        cueSound.addView(makePill("Bluetooth", STYLE_ACTIVE_BLUE, 6f,
++                () -> cuePanel(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)));
++        cueSound.addView(makePill("Wi-Fi", STYLE_NEUTRAL, 6f,
++                () -> cuePanel(android.provider.Settings.ACTION_WIFI_SETTINGS)));
++        cueSound.addView(makePill("Mute / unmute", STYLE_NEUTRAL, 6f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueToggleMuteAll();
++        }));
++        cueSound.addView(makePill("Controls", STYLE_NEUTRAL, 6f, this::showControlsGuide));
++        cueLibrary.addView(makePill("Bookmarks", STYLE_NEUTRAL, 6f, () -> {
              Windows w = getWindowsManager();
 -            if (w != null) w.selectNextTab(-1);
-+            if (w != null) w.cueNewTab(false);
++            if (w != null && !w.isInPrivateMode()) w.onBookmarksClicked();
          }));
 -        mMainRow.addView(makePill("▶", STYLE_NEUTRAL, 5.5f, () -> {
-+        mMainRow.addView(makePill("＋ Vanish", STYLE_ACTIVE_AMBER, 6f, () -> {
++        cueLibrary.addView(makePill("Downloads", STYLE_NEUTRAL, 6f, () -> {
              Windows w = getWindowsManager();
 -            if (w != null) w.selectNextTab(1);
-+            if (w != null) w.cueNewTab(true);
++            if (w != null && !w.isInPrivateMode()) w.onDownloadsClicked();
          }));
 -        mMainRow.addView(makePill("＋ Tab", STYLE_ACTIVE_BLUE, 7f, () -> {
--            Windows w = getWindowsManager();
++        cueHistory = makePill("History", STYLE_NEUTRAL, 6f, () -> {
+             Windows w = getWindowsManager();
 -            if (w != null && w.getFocusedWindow() != null) {
 -                w.addTab(w.getFocusedWindow(), null);
++            if (w != null && !w.isInPrivateMode()) {
++                w.cueToggleHistory();
++                refreshCockpitState();
+             }
++        });
++        cueLibrary.addView(cueHistory);
++        cueLibrary.addView(makePill("Remove history", STYLE_NEUTRAL, 6f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null && !w.isInPrivateMode()) w.cueRemoveHistory();
++        }));
++        cueLibrary.addView(makePill("Cookies & privacy", STYLE_NEUTRAL, 6f, () -> {
++            if (mWidgetManager.getTray() != null) mWidgetManager.getTray().showSettingsDialog(
++                    com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType.PRIVACY);
+         }));
++        cueAttachRow(mMoreRowViews);
++        cueAttachRow(mMoreRowLayout);
++        cueAttachRow(mWindowsSwitcherRow);
++        cueAttachRow(mWindowsRow);
++        cueAttachRow(mMainRow);
++
++        mMainRow.addView(makePill("＋ Tab", STYLE_ACTIVE_BLUE, 6f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueNewTab(false);
++        }));
++        mMainRow.addView(makePill("＋ Vanish", STYLE_ACTIVE_AMBER, 6f, () -> {
++            Windows w = getWindowsManager();
++            if (w != null) w.cueNewTab(true);
++        }));
 +        TextView move = makePill("✥ Move", STYLE_NEUTRAL, 6f, () -> {});
 +        move.setOnTouchListener((v, e) -> {
 +            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && mAttachedWindow != null) {
@@ -364,15 +529,18 @@ index 1f9a9dc..7317f79 100644
 +            } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP ||
 +                       e.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
 +                mWidgetManager.finishWidgetMove();
-             }
--        }));
++            }
 +            return true;
 +        });
 +        mMainRow.addView(move);
          mBtnWindows = makePill("🗂 Windows", STYLE_NEUTRAL, 8f, () -> {
              mWindowsOpen = !mWindowsOpen;
-             if (mWindowsOpen) mMoreOpen = false;
-@@ -360,7 +366,8 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+-            if (mWindowsOpen) mMoreOpen = false;
++            if (mWindowsOpen) mMoreOpen = cueQuickOpen = false;
+             mTabQuery = "";
+             mRenderedFocusedMode = null;
+             refreshCockpitState();
+@@ -360,23 +422,24 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
              Windows w = getWindowsManager();
              if (w != null) w.toggleFollowMe();
          });
@@ -381,8 +549,11 @@ index 1f9a9dc..7317f79 100644
 +        mMoreRowViews.addView(mBtnFollow);
          mBtnMore = makePill("☰ More", STYLE_NEUTRAL, 7f, () -> {
              mMoreOpen = !mMoreOpen;
-             if (mMoreOpen) mWindowsOpen = false;
-@@ -370,13 +377,13 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+-            if (mMoreOpen) mWindowsOpen = false;
++            if (mMoreOpen) mWindowsOpen = cueQuickOpen = false;
+             mRenderedFocusedMode = null;
+             refreshCockpitState();
+         });
          mMainRow.addView(mBtnMore);
          mBtnEndVanish = makePill("End Vanish", STYLE_DANGER, 7.5f, () -> {
              Windows w = getWindowsManager();
@@ -399,7 +570,7 @@ index 1f9a9dc..7317f79 100644
  
          // Windows & Vanish actions row: create, pop out, reopen closed, keep only this, close all, Vanish.
          mWindowsRow.addView(makePill("＋ Window", STYLE_ACTIVE_BLUE, 6.5f, () -> {
-@@ -408,7 +415,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -408,7 +471,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
          });
          mWindowsRow.addView(mBtnCloseAllWindows);
          mWindowsRow.addView(makeDivider());
@@ -408,7 +579,7 @@ index 1f9a9dc..7317f79 100644
              Windows w = getWindowsManager();
              if (w != null) w.cueNewVanishWindow();
              cueRefreshSoon();
-@@ -422,7 +429,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -422,7 +485,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
          mWindowsRow.addView(mBtnVanishShowHide);
          mBtnEndVanishAll = makePill("End Vanish", STYLE_DANGER, 6.5f, () -> {
              Windows w = getWindowsManager();
@@ -417,11 +588,28 @@ index 1f9a9dc..7317f79 100644
              cueRefreshSoon();
          });
          mWindowsRow.addView(mBtnEndVanishAll);
-@@ -578,42 +585,48 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -578,42 +641,60 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
          refreshCockpitState();
      }
  
 +    private void cueDevices() {
++        cueQuickOpen = !cueQuickOpen;
++        mMoreOpen = mWindowsOpen = false;
++        mRenderedFocusedMode = null;
++        refreshCockpitState();
++    }
++
++    private void cueVolume(int direction) {
++        android.media.AudioManager audio = (android.media.AudioManager)getContext().getSystemService(Context.AUDIO_SERVICE);
++        try {
++            if (audio != null) audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, direction, 0);
++        } catch (SecurityException denied) {
++            if (mAttachedWindow != null) mAttachedWindow.showAlert("Sound", "Use the headset volume buttons.", null);
++        }
++        cueUpdateAudio();
++    }
++
++    private void cueUpdateAudio() {
 +        if (mAttachedWindow == null) return;
 +        android.media.AudioManager audio = (android.media.AudioManager)getContext().getSystemService(Context.AUDIO_SERVICE);
 +        String output = "Quest audio";
@@ -429,19 +617,14 @@ index 1f9a9dc..7317f79 100644
 +            for (android.media.AudioDeviceInfo info : audio.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
 +                if (info.getType() == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
 +                        info.getType() == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) {
-+                    output = "Bluetooth available · " + info.getProductName();
++                    output = "Bluetooth · " + info.getProductName();
 +                    break;
 +                }
 +            }
 +            output += "   •   Volume " + audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
 +                    + " / " + audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
 +        }
-+        mAttachedWindow.showConfirmPrompt("Devices", output +
-+                "\nChoose AirPods or another device in the Quest Bluetooth panel. Return to Cue with Back.",
-+                new String[]{"Wi-Fi", "Bluetooth"}, (index, checked) -> {
-+                    if (index == 0 || index == 1) cuePanel(index == 1 ?
-+                            android.provider.Settings.ACTION_BLUETOOTH_SETTINGS : android.provider.Settings.ACTION_WIFI_SETTINGS);
-+                });
++        cueAudio.setText(output);
 +    }
 +
 +    private void cuePanel(String action) {
@@ -496,7 +679,7 @@ index 1f9a9dc..7317f79 100644
          target.showAlert("Cue Quest Controls & Gestures", guide, null);
      }
  
-@@ -653,6 +666,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -653,6 +734,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
  
      private void refreshTabActions(Windows windows) {
          mTabActions.removeAllViews();
@@ -504,7 +687,54 @@ index 1f9a9dc..7317f79 100644
          if (mTabQuery.isEmpty()) {
              mTabActions.addView(makePill("Move tab to Left", STYLE_NEUTRAL, 6.5f,
                      () -> windows.cueMoveTab(Windows.WindowPlacement.LEFT)));
-@@ -743,9 +757,9 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -696,6 +778,10 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+                 mSearchPrompt = null;
+             }
+         }
++        if (cueQuickOpen && (!isFocused || mRenderedPrivate != isVanish)) {
++            cueQuickOpen = false;
++            mRenderedFocusedMode = null;
++        }
+         mRenderedPrivate = isVanish;
+         mRootShell.setBackground(makeShellDrawable(isVanish));
+ 
+@@ -704,16 +790,19 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+             mFocusedRow.setVisibility(isFocused ? View.VISIBLE : View.GONE);
+             mWingRow.setVisibility(isFocused ? View.GONE : View.VISIBLE);
+ 
+-            mMoreRowViews.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
+-            mMoreRowLayout.setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
+-            mWindowsSwitcherRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+-            mWindowsRow.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
++            cueRows.get(cueSound).setVisibility(cueQuickOpen ? View.VISIBLE : View.GONE);
++            cueRows.get(cueLibrary).setVisibility(cueQuickOpen && !isVanish ? View.VISIBLE : View.GONE);
++            cueRows.get(mMoreRowViews).setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
++            cueRows.get(mMoreRowLayout).setVisibility(mMoreOpen ? View.VISIBLE : View.GONE);
++            cueRows.get(mWindowsSwitcherRow).setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
++            cueRows.get(mWindowsRow).setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+             mTabActionScroller.setVisibility(mWindowsOpen ? View.VISIBLE : View.GONE);
+             mBtnMore.setText(mMoreOpen ? "▾ Less" : "☰ More");
+             stylePill(mBtnMore, mMoreOpen ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+             mWidgetPlacement.width = isFocused ? FOCUSED_WIDTH_DP : WING_WIDTH_DP;
+             mWidgetPlacement.height = isFocused
+-                    ? (mMoreOpen ? FOCUSED_MORE_HEIGHT_DP : (mWindowsOpen ? FOCUSED_WINDOWS_HEIGHT_DP : FOCUSED_HEIGHT_DP))
++                    ? cueQuickOpen ? (isVanish ? ROW_HEIGHT_DP * 2 + 12 : FOCUSED_MORE_HEIGHT_DP)
++                    : (mMoreOpen ? FOCUSED_MORE_HEIGHT_DP : (mWindowsOpen ? FOCUSED_WINDOWS_HEIGHT_DP : FOCUSED_HEIGHT_DP))
+                     : WING_HEIGHT_DP;
+             mWidgetPlacement.worldWidth = mWidgetPlacement.width * WidgetPlacement.worldToDpRatio(getContext());
+             if (mWidgetAdded) {
+@@ -724,6 +813,10 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         if (windows == null) return;
+ 
+         if (isFocused) {
++            if (cueQuickOpen) {
++                cueUpdateAudio();
++                cueHistory.setText(windows.cueHistoryOn() ? "History on" : "History off");
++            }
+             int activeMode = windows.getCurrentViewMode();
+             for (int i = 0; i < 5; i++) {
+                 stylePill(mViewModeBtns[i], (activeMode == i + 1) ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL);
+@@ -743,9 +836,9 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
              boolean anyWingVisible = (windows.hasLeftWing() && !windows.isLeftWingHidden())
                      || (windows.hasRightWing() && !windows.isRightWingHidden());
              boolean anyWing = windows.hasLeftWing() || windows.hasRightWing();
@@ -517,7 +747,7 @@ index 1f9a9dc..7317f79 100644
  
              if (!windows.hasRightWing()) {
                  mBtnRightWing.setText("+Right");
-@@ -792,7 +806,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -792,7 +885,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
              mBtnCloseFocused.setVisibility(View.VISIBLE);
  
              int winCount = windows.getCurrentWindows().size();
@@ -526,7 +756,7 @@ index 1f9a9dc..7317f79 100644
              mBtnKeepOnlyThis.setVisibility(winCount > 1 ? View.VISIBLE : View.GONE);
              mBtnCloseAllWindows.setVisibility((winCount > 1 || isVanish) ? View.VISIBLE : View.GONE);
              int closedCount = windows.getClosedTabCount();
-@@ -809,7 +823,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -809,7 +902,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
                  for (WindowWidget win : windows.getWindowsOrderedLeftToRight()) {
                      boolean active = (win == windows.getFocusedWindow());
                      String slot = windows.getWindowSlotLabel(win);
@@ -535,7 +765,7 @@ index 1f9a9dc..7317f79 100644
                      final WindowWidget targetWin = win;
                      mWindowsSwitcherRow.addView(makePill(label, active ? STYLE_ACTIVE_BLUE : STYLE_NEUTRAL, 6.5f, () -> {
                          Windows w = getWindowsManager();
-@@ -827,7 +841,8 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+@@ -827,7 +920,8 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
                      : "🕶 Vanish (" + windows.getVanishWindowCount() + ")");
              stylePill(mBtnVanishShowHide, isVanish ? STYLE_NEUTRAL : STYLE_ACTIVE_AMBER);
              mBtnEndVanishAll.setVisibility(anyVanish ? View.VISIBLE : View.GONE);
@@ -582,9 +812,18 @@ index 1010532..d4aca19 100644
          if (mWindowPlacement != Windows.WindowPlacement.FRONT)
              return;
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
-index 9385f09..2cff77c 100644
+index 9385f09..b11c90a 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -236,7 +236,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     private WindowsState createWindowsState() {
+         WindowsState state = new WindowsState();
+         state.privateMode = false; // Cue: never record that Vanish was in use
+-        if (mFocusedWindow != null) {
++        if (mFocusedWindow != null && !mPrivateMode) {
+             state.focusedWindowPlacement = mFocusedWindow.isFullScreen() ? mFocusedWindow.getWindowPlacementBeforeFullscreen() : mFocusedWindow.getWindowPlacement();
+         } else {
+             state.focusedWindowPlacement = WindowPlacement.FRONT;
 @@ -286,6 +286,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
          state.textureWidth = widgetPlacement.width;
          state.textureHeight = widgetPlacement.height;
@@ -697,7 +936,58 @@ index 9385f09..2cff77c 100644
      public void cueNewVanishTab() {
          if (!mPrivateMode) {
              boolean existed = !mPrivateWindows.isEmpty();
-@@ -1017,8 +1079,14 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -920,7 +982,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     // ---- Cue 0.4.0: Pro Tabs vs. Windows Lifecycle (Switcher, Pop-out, Keep-Only-This, Close All, Reopen Closed)
+ 
+     private void recordClosedSession(@Nullable Session session, boolean wasWindow) {
+-        if (session == null || session.isPrivateMode()) return;
++        if (!cueHistoryOn() || session == null || session.isPrivateMode()) return;
+         String uri = session.getCurrentUri();
+         if (uri == null || uri.isEmpty() || UrlUtils.isAboutPage(uri) || UrlUtils.isBlankUri(mContext, uri)) return;
+         String title = session.getCurrentTitle();
+@@ -931,6 +993,41 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+     }
+ 
++    public boolean cueHistoryOn() {
++        return mPrefs.getBoolean("cue_save_visits", true);
++    }
++
++    public void cueForgetClosed() {
++        mClosedHistory.clear();
++        updateViews();
++    }
++
++    public void cueToggleHistory() {
++        boolean enabled = !cueHistoryOn();
++        mPrefs.edit().putBoolean("cue_save_visits", enabled).apply();
++        if (!enabled) cueForgetClosed();
++        WindowWidget host = getFocusedWindow();
++        if (host != null) host.showAlert(enabled ? "History on" : "History off",
++                enabled ? "New visits will appear in History." :
++                "Cue stops adding visits and recently closed tabs. Open tabs, existing history and cookies stay. Use Vanish for private browsing.", null);
++    }
++
++    public void cueRemoveHistory() {
++        WindowWidget host = getFocusedWindow();
++        if (host == null || mPrivateMode) return;
++        host.showConfirmPrompt("Remove browsing history?",
++                "Clear all visits and recently closed tabs. Keep open pages, cookies, bookmarks and downloads.",
++                new String[]{"Cancel", "Remove"}, (index, checked) -> {
++                    if (index != PromptDialogWidget.POSITIVE || mPrivateMode || getFocusedWindow() != host) return;
++                    cueForgetClosed();
++                    SessionStore.get().getHistoryStore().deleteEverything().whenComplete((result, error) ->
++                        host.post(() -> {
++                            if (getFocusedWindow() == host && !mPrivateMode) host.showAlert("History",
++                                error == null ? "Browsing history removed." : "Could not remove every visit.", null);
++                        }));
++                });
++    }
++
+     public int getClosedTabCount() {
+         return mPrivateMode ? 0 : mClosedHistory.size();
+     }
+@@ -1017,8 +1114,14 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      /** Cycles focus smoothly to the next open window (left-to-right wrap-around). */
      public void cueFocusNextWindow() {
          List<WindowWidget> ordered = getWindowsOrderedLeftToRight();
@@ -713,7 +1003,7 @@ index 9385f09..2cff77c 100644
          WindowWidget next = ordered.get((idx + 1) % ordered.size());
          cueFocusWindow(next);
      }
-@@ -1062,6 +1130,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1062,6 +1165,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
  
      /** Closes all OTHER open windows, keeping ONLY the currently focused window in Center. */
      public void cueCloseOtherWindows() {
@@ -725,7 +1015,7 @@ index 9385f09..2cff77c 100644
          WindowWidget keep = getFocusedWindow();
          if (keep == null) return;
          ArrayList<WindowWidget> others = new ArrayList<>();
-@@ -1084,29 +1157,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1084,29 +1192,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
          if (mDelegate != null) mDelegate.onWindowClosed();
      }
  
@@ -759,7 +1049,7 @@ index 9385f09..2cff77c 100644
      }
  
      private void cueCloseAllNormalWindowsNow() {
-@@ -1179,7 +1234,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1179,7 +1269,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
  
              // Make sure that if the Window session it's been closed we restore a valid session
              if (window.getSession() != null && SessionStore.get().getSession(window.getSession().getId()) == null) {
@@ -768,7 +1058,7 @@ index 9385f09..2cff77c 100644
              }
          }
          WindowWidget window = getWindowWithPlacement(mRegularWindowPlacement);
-@@ -1205,7 +1260,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1205,7 +1295,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
              mFocusedWindow.getSession().goBack();
              return true;
          } else if (isInPrivateMode()) {
@@ -777,7 +1067,7 @@ index 9385f09..2cff77c 100644
              return true;
          }
  
-@@ -1552,6 +1607,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1552,6 +1642,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
              for (WindowWidget w : windows) {
                  WindowPlacement p = w.getWindowPlacement();
                  boolean hidden = (p.isLeftSide() && mLeftWingHidden) || (p.isRightSide() && mRightWingHidden);
@@ -786,7 +1076,7 @@ index 9385f09..2cff77c 100644
                  boolean wantVisible = !hidden;
                  if (w.isVisible() != wantVisible) {
                      setWindowVisible(w, wantVisible);
-@@ -1559,7 +1616,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1559,7 +1651,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
                      else if (!mCompositorPaused) w.resumeCompositor();
                  }
              }
@@ -795,7 +1085,7 @@ index 9385f09..2cff77c 100644
                  focusWindow(frontWindow);
              }
          }
-@@ -1645,6 +1702,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1645,6 +1737,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
  
      /** Move the selected tab and keep every displaced tab in its original privacy mode. */
      public void cueMoveTab(@NonNull WindowPlacement slot) {
@@ -803,7 +1093,7 @@ index 9385f09..2cff77c 100644
          WindowWidget source = getFocusedWindow();
          if (source == null || source.getSession() == null || mFullscreenWindow != null ||
                  source.getWindowPlacement() == slot) return;
-@@ -1704,6 +1762,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1704,6 +1797,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      }
  
      public void toggleLeftWing() {
@@ -811,7 +1101,7 @@ index 9385f09..2cff77c 100644
          if (!hasLeftWing()) {
              // No left wing yet: open one right on the left!
              mLeftWingHidden = false;
-@@ -1721,6 +1780,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1721,6 +1815,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      }
  
      public void toggleRightWing() {
@@ -819,7 +1109,7 @@ index 9385f09..2cff77c 100644
          if (!hasRightWing()) {
              mRightWingHidden = false;
              WindowWidget w = createWindow(null);
-@@ -1736,17 +1796,59 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1736,17 +1831,59 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
          updateViews();
      }
  
@@ -885,7 +1175,7 @@ index 9385f09..2cff77c 100644
      public void bringWindowToCenter(@NonNull WindowWidget aWindow) {
          WindowWidget front = getFrontWindow();
          if (front == null || aWindow == front) {
-@@ -1870,6 +1972,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -1870,6 +2007,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      public void applyViewMode(int mode) {
          if (mode < 1 || mode > 5) mode = 1;
          mCurrentViewMode = mode;
@@ -893,7 +1183,7 @@ index 9385f09..2cff77c 100644
          if (mCinemaDimActive && mode != 4) {
              mWidgetManager.popWorldBrightness(mCinemaBrightnessToken);
              mCinemaDimActive = false;
-@@ -2014,7 +2117,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -2014,7 +2152,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      public void closeActiveTabInFocusedWindow() {
          WindowWidget target = getFocusedWindow();
          if (target != null && target.getSession() != null) {
@@ -902,7 +1192,7 @@ index 9385f09..2cff77c 100644
              updateViews();
          }
      }
-@@ -2224,7 +2327,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -2224,7 +2362,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      @Override
      public void onPrivateBrowsingClicked() {
          if (mPrivateMode) {
@@ -911,7 +1201,24 @@ index 9385f09..2cff77c 100644
          } else {
              enterPrivateMode();
          }
-@@ -2614,7 +2717,16 @@ public void selectTab(@NonNull Session aTab) {
+@@ -2595,7 +2733,8 @@ public void selectTab(@NonNull Session aTab) {
+         setFirstPaint(targetWindow, session);
+         targetWindow.setSession(session, WindowWidget.DEACTIVATE_CURRENT_SESSION);
+         if (aUri == null || aUri.isEmpty()) {
+-            session.loadHomePage();
++            if (session.isPrivateMode()) session.loadPrivateBrowsingPage();
++            else session.loadHomePage();
+         }
+     }
+ 
+@@ -2608,13 +2747,22 @@ public void selectTab(@NonNull Session aTab) {
+ 
+     @Override
+     public void onTabAdd() {
+-        addTab(mFocusedWindow);
++        cueNewTab(mPrivateMode);
+         TelemetryService.Tabs.openedCounter(TelemetryService.Tabs.TabSource.TABS_DIALOG);
+     }
  
      @Override
      public void onTabsClose(List<Session> aTabs) {
@@ -929,7 +1236,7 @@ index 9385f09..2cff77c 100644
      }
  
      public void onTabsBookmark(List<Session> aTabs) {
-@@ -2647,11 +2759,7 @@ public void selectTab(@NonNull Session aTab) {
+@@ -2647,11 +2795,7 @@ public void selectTab(@NonNull Session aTab) {
      }
  
      public void closeTab(@NonNull Session aTab) {
@@ -942,8 +1249,20 @@ index 9385f09..2cff77c 100644
      }
  
      private void closeTabs(List<Session> aTabs, boolean privateMode, boolean hidePanel) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearHistoryDialogWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearHistoryDialogWidget.java
+index 711297b..600fb2a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearHistoryDialogWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearHistoryDialogWidget.java
+@@ -91,6 +91,7 @@ public class ClearHistoryDialogWidget extends SettingDialogWidget {
+                     store.deleteEverything();
+                     break;
+             }
++            if (mWidgetManager.getWindows() != null) mWidgetManager.getWindows().cueForgetClosed();
+             SessionStore.get().purgeSessionHistory();
+             onDismiss();
+         }));
 diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
-index 69c3115..1997745 100644
+index 69c3115..debcc10 100644
 --- a/app/src/main/cpp/BrowserWorld.cpp
 +++ b/app/src/main/cpp/BrowserWorld.cpp
 @@ -221,6 +221,10 @@ struct BrowserWorld::State {
@@ -1009,7 +1328,36 @@ index 69c3115..1997745 100644
            VRBrowser::HandleGesture(CueGestureCycleViewMode);
          }
          if (byNow && !byPrev) {
-@@ -1012,6 +1032,9 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+@@ -983,15 +1003,23 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+         float y = controller.immersiveAxes[device::kImmersiveAxisThumbstickY];
+         if (std::abs(x) < 0.22f) x = 0.0f;
+         if (std::abs(y) < 0.22f) y = 0.0f;
+-        if (controller.leftHanded) {
++        bool adjust = controller.buttonState & ControllerDelegate::BUTTON_SQUEEZE;
++        if (changed & ControllerDelegate::BUTTON_THUMBSTICK) {
++          cueCinema->recenter = true;
++          optics[4] = optics[7] = optics[8] = 0;
++        }
++        if (!adjust) {
++          optics[3] += x * 0.012f;
++          if (optics[0] < 3) optics[6] = std::clamp(optics[6] * (1.0f - y * 0.012f), 0.4f, 6.0f);
++          else optics[5] = std::clamp(optics[5] * (1.0f + y * 0.012f), 0.35f, 2.6f);
++        } else if (controller.leftHanded) {
+           optics[11] = std::clamp(optics[11] + x * 0.0004f, -0.08f, 0.08f); // convergence
+           optics[4] = std::clamp(optics[4] + y * 0.01f, -1.4f, 1.4f); // tilt
+-          if (changed & ControllerDelegate::BUTTON_THUMBSTICK) optics[2] = 1.0f - optics[2]; // eye swap
++
+         } else {
+           optics[10] = std::clamp(optics[10] + x * 0.001f, -0.25f, 0.3f); // barrel
+-          if (optics[0] < 3) optics[6] = std::clamp(optics[6] * (1.0f - y * 0.012f), 0.4f, 6.0f);
+-          else optics[5] = std::clamp(optics[5] * (1.0f + y * 0.012f), 0.35f, 2.6f);
+-          if (changed & ControllerDelegate::BUTTON_THUMBSTICK) optics[12] = 1.0f; // restore IPD
++          if (optics[0] < 3) optics[8] = std::clamp(optics[8] - y * 0.009f, -0.8f, 0.8f);
++          else optics[4] = std::clamp(optics[4] + y * 0.01f, -1.4f, 1.4f);
+         }
+       }
+       controller.lastButtonState = controller.buttonState;
+@@ -1012,6 +1040,9 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
    int rightBatteryLevel = -1;
    for (Controller& controller: controllers->GetControllers()) {
      if (!controller.enabled || (controller.index < 0)) {
@@ -1019,7 +1367,7 @@ index 69c3115..1997745 100644
        if (controller.widget) {
            // If the controller became unavailable while dragging we must synthesize a UP event
            // so that the widget it was interacting with does not get stuck and does not allow
-@@ -1221,6 +1244,11 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+@@ -1221,6 +1252,11 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
        const int thumbTipIndex = device->GetHandTrackingJointIndex(HandTrackingJoints::ThumbTip);
        vrb::Matrix indexTipMatrix;
        vrb::Matrix thumbTipMatrix;
@@ -1031,7 +1379,7 @@ index 69c3115..1997745 100644
        indexTipMatrix = controller.handJointTransforms[indexTipIndex];
        thumbTipMatrix = controller.handJointTransforms[thumbTipIndex];
  
-@@ -1244,8 +1272,40 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+@@ -1244,8 +1280,40 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
      }
  
      if (controller.focused && movingWidget && movingWidget->IsMoving(controller.index)) {
@@ -1074,7 +1422,7 @@ index 69c3115..1997745 100644
        } else {
          WidgetPlacementPtr updatedPlacement = movingWidget->HandleMove(start, direction);
          if (updatedPlacement) {
-@@ -2274,11 +2334,7 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
+@@ -2274,11 +2342,7 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
      return;
    }
  
@@ -1087,7 +1435,7 @@ index 69c3115..1997745 100644
    vrb::Vector anchorPoint;
    vrb::Vector start;
    vrb::Vector direction;
-@@ -2291,6 +2347,9 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
+@@ -2291,6 +2355,9 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
  
      if (controller.pointer && controller.focused) {
        controllerIndex = controller.index;
@@ -1097,7 +1445,7 @@ index 69c3115..1997745 100644
        start = controller.StartPoint();
        direction = controller.Direction();
        int32_t w, h;
-@@ -2306,6 +2365,18 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
+@@ -2306,6 +2373,18 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
    }
    
    m.movingWidget = WidgetMover::Create();
@@ -1116,7 +1464,7 @@ index 69c3115..1997745 100644
    WidgetPtr parent;
    if (widget->GetPlacement()->parentHandle) {
      parent = m.GetWidget(widget->GetPlacement()->parentHandle);
-@@ -2316,7 +2387,14 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
+@@ -2316,7 +2395,14 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
  void
  BrowserWorld::FinishWidgetMove() {
    ASSERT_ON_RENDER_THREAD();
@@ -1132,7 +1480,7 @@ index 69c3115..1997745 100644
      m.movingWidget->EndMoving();
    }
    m.movingWidget = nullptr;
-@@ -2480,7 +2558,8 @@ BrowserWorld::CueCinemaStop(int token) {
+@@ -2480,7 +2566,8 @@ BrowserWorld::CueCinemaStop(int token) {
  void
  BrowserWorld::ShowVRVideo(const int aWindowHandle, const int aVideoProjection) {
    WidgetPtr widget = m.GetWidget(aWindowHandle);
@@ -1142,7 +1490,7 @@ index 69c3115..1997745 100644
      VRB_ERROR("Can't find Widget for VRVideo with handle: %d", aWindowHandle);
      return;
    }
-@@ -2490,6 +2569,10 @@ BrowserWorld::ShowVRVideo(const int aWindowHandle, const int aVideoProjection) {
+@@ -2490,6 +2577,10 @@ BrowserWorld::ShowVRVideo(const int aWindowHandle, const int aVideoProjection) {
    }
    auto projection = static_cast<VRVideo::VRVideoProjection>(aVideoProjection);
    m.vrVideo = VRVideo::Create(m.create, widget, projection, m.device);
@@ -1154,10 +1502,18 @@ index 69c3115..1997745 100644
      m.skybox->SetVisible(false);
    }
 diff --git a/app/src/main/cpp/CueCinemaSurface.cpp b/app/src/main/cpp/CueCinemaSurface.cpp
-index ef7294c..ce0f998 100644
+index ef7294c..5da19f7 100644
 --- a/app/src/main/cpp/CueCinemaSurface.cpp
 +++ b/app/src/main/cpp/CueCinemaSurface.cpp
-@@ -32,6 +32,7 @@ CueCinemaSurface::CueCinemaSurface(vrb::RenderContextPtr& context, JNIEnv* env,
+@@ -9,6 +9,7 @@
+ #include "vrb/Matrix.h"
+ #include "vrb/TextureSurface.h"
+ #include <algorithm>
++#include <cmath>
+ 
+ namespace crow {
+ 
+@@ -32,6 +33,7 @@ CueCinemaSurface::CueCinemaSurface(vrb::RenderContextPtr& context, JNIEnv* env,
      : token(id), mTexture(vrb::TextureSurface::Create(context, "cue-cinema-" + std::to_string(id))), mEnv(env) {}
  
  CueCinemaSurface::~CueCinemaSurface() {
@@ -1165,7 +1521,7 @@ index ef7294c..ce0f998 100644
    if (mMatrix) mEnv->DeleteGlobalRef(mMatrix);
    if (mBuffer) glDeleteBuffers(1, &mBuffer);
    if (mVao) glDeleteVertexArrays(1, &mVao);
-@@ -43,7 +44,9 @@ bool CueCinemaSurface::MatchesName(const std::string& name) const {
+@@ -43,7 +45,9 @@ bool CueCinemaSurface::MatchesName(const std::string& name) const {
  }
  
  void CueCinemaSurface::Attach(jobject texture) {
@@ -1176,7 +1532,7 @@ index ef7294c..ce0f998 100644
    if (!texture || mGetTransform) return;
    jclass type = mEnv->GetObjectClass(texture);
    mGetTransform = mEnv->GetMethodID(type, "getTransformMatrix", "([F)V");
-@@ -102,7 +105,7 @@ bool CueCinemaSurface::Initialize() {
+@@ -102,7 +106,7 @@ bool CueCinemaSurface::Initialize() {
  
  bool CueCinemaSurface::Draw(const vrb::Camera& camera, const vrb::Matrix& head, device::Eye eye,
                              bool passthrough) {
@@ -1185,6 +1541,32 @@ index ef7294c..ce0f998 100644
        mWidth <= 0 || mHeight <= 0 || !Initialize()) return false;
    float textureMatrix[16]{};
    mEnv->CallVoidMethod(mSurfaceTexture, mGetTransform, mMatrix);
+@@ -137,7 +141,12 @@ bool CueCinemaSurface::Draw(const vrb::Camera& camera, const vrb::Matrix& head,
+   const auto world = camera.GetView().AfineInverse();
+   const auto position = head.GetTranslation();
+   const auto offset = world.GetTranslation() - position;
+-  const auto point = position + offset * optics[12];
++  if (recenter) {
++    const auto forward = head.MultiplyDirection(vrb::Vector(0, 0, -1));
++    optics[3] = std::atan2(forward.x(), -forward.z());
++    recenter = false;
++  }
++  const auto point = offset * optics[12];
+   const float* pose = world.Data();
+   const float rotation[]{pose[0], pose[1], pose[2], pose[4], pose[5], pose[6], pose[8], pose[9], pose[10]};
+   const auto location = [this](const char* name) { return glGetUniformLocation(mProgram, name); };
+diff --git a/app/src/main/cpp/CueCinemaSurface.h b/app/src/main/cpp/CueCinemaSurface.h
+index fcf696a..6e72403 100644
+--- a/app/src/main/cpp/CueCinemaSurface.h
++++ b/app/src/main/cpp/CueCinemaSurface.h
+@@ -24,6 +24,7 @@ public:
+ 
+   const int token;
+   Optics optics{};
++  bool recenter = true;
+   void SetSize(int width, int height, float pixelAspect);
+   void SetReady() { mReady = true; }
+   bool MatchesName(const std::string& name) const;
 diff --git a/app/src/main/cpp/VRVideo.cpp b/app/src/main/cpp/VRVideo.cpp
 index d405d95..03aa9b7 100644
 --- a/app/src/main/cpp/VRVideo.cpp
