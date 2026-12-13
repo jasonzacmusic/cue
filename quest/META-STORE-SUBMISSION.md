@@ -4,7 +4,7 @@ Prepared for **Nathaniel School of Music** (`music@nathanielschool.com`, Meta De
 
 ---
 
-## Cue Quest 0.7.0 release record · candidate
+## Cue Quest 0.7.0 release record · installed, Store draft
 
 [Revision 585066c17f20653d4aa49128cca29858e3c310a1](https://github.com/jasonzacmusic/cue/commit/585066c17f20653d4aa49128cca29858e3c310a1) uses engine run 47630041267 and package `com.nathanielschool.cue.quest`. The Meta dashboard showed an unreleased draft with 0.5.1 selected on 13 December 2026. A production channel assignment alone does not establish Store availability.
 
@@ -15,7 +15,18 @@ Prepared for **Nathaniel School of Music** (`music@nathanielschool.com`, Meta De
 
 Both builds passed 75 Shield checks. The [Quest release notes](README.md) include controls and the scope of video testing. The earlier submission materials below describe previous versions.
 
-**Release gates** · Candidate checks passed for package name, version codes, SHA-256, arm64, target SDK 34, auto installation, OpenGL ES 3.1, head tracking, cleartext disabled, backup disabled, absence of prohibited permissions and Store entitlement ID separation. Original signing, signature and payload comparison, hardware acceptance, Store testing and first release review remain open. Preserve the current installation until its replacement is verified.
+### Signed release and delivery · 13 December 2026
+
+Both APKs match the unsigned contents and original Cue certificate. Android alignment, package and version checks passed.
+
+| Target | Signed SHA-256 | Outcome |
+|---|---|---|
+| Headset | `2b82874f8a5538b39b96cc0b5b38ff41bbb9ee71dbcac0894e2a192fc1ced400` | Updated 0.5.1 in place on Quest 3 and verified the installed hash, unchanged Android app ID and original install time. |
+| Meta Horizon | `e281bc5f7a45fcbcf5839c59fab337433f30130c6abdcfb1098cf4051a6a1614` | [Build 1541060405753677](https://developers.meta.com/vr/manage/applications/1534659363060448/builds/1541060405753677/test-results/) passed Meta malware and security vulnerability checks. |
+
+[Submission 1534659376393780](https://developers.meta.com/vr/manage/applications/1534659363060448/submissions/1534659376393780/) has 0.7.0 selected in the Production channel. The existing teens and adults audience and free price remain. Updated product copy, five headset captures, reviewer notes and permission justifications are saved. All six metadata sections show complete. Meta requires organization verification for Data Use Checkup. Submit for Review remains disabled. No public release or Store approval is claimed.
+
+The headset completed five short WebXR sessions and a normal relaunch. See the 0.7.0 test notes in [README](README.md). The following sections are historical 0.6.0 submission materials.
 
 ## 1. Release Summary & Build Identity
 
