@@ -4,6 +4,19 @@ Prepared for **Nathaniel School of Music** (`music@nathanielschool.com`, Meta De
 
 ---
 
+## Cue Quest 0.7.0 release record · candidate
+
+[Revision 585066c17f20653d4aa49128cca29858e3c310a1](https://github.com/jasonzacmusic/cue/commit/585066c17f20653d4aa49128cca29858e3c310a1) uses engine run 47630041267 and package `com.nathanielschool.cue.quest`. The Meta dashboard showed an unreleased draft with 0.5.1 selected on 13 December 2026. A production channel assignment alone does not establish Store availability.
+
+| Target | Successful build | Version code | Unsigned APK SHA-256 |
+|---|---|---|---|
+| Headset | [49085684145](https://github.com/jasonzacmusic/cue/actions/runs/49085684145) | 203443002 | `55cd8e32828b230c8a1875fd2f0cce3835a456ad5975bc806f5d6a91f045f264` |
+| Horizon Store | [49085716667](https://github.com/jasonzacmusic/cue/actions/runs/49085716667) | 203443003 | `41772d730d034f149da73de6e2f021d196a4db95cdc3767dec68a2dff1851c98` |
+
+Both builds passed 75 Shield checks. The [Quest release notes](README.md) include controls and the scope of video testing. The earlier submission materials below describe previous versions.
+
+**Release gates** · Candidate checks passed for package name, version codes, SHA-256, arm64, target SDK 34, auto installation, OpenGL ES 3.1, head tracking, cleartext disabled, backup disabled, absence of prohibited permissions and Store entitlement ID separation. Original signing, signature and payload comparison, hardware acceptance, Store testing and first release review remain open. Preserve the current installation until its replacement is verified.
+
 ## 1. Release Summary & Build Identity
 
 | Field | Value |

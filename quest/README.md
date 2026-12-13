@@ -4,6 +4,38 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Cue Quest 0.7.0 candidate · 13 December 2026
+
+The Quest-only source is [585066c](https://github.com/jasonzacmusic/cue/commit/585066c17f20653d4aa49128cca29858e3c310a1). The headset and Store variants share the same source and GeckoView engine. Only the Store variant includes the Meta entitlement ID. Both use the existing package name. The Quest changes leave desktop Cue untouched.
+
+- Confirm before closing a tab, multiple selected tabs, windows, or an entire Vanish session. If the selection or focused window changes during a confirmation, Cue cancels the close. The automatic sleep privacy policy still applies.
+- Start with a single centered window. Use **Windows** to see counts and choose a title, **Next win** to cycle across modes, and **Arrange** to position windows independently. Cycling can reveal a hidden Vanish session. Choose **End Vanish** before sharing a headset.
+- **+ Tab** and **+ Vanish** focus the address field. Drag **Move** or the keyboard preview strip using a trigger or pinch. **Mini**, **Full** and **Fit** control the keyboard.
+- **Devices** puts the available audio output, volume, mute, Bluetooth and Wi-Fi shortcuts, controls guide, library and privacy settings together. Quest controls pairing. Use **History off** to stop adding visits and recently closed items. **Remove history** leaves cookies, bookmarks, open pages and downloads in place.
+- **Watch VR** selects native playback for eligible HTTPS sources and WebXR for accessible video. Protected video keeps the site player. Check the format chip for projection and eye packing. **Native · Auto** adapts HLS and DASH. Tap it before playback for 35, 15 or 6 Mbps video track preferences. Individual files, DRM and site-controlled streams may lack alternate renditions. High resolution depends on source, codec and decoder.
+- Guard VR transitions and stale callbacks, retain the native surface reference, check tracked joints, bound WebGL uploads and handle graphics context loss. These changes address possible crash paths. A native crash was observed on 0.5.1, but the available trace did not identify a conclusive cause.
+
+### Controls
+
+| Task | Hands | Controller |
+|---|---|---|
+| Select and drag | Thumb + index, or fingertip on keyboard | Trigger. Tilt stick during a drag for depth |
+| Change tab | Thumb + middle flick left or right | Grip + stick sideways |
+| New tab in current mode | Thumb + middle flick up | Grip + stick up |
+| Next window | Thumb + middle flick down | Click stick or grip + trigger |
+| Address | Double middle pinch | Tap A or X. Hold for voice search |
+| Vanish | Hold thumb + little finger for one second | Grip + B or Y |
+| Resize | Spread two middle pinches. Push or pull together for window distance | Hold grip + A or X and tilt vertically. With two controllers, spread both grips |
+| Layout | Ring pinch up. Flick sideways to move a window to another slot | Tap grip + A or X |
+| Park or close | Use the window controls | Grip + stick down briefly to park. Hold for 0.9 seconds for a close prompt |
+| Back and recenter | Select the visible controls | Tap B or Y for Back. Hold to recenter |
+
+Resize targets a visible keyboard first. In native video, use the trigger for play or pause, stick for zoom and pan, click for recenter, and Back to return. Grip + stick adjusts tilt and convergence on the left or lens distortion and height or tilt on the right. WebXR uses site controls where available. Without an overlay, select toggles playback, squeeze exits and stick click recenters.
+
+### Checks
+
+Both Android builds passed. Shield parity passed 75/75. Run `node --test quest/test/cinema.test.js` for ten projection and packing checks. Chrome tests exercised the quality and eye controls, fallback for a denied native request and unavailable XR runtime, simulated WebGL context loss and recovery, and four simulated stereo sessions with 40 eye draws. These checks do not certify headset rendering, Bluetooth pairing, protected services or maximum video rates.
+
 ## Cue Quest 0.6.0 candidate
 
 Patch 0019 uses the pinned Wolvic source and GeckoView ESR 153.8.0esr with Igalia's WebXR patches. Meta Horizon RC has Cue 0.6.0, build `1535275302998854`, which passed Meta Malware Review and Security Vulnerability Review. Production remains on 0.5.1, build `1535148256344892`, which passed Meta Malware Review and Security Vulnerability Review.
