@@ -40,7 +40,7 @@ Both Android builds passed. Shield parity passed 75/75. Run `node --test quest/t
 
 The normal signed update installed over 0.5.1 and its installed SHA-256 matched. Five local WebXR sessions rendered a synthetic video texture to both eyes for 180 XR frames each, then exited normally. Sources included 180° mono and 360° side by side. The heaviest input was a short upscaled 8192 × 4096 HEVC clip encoded at 60 fps. The browser reported 5 dropped frames of 289 total. This does not establish sustained performance, native-player playback, adaptive throughput or compatibility with protected services. No new Cue crash was observed, including on relaunch. Physical hand and controller interactions, retained logins and audio pairing still need interactive acceptance.
 
-Meta’s automated malware and security checks passed on the [Store build](META-STORE-SUBMISSION.md). The listing is a draft awaiting organization verification and review.
+Meta’s automated malware and security checks passed on the [Store build](META-STORE-SUBMISSION.md). Meta verified the organization and accepted the build and listing for review on 13 December 2026. Public release requires approval and a separate release action.
 
 ## Cue Quest 0.6.0 candidate
 
