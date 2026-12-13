@@ -256,7 +256,7 @@ async function start() {
         if (cinema || (!picker && (!url || !checkCinemaUrl(url, sender.url, incognito)))) return Promise.resolve({ ok: false });
         cinema = { tab: sender.tab.id, id: msg.id, page: sender.url, private: incognito };
         port.postMessage({ type: picker ? 'cinemaPick' : 'cinemaPlay', id: msg.id, url, page: sender.url, private: incognito,
-          position: msg.position, paused: msg.paused, muted: msg.muted, volume: msg.volume, hls: msg.hls, optics: msg.optics });
+          position: msg.position, paused: msg.paused, muted: msg.muted, volume: msg.volume, hls: msg.hls, limitMbps: msg.limitMbps, optics: msg.optics });
       } else if (cinema?.tab === sender.tab.id && cinema.id === msg.id) {
         if (msg.action === 'cueCinemaStop') stopCinemaForTab(sender.tab.id);
         else port.postMessage({ type: 'cinemaOptics', id: msg.id, optics: msg.optics });

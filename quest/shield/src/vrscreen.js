@@ -101,6 +101,23 @@
       .sort((a, b) => a.seconds - b.seconds);
   }
 
+  function videoHints(video) {
+    // Keep query strings (tokens, counters and tracking parameters) out of projection hints.
+    const source = String(video?.currentSrc || video?.src || '').split(/[?#]/)[0];
+    return [video?.getAttribute?.('data-projection'), video?.getAttribute?.('data-stereo-mode'),
+      video?.title, source, document.title, location.pathname].join(' ').toLowerCase()
+      .replace(/(%20|[_+])/g, ' ').replace(/(180|360)(sbs|tb|lr|ou|3d)/g, '$1 $2');
+  }
+
+  function guessPacking(video) {
+    const hint = inlineFeed();
+    if (parseDeoMeta(hint) && !Array.isArray(hint?.scenes)) return stereoLayout(hint) || null;
+    const words = videoHints(video);
+    if (/\b(tb|ou|over[- ]?under|top[- ]?bottom)\b/.test(words)) return 'tb';
+    if (/\b(sbs|lr|rl|left[- ]?right|side[- ]?by[- ]?side)\b/.test(words)) return 'sbs';
+    return null;
+  }
+
   // Guess projection from deovr.json hint, video dimensions, and page title/URL.
   function guessShape(video) {
     const hint = inlineFeed();
@@ -109,18 +126,18 @@
     const w = (video && video.videoWidth) || 0;
     const h = (video && video.videoHeight) || 1;
     const ratio = w / h;
-    const words = `${document.title} ${location.href}`.toLowerCase();
+    const words = videoHints(video);
     const saysFisheye = /\b(fisheye|mkx200|vrca220|rf5\.2|190 ?deg|200 ?deg)\b/.test(words);
     const says180 = /\b(vr ?180|180 ?(\u00b0|deg|degree|vr)?)\b/.test(words);
-    const says360 = /\b(360 ?(\u00b0|deg|degree|vr|video)?)\b/.test(words);
+    const says360 = /\b(vr ?360|360 ?(\u00b0|deg|degree|vr|video)?)\b/.test(words);
     const saysTb = /\b(tb|ou|over[- ]?under|top[- ]?bottom)\b/.test(words);
-    const saysSbs = /\b(sbs|side[- ]?by[- ]?side|3d)\b/.test(words);
+    const saysSbs = guessPacking(video) === 'sbs' || /\b(sbs|side[- ]?by[- ]?side|3d)\b/.test(words);
     const saysVr = says180 || says360 || saysFisheye || /\b(vr|virtual reality|immersive)\b/.test(words);
     if (saysFisheye) return Math.abs(ratio - 2) < 0.25 || saysSbs ? 'fisheye-sbs' : 'fisheye';
-    if (says180 && (saysSbs || Math.abs(ratio - 2) < 0.12)) return '180-sbs';
+    if (says180 && (saysTb || saysSbs || Math.abs(ratio - 2) < 0.12)) return '180-sbs';
     if (says180) return '180';
     if (says360 && (saysSbs || saysTb || Math.abs(ratio - 1) < 0.08)) return '360-tb';
-    if (ratio > 3.2 && (saysVr || saysSbs)) return 'flat-sbs';
+    if (saysSbs && !says360 && (ratio > 3.2 || guessPacking(video) === 'sbs')) return 'flat-sbs';
     if (saysTb && !says360) return 'flat-tb';
     return saysVr && says360 ? '360' : 'flat';
   }
@@ -219,7 +236,11 @@
       pill.className = 'cue-vr-pill';
       pill.append(
         button('▣ Cinema', () => openScreen(pillFor)),
-        button('◎ Full VR', () => pillFor && openVr(pillFor)),
+        button('◎ Watch VR', (event) => {
+          if (!event.isTrusted || !pillFor) return;
+          if (pillFor.mediaKeys) return openVr(pillFor);
+          openScreen(pillFor, false, event);
+        }),
         button('Playlist', () => openScreen(pillFor, true)),
       );
       pill.addEventListener('pointerenter', () => clearTimeout(hideTimer));
@@ -258,7 +279,9 @@
   function openVr(video) {
     const target = video;
     const ask = target.requestFullscreen || target.mozRequestFullScreen;
-    if (ask) ask.call(target).catch(() => {});
+    if (ask && !document.fullscreenElement) {
+      try { Promise.resolve(ask.call(target)).catch(() => {}); } catch {}
+    }
   }
 
   // ------------------------------------------------------------------ GPU VR Cinema & MR Shader
@@ -462,7 +485,7 @@
       gl_FragColor = sampleVideo(vec2(lon / (2.0 * halfSpan) + 0.5, v));
     }`;
 
-  function openScreen(originalVideo, startWithPlaylist = false) {
+  function openScreen(originalVideo, startWithPlaylist = false, immersiveClick = null) {
     let video = originalVideo || document.createElement('video');
     if (stage) return;
     const host = document.createElement('div');
@@ -473,7 +496,7 @@
     const view = {
       shape: guessShape(video),
       yaw: 0, pitch: 0, fov: 1.55, zoom: 1, panX: 0, panY: 0,
-      lensScale: 1.0, barrel: 0, eyeSwap: 0, stereoShift: 0, ipd: 1, packing: null,
+      lensScale: 1.0, barrel: 0, eyeSwap: Number(/\brl\b/.test(videoHints(video)) || inlineFeed()?.stereoMode === 'rl'), stereoShift: 0, ipd: 1, packing: guessPacking(video),
       keyColor: [0, 1, 0], auto: false, autoShift: 0,
       brightness: 1.0, contrast: 1.0, saturation: 1.0,
       keyMode: 0, keySim: 0.14, keySmooth: 0.12, keyDespill: 0.65,
@@ -497,6 +520,17 @@
     const bar = document.createElement('div');
     bar.className = 'cue-vr-bar';
 
+    let limitMbps = 0;
+    const quality = button('Native · Auto', () => {
+      const levels = [0, 35, 15, 6];
+      limitMbps = levels[(levels.indexOf(limitMbps) + 1) % levels.length];
+      quality.textContent = limitMbps ? 'Native · ' + limitMbps + ' Mbps' : 'Native · Auto';
+      say('For native HLS and DASH streams. Auto adapts to your connection. Single files and site players keep their own quality.');
+    });
+    const packingButton = button('Eyes · Auto', () => {
+      view.packing = ['mono', 'sbs', 'tb'][(stereoPacking() + 1) % 3];
+      mark();
+    });
     const shapeButtons = SHAPES.map((shape) => {
       const b = button(shape.label, () => {
         view.shape = shape.id;
@@ -554,11 +588,11 @@
     }
 
     async function toggleNative(event, picker = false) {
-      if (!event.isTrusted || !globalThis.browser?.runtime || xrSession) return;
+      if (!event.isTrusted || !globalThis.browser?.runtime || entering || closed || xrSession) return;
       if (native) return stopNative();
       const url = webUrl(currentMedia?.url || video.currentSrc);
       if (!picker && (!url?.startsWith('https:') || video.mediaKeys || video.srcObject)) {
-        return say('8K Native needs an unprotected, direct HTTPS media URL. Site sign-ins and browser-only streams stay in the web player.');
+        return say('Native VR needs an unprotected, direct HTTPS media URL. Site sign-ins and browser-only streams stay in the web player.');
       }
       const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, '0')).join('');
       native = { id, video, paused: video.paused };
@@ -573,7 +607,7 @@
       }, 22000);
       try {
         const response = await browser.runtime.sendMessage({ action: picker ? 'cueCinemaPick' : 'cueCinemaPlay', id, url,
-          position: picker ? 0 : Math.round(video.currentTime * 1000), paused: false, muted: video.muted, volume: video.volume,
+          position: picker ? 0 : Math.round(video.currentTime * 1000), paused: false, limitMbps, muted: video.muted, volume: video.volume,
           hls: !picker && /\.m3u8($|[?#])/i.test(url), optics: optics() });
         if (!response?.ok && native?.id === id) finishNative('blocked');
       } catch {
@@ -586,7 +620,7 @@
       if (!prior) return;
       native = null;
       clearTimeout(nativeTimeout);
-      btnNative.textContent = '⚡ 8K Native';
+      btnNative.textContent = '⚡ Native VR';
       btnNative.toggleAttribute('data-on', false);
       note.style.display = 'none';
       if (!closed && !prior.paused && prior.video === video) video.play().catch(() => {});
@@ -619,7 +653,7 @@
     const btnTools = button('\u23F1 Loop/Speed', () => setDrawer(toolsDrawer, btnTools));
 
     const btnPlaylist = button('Playlist', () => setDrawer(playlist, btnPlaylist));
-    const btnNative = button('⚡ 8K Native', toggleNative);
+    const btnNative = button('⚡ Native VR', toggleNative);
 
     // Optics Drawer (HereSphere-inspired comfort & optical calibration)
     const slPitch = slider('Tilt', -80, 80, 1, 0, (deg) => { view.pitch = (deg * Math.PI) / 180; view.lyingDown = false; syncLyingBtn(); });
@@ -750,7 +784,7 @@
       note.style.display = 'none';
       const intro = Number(item.skipIntro);
       if (intro > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = intro; }, { once: true });
-      if (/\.m3u8($|[?#])/i.test(source.url) && !video.canPlayType('application/vnd.apple.mpegurl') && globalThis.browser?.runtime) {
+      if (/\.(m3u8|mpd)($|[?#])/i.test(source.url) && globalThis.browser?.runtime) {
         toggleNative(event);
       } else {
         video.src = source.url;
@@ -859,7 +893,7 @@
         const loaded = await readFeed(url);
         if (loaded) showFeed(loaded.feed, loaded.base);
       }),
-      button('Play URL / HLS', (event) => {
+      button('Play link / HLS / DASH', (event) => {
         const url = webUrl(links.value);
         if (!url) return say('Enter a video or HLS URL. On a LAN use the server’s media URL.');
         selectMedia(event, {}, { url });
@@ -877,6 +911,7 @@
     };
 
     bar.append(
+      button('Watch VR', watchVr), quality, packingButton, sep(),
       ...shapeButtons, sep(),
       button('\u2212', () => zoomBy(1 / 1.15)), button('+', () => zoomBy(1.15)),
       button('Centre', resetAll),
@@ -884,10 +919,13 @@
       sep(), playButton,
       button('◎ Enter immersive', (event) => { if (event.isTrusted) enterImmersive(); }),
       button('Screen Fullscreen', () => stage.requestFullscreen?.().catch(() => {})),
-      button('Wolvic VR', () => openVr(video)),
+      button('Cue fullscreen', () => openVr(video)),
       button('✕ Close', () => close()),
     );
-    const mark = () => shapeButtons.forEach((b) => { if (b.dataset.shape === view.shape) b.dataset.on = ''; else delete b.dataset.on; });
+    function mark() {
+      packingButton.textContent = ['Eyes · Mono', 'Eyes · SBS', 'Eyes · Top/bottom'][stereoPacking()];
+      shapeButtons.forEach((b) => { if (b.dataset.shape === view.shape) b.dataset.on = ''; else delete b.dataset.on; });
+    }
     mark();
     stage.append(canvas, note, opticsDrawer, mrDrawer, toolsDrawer, playlist, bar);
     shadow.appendChild(stage);
@@ -950,6 +988,7 @@
     const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
     let frame = 0;
     let xrSession = null;
+    let entering = false;
     let closed = false;
     let uploaded = false;
     let failedSource = null;
@@ -965,21 +1004,33 @@
     const identity = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     const camera = new Float32Array(9);
     const probe = new Uint8Array(17 * 4);
-    const stereoPacking = () => {
+    function stereoPacking() {
       if (view.packing !== null) return view.packing === 'sbs' ? 1 : Number(view.packing === 'tb') * 2;
       if (view.shape.endsWith('-sbs')) return 1;
       return view.shape.endsWith('-tb') ? 2 : 0;
     };
 
     if (gl) {
-      try { initializeGl(); } catch { say('Cue could not start its cinema shader. Wolvic VR is available.'); }
+      try { initializeGl(); } catch { say('Cue could not start its cinema shader. Cue fullscreen is available.'); }
     } else {
-      say('Cue could not start WebGL. Wolvic VR is available.');
+      say('Cue could not start WebGL. Cue fullscreen is available.');
     }
     if (program) frame = requestAnimationFrame(draw);
     bindVideo(video);
     addEventListener('pagehide', close, { once: true });
     globalThis.browser?.runtime?.onMessage.addListener(showNativeState);
+
+    if (immersiveClick) watchVr(immersiveClick);
+
+    function watchVr(event) {
+      if (!event.isTrusted || entering || closed || native || xrSession) return;
+      if (video.mediaKeys) return openVr(video);
+      const source = currentMedia?.url || video.currentSrc || '';
+      if (/^https:.*\.(mp4|m4v|webm|m3u8|mpd)(?:[?#]|$)/i.test(source) && !video.srcObject && globalThis.browser?.runtime) {
+        return toggleNative(event);
+      }
+      return enterImmersive();
+    }
 
     function initializeGl() {
       program = makeProgram(gl);
@@ -1008,6 +1059,8 @@
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sampleTexture, 0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       texture = makeTexture();
+      if (canvas.dataset.contextBound) return;
+      canvas.dataset.contextBound = '1';
       canvas.addEventListener('webglcontextlost', (event) => {
         event.preventDefault();
         uploaded = false;
@@ -1015,20 +1068,26 @@
         say('The cinema display lost its graphics context.');
       });
       canvas.addEventListener('webglcontextrestored', () => {
-        initializeGl();
+        if (closed) return;
+        try { initializeGl(); } catch { return say('Reopen Cinema to retry.'); }
         uploadKey = '';
         mediaChanged = true;
         note.style.display = 'none';
-      }, { once: true });
+      });
     }
 
     function upload() {
       if (video.readyState < 2 || !video.videoWidth || gl.isContextLost()) return false;
       const source = video.currentSrc;
       if (failedSource?.video === video && failedSource.src === source) return false;
+      if (video.videoWidth * video.videoHeight > 16777216) {
+        failedSource = { video, src: source };
+        say('Use Native VR for high-resolution direct video, or lower the site resolution for this canvas.');
+        return false;
+      }
       if (video.videoWidth > gl.getParameter(gl.MAX_TEXTURE_SIZE) || video.videoHeight > gl.getParameter(gl.MAX_TEXTURE_SIZE)) {
         failedSource = { video, src: source };
-        say('This video exceeds the WebGL texture limit. Try a smaller encoding or Wolvic VR.');
+        say('This video exceeds the WebGL texture limit. Try a smaller encoding or Cue fullscreen.');
         return false;
       }
       const stats = video.getVideoPlaybackQuality?.();
@@ -1044,7 +1103,7 @@
       } catch {
         uploaded = false;
         failedSource = { video, src: source };
-        say('This site restricts access to its video pixels. Open Wolvic VR or use the site player.');
+        say('This site restricts access to its video pixels. Open Cue fullscreen or use the site player.');
         return false;
       }
     }
@@ -1137,13 +1196,19 @@
     }
 
     async function enterImmersive() {
-      if (closed || xrSession || native) return;
+      if (closed || entering || xrSession || native) return;
+      if (document.fullscreenElement) return say('Exit fullscreen first, then choose Watch VR.');
+      if (!gl || gl.isContextLost() || !program || !upload()) {
+        if (!failedSource) say('Start a readable video first, or use Cue fullscreen.');
+        return;
+      }
       if (!navigator.xr || !program) {
-        say('Immersive WebXR is unavailable here. Try Wolvic VR or Screen Fullscreen.');
+        say('Immersive WebXR is unavailable here. Try Cue fullscreen or Screen Fullscreen.');
         return;
       }
       const mode = view.keyMode > 0 ? 'immersive-ar' : 'immersive-vr';
       let session;
+      entering = true;
       try {
         session = await navigator.xr.requestSession(mode, {
           optionalFeatures: ['local', 'dom-overlay'],
@@ -1153,6 +1218,7 @@
         xrSession = session;
         cancelAnimationFrame(frame);
         session.addEventListener('end', () => {
+          if (xrSession !== session) return;
           xrSession = null;
           slPitch.__set(Math.round(view.pitch * 180 / Math.PI));
           slShift.__set(view.stereoShift);
@@ -1167,13 +1233,24 @@
         });
         session.addEventListener('squeeze', () => session.end().catch(() => {}));
         await gl.makeXRCompatible();
+        if (closed || xrSession !== session || gl.isContextLost()) return;
         const layer = new XRWebGLLayer(session, gl, { alpha: true, depth: false, antialias: false });
         session.updateRenderState({ baseLayer: layer });
         const reference = await session.requestReferenceSpace('local');
+        if (closed || xrSession !== session) return;
         const stickClicks = new WeakMap();
         const drawXr = (now, xrFrame) => {
           if (closed || xrSession !== session) return;
-          session.requestAnimationFrame(drawXr);
+          try {
+            if (gl.isContextLost() || !layer.framebuffer) return session.end().catch(() => {});
+            drawEyes(now, xrFrame);
+            if (!closed && xrSession === session) session.requestAnimationFrame(drawXr);
+          } catch {
+            session.end().catch(() => {});
+            if (!closed) say('Immersive playback stopped. You can continue on screen.');
+          }
+        };
+        const drawEyes = (now, xrFrame) => {
           const pose = xrFrame.getViewerPose(reference);
           if (!pose) return;
           if (!session.domOverlayState) {
@@ -1205,6 +1282,7 @@
           if (!ready) return;
           for (const eye of pose.views) {
             const viewport = layer.getViewport(eye);
+            if (!viewport) continue;
             gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
             render(viewport.width, viewport.height, eye, pose.transform.position);
           }
@@ -1214,8 +1292,8 @@
       } catch {
         await session?.end().catch(() => {});
         if (!closed) say(mode === 'immersive-ar' ? 'Immersive passthrough is unavailable. The MR key still works in the cinema canvas.' :
-          'Cue could not start immersive WebXR. Try Screen Fullscreen or Wolvic VR.');
-      }
+          'Cue could not start immersive WebXR. Try Screen Fullscreen or Cue fullscreen.');
+      } finally { entering = false; }
     }
 
     function say(text) { note.textContent = text; note.style.display = 'block'; }
