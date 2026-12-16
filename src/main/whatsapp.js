@@ -123,7 +123,8 @@ const nudge = () => { const p = document.querySelector('#pane-side'); if (p) p.d
 // Every chat, not just the ones drawn right now. WhatsApp only renders the rows in view, so the
 // pane is scrolled to the bottom and back, collecting names as they appear. This is what the
 // search action uses, because WhatsApp's own search cannot be driven from a script (see SEARCH).
-const WALK_ROWS = (cap) => `(async () => {
+const WALK_PREFIX = '/* walk */';
+const WALK_ROWS = (cap) => `${WALK_PREFIX}(async () => {
   ${ROW_READER}
   const pane = document.querySelector('#pane-side');
   if (!pane) return [];
@@ -407,7 +408,7 @@ const OPEN_VIA_SEARCH = (name) => `(async () => {
 // walked from the top and the chat is clicked THE MOMENT it is drawn. The old code walked the whole
 // list to find the name, put the scroll back, and then clicked - by then the row was gone again,
 // which is why "Aishwarya" was found "among 404 chats" and still could not be opened (11-Nov-2026).
-const WALK_AND_OPEN = (name) => `(async () => {
+const WALK_AND_OPEN = (name) => `${WALK_PREFIX}(async () => {
   ${FIRE}
   ${ROW_READER}
   ${SAME_NAME_FN}
@@ -607,7 +608,7 @@ const BUBBLES = `(() => {
 // `who(said)` turns what the agent said into a folder id, or throws (see resolveWho, and main.js,
 // which also refuses a locked folder or one the person has not opened to agents). `nameOf(id)` is
 // the folder's own name, which is what every answer says.
-function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, frontId, wake, strictAllowed, who, nameOf, vetFiles, attachFiles }) {
+function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureView, hostOf, activate, programId, frontId, wake, strictAllowed, who, nameOf, vetFiles, attachFiles }) {
   // Never the tab a class is looking at, and never a private one.
   const onAir = () => (typeof programId === 'function' ? programId() : programId);
   // The tab the person is looking at right now, if any. Cue never reloads that one under them.
@@ -628,25 +629,62 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
     return null;
   };
 
+  // Electron can leave a promise outstanding after the old document disappears.
+  // Bound the individual operation, never race the whole job (a detached job could
+  // otherwise resume later and press Send in the next person's conversation).
+  async function step(wc, operation, ms = stepMs, watchNavigation = false) {
+    let timer, cancel;
+    const stopped = message => Object.assign(new Error(message), { code: 'WA_INTERRUPTED' });
+    const interrupted = new Promise((_, reject) => {
+      cancel = () => reject(stopped('WhatsApp page changed during a request. Check the chat before repeating a send.'));
+      timer = setTimeout(() => reject(stopped('Cue timed out waiting for WhatsApp. Check the chat before repeating a send.')), ms);
+    });
+    const events = ['destroyed', 'render-process-gone'];
+    if (watchNavigation) events.push('did-navigate');
+    for (const event of events) wc.once(event, cancel);
+    try { return await Promise.race([operation(), interrupted]); }
+    finally {
+      clearTimeout(timer);
+      for (const event of events) wc.removeListener(event, cancel);
+    }
+  }
+
+  // Keep long searches awake even if the user hasn't selected this tab recently.
+  async function usingTab(tab, work) {
+    tab.whatsappBusy = (tab.whatsappBusy || 0) + 1;
+    try { return await work(); }
+    finally { if (!--tab.whatsappBusy) delete tab.whatsappBusy; }
+  }
+
   // Everything here works in the tab's page and nothing else: no activate(), no focus(), no window
   // raised. That is what lets an agent work in one folder's WhatsApp while the person types in
   // another's: each account is its own tab with its own page, and the only action allowed to bring
   // a tab forward is status with show:true, for the one-time scan.
   async function wcFor(identity) {
     let t = tabFor(identity);
-    if (!t) t = openTab({ url: WA(), identity, background: true, agent: true });
+    if (!t) throw new Error('The WhatsApp tab is no longer available.');
     ensureView(t);
     // Awake for the length of the job, so WhatsApp draws its list and search results as it would
     // on screen (see wake() in main.js). Off screen all the same.
     const wc = t.view.webContents;
-    if (hostOf(wc.getURL()) !== WA_HOST()) await wc.loadURL(WA()).catch(() => {});
+    if (hostOf(wc.getURL()) !== WA_HOST()) await step(wc, () => wc.loadURL(WA()), 30000);
     const end = Date.now() + 20000;
     while (wc.isLoading() && Date.now() < end) await sleep(100);
-    if (typeof wake === 'function') await wake(t);
+    if (typeof wake === 'function') await step(wc, () => wake(t));
     return { tab: t, wc };
   }
 
-  const js = (wc, script) => wc.executeJavaScript(script, true);
+  const js = (wc, script) => {
+    // A two-pass list walk can take about a minute. Also expire page-side
+    // work so a late renderer cannot type, click or send after its turn.
+    const ms = script.startsWith(WALK_PREFIX) ? 75000 : stepMs;
+    const expires = Date.now() + ms;
+    const guarded = '(() => { const current = () => location.hostname === ' + JSON.stringify(WA_HOST()) + ' && Date.now() < ' + expires + ';' +
+      'if (!current()) throw Error("Expired WhatsApp operation");' +
+      'const setTimeout = (fn, delay) => window.setTimeout(() => { if (current()) fn(); }, delay);' +
+      'return (' + script + '); })()';
+    return step(wc, () => wc.mainFrame.executeJavaScript(guarded, true), ms, true);
+  };
 
   async function ready(identity) {
     const { tab, wc } = await wcFor(identity);
@@ -655,7 +693,10 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
       const end = Date.now() + 15000;
       while (Date.now() < end && state !== 'ready' && state !== 'unlinked') { await sleep(500); state = await js(wc, LINKED); }
     }
-    if (state !== 'ready') {
+    if (state !== 'ready' && state !== 'unlinked') {
+      throw new Error(`WhatsApp in ${whose(identity)} is still loading. The link state is unknown.`);
+    }
+    if (state === 'unlinked') {
       throw new Error(`WhatsApp in ${whose(identity)} is not linked yet. The person opens the WhatsApp tab in that folder once and scans the code with their phone; after that it stays linked and nobody has to touch it again.`);
     }
     return { tab, wc };
@@ -670,13 +711,13 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
   async function openByNumber(tab, wc, want, identity) {
     if (inFront(tab)) throw new Error(`There is no chat with ${want} on the WhatsApp in ${whose(identity)} yet, and opening one means reloading the WhatsApp tab you have in front of you. Nothing was opened.`);
     const url = new URL(`send?phone=${digitsOf(want)}`, WA()).toString();
-    await wc.loadURL(url).catch(() => {});
+    await step(wc, () => wc.loadURL(url), 30000);
     const end = Date.now() + 30000;
     while (Date.now() < end) {
       await sleep(500);
       const state = await js(wc, LINKED).catch(() => 'loading');
       if (state !== 'ready') continue;
-      if (typeof wake === 'function') await wake(tab);
+      if (typeof wake === 'function') await step(wc, () => wake(tab));
       const n = await js(wc, OPEN_CHAT_NAME).catch(() => '');
       if (n && sameChat(n, want)) return n;
       const bad = await js(wc, `/invalid|isn.t on whatsapp|not on whatsapp/i.test(document.body.innerText)`).catch(() => false);
@@ -765,15 +806,15 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
       for (let i = 0; i < 15 && !(await js(wc, MENU_OPEN)); i++) await sleep(150);
       let fed = null; let why = '';
       for (const selector of INPUTS[kind]) {
-        try { fed = await attachFiles(wc, list, { selector, drop: false }); break; } catch (e) { why = e.message; }
+        try { fed = await step(wc, () => attachFiles(wc, list, { selector, drop: false }), 30000, true); break; } catch (e) { if (e.code === 'WA_INTERRUPTED') throw e; why = e.message; }
       }
       if (!fed) {
         for (const selector of MENU_ITEM[kind]) {
-          try { fed = await attachFiles(wc, list, { selector, controlsOnly: true, drop: false, chooserMs: 4000 }); break; } catch (e) { why = e.message; }
+          try { fed = await step(wc, () => attachFiles(wc, list, { selector, controlsOnly: true, drop: false, chooserMs: 4000 }), 30000, true); break; } catch (e) { if (e.code === 'WA_INTERRUPTED') throw e; why = e.message; }
         }
       }
       if (!fed) {
-        try { fed = await attachFiles(wc, list, { controlText: ITEMS[kind], controlsOnly: true, drop: false, chooserMs: 4000 }); } catch (e) { why = e.message; }
+        try { fed = await step(wc, () => attachFiles(wc, list, { controlText: ITEMS[kind], controlsOnly: true, drop: false, chooserMs: 4000 }), 30000, true); } catch (e) { if (e.code === 'WA_INTERRUPTED') throw e; why = e.message; }
       }
       if (!fed) {
         await js(wc, ESCAPE).catch(() => {});
@@ -945,11 +986,24 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
   // (11-Nov-2026). Calls for the same account now wait their turn; the two accounts never wait
   // for each other, because they are two separate tabs.
   const queues = new Map();
-  const inLine = (identity, job) => {
+  const inLine = (identity, job, create = false) => {
     const prev = queues.get(identity) || Promise.resolve();
-    const next = prev.catch(() => {}).then(job);
-    queues.set(identity, next.catch(() => {}));
-    return next;
+    const deadline = Date.now() + queueMs;
+    let timer, expired = false;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => { expired = true; reject(new Error('WhatsApp queue timed out before this request started.')); }, queueMs);
+    });
+    const next = prev.then(() => {
+      clearTimeout(timer);
+      if (expired || Date.now() >= deadline) throw new Error('WhatsApp request expired before starting.');
+      who(identity); // permissions may have changed while waiting
+      const tab = tabFor(identity) || (create && openTab({ url: WA(), identity, background: true, agent: true }));
+      return tab ? usingTab(tab, job) : job();
+    });
+    const tail = next.catch(() => {});
+    queues.set(identity, tail);
+    tail.then(() => { if (queues.get(identity) === tail) queues.delete(identity); });
+    return Promise.race([next, timeout]);
   };
 
   // One door for every agent. The account is named in words, never assumed.
@@ -973,6 +1027,15 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
     }
     if (!actions[action]) throw new Error(`WhatsApp can do: ${Object.keys(actions).join(', ')}.`);
     const identity = who(a.who || a.account || a.identity);
+    // A read-only health check on an already loaded tab needs no search,
+    // navigation, selection or wait for an unrelated in-flight operation.
+    if (action === 'status' && !a.show) {
+      const tab = tabFor(identity);
+      const wc = tab?.view?.webContents;
+      if (wc && !wc.isDestroyed() && hostOf(wc.getURL()) === WA_HOST() && !wc.isLoading()) {
+        return usingTab(tab, () => actions.status({ tab, wc, identity }));
+      }
+    }
     // Files are checked before WhatsApp is touched: a bad path never opens a chat.
     let vetted = null;
     const hasFiles = a.files !== undefined && a.files !== null && !(Array.isArray(a.files) && !a.files.length);
@@ -997,7 +1060,7 @@ function makeWhatsApp({ tabs, openTab, ensureView, hostOf, activate, programId, 
         await sleep(800);
         return run(action, a, identity, job);
       }
-    });
+    }, true);
   };
 }
 

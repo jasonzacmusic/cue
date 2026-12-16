@@ -5444,6 +5444,10 @@ function unsize(t) {
 function sleepAgain(t) {
   clearTimeout(t.awakeTimer);
   if (!t.awake) return;
+  if (t.whatsappBusy) {
+    t.awakeTimer = setTimeout(() => sleepAgain(t), AWAKE_MS);
+    return;
+  }
   t.awake = false;
   const wc = liveContents(t.view);
   if (!wc) return;
@@ -5986,7 +5990,7 @@ function cycle(d) {
 // Cue's own pages (Boards, Library...) are small and are where your work is laid out, so they never
 // sleep: waking one reloaded it, and Boards went blank while its pictures came back.
 const OWN_PAGE_AWAKE = /^cue:\/\/(boards|library|bills|thumbcheck)/i;
-function mustStayAwake(t) { return t.holdAwake || t.dirty || t.id === recTabId || OWN_PAGE_AWAKE.test(String(t.url || '')); }
+function mustStayAwake(t) { return !!t.whatsappBusy || t.holdAwake || t.dirty || t.id === recTabId || OWN_PAGE_AWAKE.test(String(t.url || '')); }
 setInterval(() => {
   const mins = settings && store ? settings().sleepMinutes : 30;
   const cutoff = Date.now() - mins * 60000;
