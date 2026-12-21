@@ -4,6 +4,10 @@ Cue is Nathaniel School of Music's free, open-source browser, built on Electron 
 Owner: Jason Zac, a non-coder who works by voice. GitHub (`main`) is the source of truth.
 `AGENTS.md` points here so Codex reads the same file.
 
+## 0.7.32 — WhatsApp's chat list is never scrolled
+
+Until 21-Dec-2026 `cue_whatsapp` found chats by scrolling the person's own list from top to bottom, and a job that looked for somebody who was not there left it at the bottom. Every scheduled job did this in the tab Jason reads. Chats are now read and opened from WhatsApp's own memory (`MEMORY_ROWS`, `OPEN_VIA_MEMORY` in `whatsapp.js`: `WAWebCollections`, `WAWebCmd`). If WhatsApp moves those, Cue uses its search, then the rows drawn on screen, and says so in the answer. A background job ends with the list at the top; with the tab in front of the person the list and search box are left alone. `cue_scroll` refuses WhatsApp. Never bring list walking back. `test/whatsapp.js` records every place the list has been.
+
 ## 0.7.28 — Music practice and reliable playback controls
 
 Cue uses the current track and provider metadata to identify music. Spoken audio retains play and pause without practice controls. Supported music starts visual beat sync by default, with an optional audible click. The loop timeline shows the playhead and A/B points. Mark time saves a seekable marker for the track and copies its link. Play and pause stay available on loaded media tabs and pins. A clickable sidebar badge shows active speed, transpose, loop and beat sync for that tab. Escape and View → Exit Video Full Screen return control to the browser.

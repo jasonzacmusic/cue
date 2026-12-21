@@ -25,7 +25,7 @@ const filler = Array.from({ length: 50 }, (_, i) => ({ name: `Student ${String(i
 const CHATS = {
   personal: [
     { name: 'Jatin', when: '14:03', last: 'Sending the files tonight', unread: 2 },
-    { name: 'Mom', when: '12:40', last: 'Did you eat', unread: 0 },
+    { name: 'Mom', when: '12:40', last: 'Did you eat', unread: 0, phone: '919800000001' }, // saved by name; WhatsApp still knows the number
     { name: 'Jatin Sharma', when: '09:15', last: 'Different person', unread: 0, twice: true, more: 'Second line' }, // twice: the name drawn again before the time, as an emoji name is; more: a preview over two lines
     ...filler.slice(0, 30),
     { name: 'Parth Ahire 🔍 Recruit NSM', when: 'Yesterday', last: 'Okay', unread: 0 },
@@ -44,7 +44,7 @@ const CHATS = {
   ],
 };
 
-function page(which, { nosearch = false } = {}) {
+function page(which, { nosearch = false, nomemory = false } = {}) {
   // WhatsApp shipped role=row in place of role=listitem (2-Nov-2026). The two accounts serve
   // one shape each, so a selector that only knows one of them fails this suite.
   const role = which === 'school' ? 'row' : 'listitem';
@@ -119,8 +119,30 @@ function page(which, { nosearch = false } = {}) {
         pane.appendChild(row);
       }
     }
-    pane.addEventListener('scroll', render);
+    // Every place the list has been, so a test can say "it never moved" and mean it.
+    window.__places = [];
+    pane.addEventListener('scroll', () => { window.__places.push(pane.scrollTop); render(); });
     render();
+    // WhatsApp's own memory of the chats, as the real page keeps it (21-Dec-2026): not in order, with
+    // groups that never had a message and archived chats in it, which the list on screen leaves out.
+    if (!${JSON.stringify(nomemory)}) {
+      const at = (hhmm, i) => { const d = new Date(); const m = /^(\\d\\d):(\\d\\d)$/.exec(hhmm); d.setHours(m && i < 3 ? +m[1] : 7, m && i < 3 ? +m[2] : 59, 0, 0); return d / 1000 - (i < 3 ? 0 : i * 60); };
+      const models = data.map((c, i) => {
+        const digits = c.phone || (/[A-Za-z]/.test(c.name) ? '' : c.name.replace(/\\D/g, ''));
+        return { id: { server: digits ? 'lid' : 'g.us', user: 'x' + i }, contact: digits ? { phoneNumber: { server: 'c.us', user: digits } } : null,
+          formattedTitle: c.name, t: at(c.when, i), archive: false, unreadCount: c.unread, get active() { return current === (c.opens || c.name); },
+          msgs: { getModelsArray: () => [{ type: c.call ? 'call_log' : 'chat', body: c.more ? c.last + '\\n' + c.more : c.last }, { type: 'e2e_notification', body: 'noise' }] } };
+      });
+      const none = { getModelsArray: () => [] };
+      models.push({ id: { server: 'g.us', user: 'g' }, formattedTitle: 'Silent Group', unreadCount: 0, msgs: none },
+        { id: { server: 'g.us', user: 'a' }, formattedTitle: 'Archived Group', t: 5, archive: true, unreadCount: 9, msgs: none });
+      models.reverse();
+      window.require = (n) => {
+        if (n === 'WAWebCollections') return { Chat: { getModelsArray: () => models } };
+        if (n === 'WAWebCmd') return { Cmd: { openChatBottom: async ({ chat }) => { const c = data.find((x) => x.name === chat.formattedTitle); draw(c.opens || c.name); } } };
+        throw Error('no module ' + n);
+      };
+    }
     pane.addEventListener('click', (e) => {
       const row = e.target.closest('[role=listitem], [role=row]');
       if (!row || !row.dataset.name) return;
@@ -315,7 +337,7 @@ module.exports = async ({ app, agentApi, tabs, openTab, getState, userFolders, a
       if (req.url.startsWith('/gmail') && /[?&](?:view|tf)=cm\b/.test(req.url)) return res.end(composePage());
       if (req.url.startsWith('/gmail')) return res.end(gmailPage());
       const which = req.url.startsWith('/school') ? 'school' : req.url.startsWith('/blank') ? null : 'personal';
-      res.end(which ? page(which, { nosearch: /nosearch/.test(req.url) }) : '<!doctype html><title>WhatsApp</title><h1>Scan the QR code with your phone’s camera</h1><p>Link with phone number instead.</p>');
+      res.end(which ? page(which, { nosearch: /nosearch/.test(req.url), nomemory: /nomemory/.test(req.url) }) : '<!doctype html><title>WhatsApp</title><h1>Scan the QR code with your phone’s camera</h1><p>Link with phone number instead.</p>');
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -385,10 +407,12 @@ module.exports = async ({ app, agentApi, tabs, openTab, getState, userFolders, a
     check('a chat whose only history is a call says so', /Voice call/.test(num.text), num.text);
     check('the search box is empty after every call', (await boxOf(jasonTab)) === '');
 
-    // A search somebody left behind narrows every list; Cue clears it first.
+    // Words the person typed in the search are theirs: Cue reads past them and leaves them there.
     await jasonTab.view.webContents.executeJavaScript(`(() => { const b = document.querySelector('#side input'); b.value = 'jatin'; b.dispatchEvent(new Event('input', { bubbles: true })); })()`, true);
     const full = await wa({ who: 'jason', action: 'chats', limit: 60 });
     check('a search left in the box does not hide the rest of the list', /· 57 chats/.test(full.text.split('\n')[0]), full.text.split('\n')[0]);
+    check('the words the person typed in the search are still there', (await boxOf(jasonTab)) === 'jatin');
+    await jasonTab.view.webContents.executeJavaScript(`(() => { const b = document.querySelector('#side input'); b.value = ''; b.dispatchEvent(new Event('input', { bubbles: true })); })()`, true);
     const js = full.text.split('\n').find((l) => l.startsWith('Jatin Sharma')) || '';
     check('a chat list line has the time, not the name again', /^Jatin Sharma · 09:15 · /.test(js), js);
     check('a preview over two lines comes back on one line', /Different person Second line/.test(js) && full.text.split('\n').length === 58, { js, lines: full.text.split('\n').length });
@@ -416,13 +440,71 @@ module.exports = async ({ app, agentApi, tabs, openTab, getState, userFolders, a
     const seen = await jasonTab.view.webContents.executeJavaScript('window.__seen()', true);
     check('the background WhatsApp tab is awake while an agent works in it', seen.vis === 'visible' && seen.w > 0, seen);
 
-    // The search box ignored, as on 2-Nov-2026: walking the list still opens a far-down chat.
-    jasonTab.view.webContents.loadURL(`${base}/personal?nosearch`);
-    await sleep(1200);
-    const walked = await wa({ who: 'jason', action: 'read', chat: 'Priyanshu Yadav' });
-    check('with search dead, a far-down chat still opens by walking', /^Personal · Priyanshu Yadav/.test(walked.text) && /Jan 1st/.test(walked.text), walked.text.split('\n')[0]);
-    jasonTab.view.webContents.loadURL(`${base}/personal`);
-    await sleep(1200);
+    // ---- 21-Dec-2026: "why on earth are you scrolling down my WhatsApp". The list never moves.
+    const inPage = (code) => jasonTab.view.webContents.executeJavaScript(code, true);
+    const place = async (top) => { await inPage(`document.querySelector('#pane-side').scrollTop = ${top}; new Promise((r) => setTimeout(r, 120))`); await inPage('window.__places = []; 1'); };
+    const where = () => inPage(`new Promise((r) => setTimeout(() => r({ top: document.querySelector('#pane-side').scrollTop, places: window.__places }), 150))`);
+    const says = async (a) => { try { return (await wa({ who: 'jason', ...a })).text; } catch (e) { return e.message; } };
+    const stands = (w, top) => w.top === top && !w.places.length;
+    // A background job ends with the list at the top, and never took it further down on the way.
+    const atTop = (w) => w.top === 0 && w.places.every((p) => p === 0 || p === 900);
+    await place(900);
+    let w = await where();
+    check('control: the test can see the list move', (await inPage(`(async () => { const p = document.querySelector('#pane-side'); p.scrollTop = 1000; await new Promise((r) => setTimeout(r, 120)); return window.__places.length; })()`)) > 0);
+    for (const [name, a, want] of [
+      ['listing chats', { action: 'chats', limit: 60 }, /· 57 chats/],
+      ['listing unread', { action: 'chats', unreadOnly: true }, /\(2\) Jatin/],
+      ['reading a chat far down the list', { action: 'read', chat: 'Priyanshu Yadav' }, /Jan 1st/],
+      ['reading by a number saved under a name', { action: 'read', chat: '+91 98000 00001' }, /^Personal · Mom/],
+      ['sending', { action: 'send', chat: 'Jatin Sharma', message: 'List stays put' }, /^Sent .* to Jatin Sharma/],
+    ]) {
+      await place(900);
+      const said = await says(a); w = await where();
+      check(`the list is never walked, and ends at the top: ${name}`, want.test(said) && atTop(w), { said: said.slice(0, 80), w });
+    }
+    // Looking for somebody who is not there types in WhatsApp's search.
+    await place(900);
+    let said = await says({ action: 'read', chat: 'Nobody At All' }); w = await where();
+    check('looking for somebody who is not there never walks the list, and ends at the top', /No chat called/.test(said) && atTop(w), w);
+    await place(900);
+    said = await says({ action: 'search', query: 'jat' }); w = await where();
+    check('the search action ends at the top too', /Jatin/.test(said) && atTop(w), w);
+    const listed = await says({ action: 'chats', limit: 60 });
+    check('archived chats and groups with no messages stay out, as on screen', !/Archived Group|Silent Group/.test(listed));
+
+    // In front of him: not a pixel, and not a letter in his search box.
+    command('activate', { id: jasonTab.id }); await sleep(400);
+    if (getState().activeId === jasonTab.id) {
+      await place(700);
+      const missingFront = await says({ action: 'read', chat: '+91 78929 80275' });
+      const nobodyFront = await says({ action: 'read', chat: 'Nobody At All' });
+      const searchFront = await says({ action: 'search', query: 'jat' });
+      w = await where();
+      check('with WhatsApp in front of him, a number that is not there moves nothing', /in front of you/.test(missingFront) && /No chat called/.test(nobodyFront) && stands(w, 700), { missingFront, w });
+      check('with WhatsApp in front of him, a search answers from memory', /Jatin Sharma/.test(searchFront) && /not inside the conversations/.test(searchFront), searchFront);
+      // In front of him with memory gone: search has to type, and his place comes back.
+      jasonTab.view.webContents.loadURL(`${base}/personal?nomemory`); await sleep(1200); await place(700);
+      const blindFront = await says({ action: 'read', chat: 'Priyanshu Yadav' }); w = await where();
+      check('in front of him with memory gone, his place in the list comes back', /Jan 1st/.test(blindFront) && w.top === 700, { said: blindFront.split('\n')[0], w });
+      command('activate', { id: frontBefore }); await sleep(300);
+    } else check('with WhatsApp in front of him (could not bring the tab forward in the test)', false, getState().activeId);
+
+    // The search box ignored, as on 2-Nov-2026: memory still opens a far-down chat.
+    const load = async (q) => { jasonTab.view.webContents.loadURL(`${base}/personal${q}`); await sleep(1200); };
+    await load('?nosearch');
+    said = await says({ action: 'read', chat: 'Priyanshu Yadav' });
+    check('with search dead, a far-down chat still opens', /^Personal · Priyanshu Yadav/.test(said) && /Jan 1st/.test(said), said.split('\n')[0]);
+    // WhatsApp's memory moved: its search takes over, and the list is put back.
+    await load('?nomemory'); await place(900);
+    said = await says({ action: 'read', chat: 'Priyanshu Yadav' }); w = await where();
+    check('with memory gone, search opens the chat and the list ends at the top', /Jan 1st/.test(said) && atTop(w), { said: said.split('\n')[0], w });
+    said = await says({ action: 'chats', limit: 60 });
+    check('with memory gone, a list says it is only what is on screen', /Only the \d+ chats drawn on screen/.test(said), said.split('\n').pop());
+    // Both gone: it says it could not look. It never goes back to walking the list.
+    await load('?nosearch&nomemory'); await place(900);
+    said = await says({ action: 'read', chat: 'Priyanshu Yadav' }); w = await where();
+    check('with both gone it says so in words and still does not walk the list', /could read neither/.test(said) && atTop(w), { said, w });
+    await load('');
 
     // ---- files: documents and media, in both markups, and "sent" only when the bubbles are seen
     const fdir = path.join(process.env.CUE_OUT || os.tmpdir(), 'wa-files'); fs.mkdirSync(fdir, { recursive: true });

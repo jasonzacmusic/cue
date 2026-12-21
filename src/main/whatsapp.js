@@ -114,39 +114,61 @@ const ROW_READER = `const readRow = (row) => {
   return { name, when, last: last.slice(0, 120), unread: badge ? Number(badge[0]) : (unreadEl ? 1 : 0) };
 };
 const visibleRows = () => [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"]')]
-  .filter((r) => r.offsetParent !== null);
-// Say "it scrolled" out loud. A tab that is off screen gets no scroll events of its own, because
-// Chromium sends them with the next frame and a hidden tab draws no frames - so WhatsApp never drew
-// the rows further down, and a walk of the school's list saw 5 chats (11-Nov-2026).
-const nudge = () => { const p = document.querySelector('#pane-side'); if (p) p.dispatchEvent(new Event('scroll')); };`;
+  .filter((r) => r.offsetParent !== null);`;
 
-// Every chat, not just the ones drawn right now. WhatsApp only renders the rows in view, so the
-// pane is scrolled to the bottom and back, collecting names as they appear. This is what the
-// search action uses, because WhatsApp's own search cannot be driven from a script (see SEARCH).
-const WALK_PREFIX = '/* walk */';
-const WALK_ROWS = (cap) => `${WALK_PREFIX}(async () => {
-  ${ROW_READER}
-  const pane = document.querySelector('#pane-side');
-  if (!pane) return [];
-  const seen = new Map();
-  const grab = () => { for (const row of visibleRows()) { const r = readRow(row); if (r.name && !seen.has(r.name)) seen.set(r.name, r); } };
-  const was = pane.scrollTop;
-  pane.scrollTop = 0; nudge();
-  await new Promise((r) => setTimeout(r, 250));
-  grab();
-  // A tab that has only just woken draws its rows late, so one step with nothing new is not the
-  // end of the list: three in a row is (the school's first call after a restart saw 15 of 40).
-  let stale = 0;
-  for (let i = 0; i < 80 && stale < 3 && seen.size < ${Number(cap) || 400}; i++) {
-    const before = seen.size;
-    pane.scrollTop = pane.scrollTop + Math.max(300, pane.clientHeight - 100); nudge();
-    await new Promise((r) => setTimeout(r, 350 + stale * 300));
-    grab();
-    stale = seen.size === before ? stale + 1 : 0;
-    if (pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 5) { await new Promise((r) => setTimeout(r, 450)); grab(); break; }
-  }
-  pane.scrollTop = was; nudge();
-  return [...seen.values()];
+// THE CHAT LIST IS NEVER SCROLLED. This is the tab the person reads their own WhatsApp in. Until
+// 21-Dec-2026 Cue found chats by scrolling their list from top to bottom, and a job that looked for
+// somebody who was not there left it at the bottom: his list was found at 31,456 of 33,713 pixels,
+// every 20 minutes. Nothing in this file may set scrollTop on the list to look for something.
+//
+// WhatsApp holds every chat in memory, so the list is read from there: the same chats, in the same
+// order as on screen (checked live 21-Dec-2026: pinned first, then newest; a group that has never
+// had a message has no time and is not in the list). When WhatsApp moves that store, `ok` is false
+// and Cue uses WhatsApp's search, or the rows already drawn, and says so.
+const STORE_FN = `const chatStore = () => {
+  try {
+    const all = window.require('WAWebCollections').Chat.getModelsArray();
+    return Array.isArray(all) && all.length ? all : null;
+  } catch { return null; }
+};
+const listed = (all) => all.filter((c) => c.t > 0 && !c.archive && !c.isLocked && c.formattedTitle)
+  .sort((a, b) => ((b.pin || 0) - (a.pin || 0)) || (b.t - a.t));
+// The person's number: on the chat itself, or on the contact when WhatsApp files them under a
+// private id ("lid"), which is most people now.
+const phoneOf = (c) => {
+  try {
+    if (c.id.server === 'c.us') return String(c.id.user || '');
+    const p = c.contact && c.contact.phoneNumber;
+    return p ? String(p.user || '') : '';
+  } catch { return ''; }
+};`;
+
+const MEMORY_ROWS = `(() => {
+  ${STORE_FN}
+  const all = chatStore();
+  if (!all) return { ok: false, rows: [] };
+  const two = (n) => String(n).padStart(2, '0');
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const when = (t) => {
+    const d = new Date(t * 1000);
+    const days = Math.ceil((midnight - d) / 86400000);
+    if (days <= 0) return two(d.getHours()) + ':' + two(d.getMinutes());
+    if (days === 1) return 'Yesterday';
+    if (days < 7) return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()];
+    return two(d.getDate()) + '/' + two(d.getMonth() + 1) + '/' + d.getFullYear();
+  };
+  // A picture's body is its thumbnail in base64, so only a text message's body is words.
+  const lastOf = (c) => {
+    try {
+      const m = c.msgs.getModelsArray().filter((x) => !/notification|^gp2$|^protocol$/.test(x.type || '')).pop();
+      if (!m) return '';
+      const words = m.type === 'chat' ? m.body : (m.caption || '(' + String(m.type || 'message').replace(/_/g, ' ') + ')');
+      return String(words || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+    } catch { return ''; }
+  };
+  // -1 is WhatsApp's "marked as unread" by hand.
+  return { ok: true, rows: listed(all).map((c) => ({ name: String(c.formattedTitle).trim(), phone: phoneOf(c), when: when(c.t), last: lastOf(c),
+    unread: c.unreadCount > 0 ? c.unreadCount : (c.unreadCount < 0 || c.markedUnread ? 1 : 0) })) };
 })()`;
 
 const ROWS = `(() => {
@@ -288,7 +310,7 @@ const SEND_IT = `(() => {
 // common" sections, which reaches every chat, not just the ones drawn on screen, and finds unsaved
 // numbers too. A search that quietly returns everything would still be the worst failure here, so
 // it is only trusted when WhatsApp answers with its section headings (or says nothing was found);
-// otherwise Cue falls back to walking its own list, as before.
+// otherwise Cue answers from its memory of the list, or says it could not look.
 //
 // Whatever is typed is ALWAYS taken out again afterwards (CLEAR_SEARCH, in a finally). On
 // 11-Nov-2026 the box was found still holding "crio" from an earlier job, so every later list saw
@@ -368,7 +390,7 @@ const CLICK_AND_CONFIRM = `const clickAndConfirm = async (row, title) => {
   // live page 2-Nov-2026). The gridcell, then the row itself, stay behind it as fallbacks.
   const titled = row.querySelector('span[title]');
   const el = (titled && titled.closest('div')) || row.querySelector('[role="gridcell"]') || row;
-  el.scrollIntoView({ block: 'center' });
+  // No scrolling to it: these clicks are dispatched to the element itself, wherever it is.
   fire(el);
   // Then CONFIRM, because a click on the chat list is not a promise. On 2-Nov-2026 a click aimed
   // at a Satish row opened a large broadcast list instead: the list had re-rendered under it. The
@@ -404,43 +426,51 @@ const OPEN_VIA_SEARCH = (name) => `(async () => {
   return { searched: true, trusted: true, ...(await clickAndConfirm(row, choice.name)) };
 })()`;
 
-// The fallback when search cannot be trusted. WhatsApp only draws the rows in view, so the list is
-// walked from the top and the chat is clicked THE MOMENT it is drawn. The old code walked the whole
-// list to find the name, put the scroll back, and then clicked - by then the row was gone again,
-// which is why "Aishwarya" was found "among 404 chats" and still could not be opened (11-Nov-2026).
-const WALK_AND_OPEN = (name) => `${WALK_PREFIX}(async () => {
-  ${FIRE}
-  ${ROW_READER}
+// Open a chat straight from WhatsApp's memory, with its own "open this chat" call: no typing in the
+// search box, no click, and the list stays exactly where the person left it (measured live
+// 21-Dec-2026). A phone number also finds somebody saved under a name, through WhatsApp's own record.
+const OPEN_VIA_MEMORY = (name) => `(async () => {
+  ${STORE_FN}
   ${SAME_NAME_FN}
   ${CHAT_NAME_FN}
-  ${CLICK_AND_CONFIRM}
   const want = ${JSON.stringify(String(name).trim())};
-  const pane = document.querySelector('#pane-side');
-  if (!pane) return { found: false, total: 0, choices: [], offered: [] };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const titleOf = (row) => { const t = row.querySelector('span[title]'); return ((t && (t.getAttribute('title') || t.innerText)) || '').trim(); };
-  const walk = async (test) => {
-    const seen = new Set();
-    pane.scrollTop = 0; nudge(); await sleep(250);
-    for (let i = 0; i < 80; i++) {
-      for (const row of visibleRows()) { const n = titleOf(row); if (!n) continue; seen.add(n); if (test(n)) return { row, name: n, seen }; }
-      if (pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 5) break;
-      pane.scrollTop = pane.scrollTop + Math.max(300, pane.clientHeight - 100); nudge();
-      await sleep(350);
-    }
-    for (const row of visibleRows()) { const n = titleOf(row); if (n) { seen.add(n); if (test(n)) return { row, name: n, seen }; } }
-    return { row: null, seen };
-  };
-  // First pass: an exact name, clicked where it stands.
-  let hit = await walk((n) => sameName(n, want));
-  if (!hit.row) {
-    // No exact name anywhere. One unambiguous near name is allowed; then a second pass to reach it.
-    const choice = pick(want, [...hit.seen]);
-    if (!choice.name) return { found: false, total: hit.seen.size, choices: choice.choices || [], offered: [...hit.seen].slice(0, 5) };
-    hit = await walk((n) => n === choice.name);
-    if (!hit.row) return { found: false, total: hit.seen.size, choices: [], offered: [choice.name] };
+  const all = chatStore();
+  if (!all) return { ok: false };
+  let open;
+  try { const { Cmd } = window.require('WAWebCmd'); if (typeof Cmd.openChatBottom === 'function') open = (chat) => Cmd.openChatBottom({ chat }); } catch {}
+  if (!open) return { ok: false };
+  const chats = listed(all);
+  const titleOf = (c) => String(c.formattedTitle).trim();
+  const titles = chats.map(titleOf);
+  let chat = null;
+  if (isPhone(want)) chat = chats.find((c) => samePhone(phoneOf(c), want)) || chats.find((c) => sameName(titleOf(c), want));
+  if (!chat) {
+    const choice = pick(want, titles);
+    if (!choice.name) return { ok: true, found: false, total: chats.length, choices: choice.choices || [], offered: titles.slice(0, 5) };
+    chat = chats[titles.indexOf(choice.name)];
   }
-  return clickAndConfirm(hit.row, hit.name);
+  const title = titleOf(chat);
+  Promise.resolve(open(chat)).catch(() => {});
+  // Confirmed the same way as a click: the header must show this chat's name, in full.
+  for (let i = 0; i < 40; i++) {
+    const n = CHAT_NAME();
+    if (n && sameName(n, title) && chat.active !== false) return { ok: true, found: true, name: title, opened: n };
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return { ok: true, found: true, name: title, opened: CHAT_NAME(), mismatch: true };
+})()`;
+
+// Typing in WhatsApp's search swaps the list for its results and drops the person's place in it.
+// The place is noted before and put back after, once the full list is drawn again.
+const LIST_PLACE = `(() => { const p = document.querySelector('#pane-side'); return p ? p.scrollTop : 0; })()`;
+const RESTORE_PLACE = (top) => `(async () => {
+  const p = document.querySelector('#pane-side');
+  for (let i = 0; p && i < 10 && Math.abs(p.scrollTop - ${Number(top) || 0}) > 1; i++) {
+    p.scrollTop = ${Number(top) || 0};
+    p.dispatchEvent(new Event('scroll'));
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return p ? p.scrollTop : 0;
 })()`;
 
 // Which conversation is open. WhatsApp took the title attribute off the conversation header
@@ -675,9 +705,8 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
   }
 
   const js = (wc, script) => {
-    // A two-pass list walk can take about a minute. Also expire page-side
-    // work so a late renderer cannot type, click or send after its turn.
-    const ms = script.startsWith(WALK_PREFIX) ? 75000 : stepMs;
+    // Expire page-side work so a late renderer cannot type, click or send after its turn.
+    const ms = stepMs;
     const expires = Date.now() + ms;
     const guarded = '(() => { const current = () => location.hostname === ' + JSON.stringify(WA_HOST()) + ' && Date.now() < ' + expires + ';' +
       'if (!current()) throw Error("Expired WhatsApp operation");' +
@@ -700,6 +729,17 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
       throw new Error(`WhatsApp in ${whose(identity)} is not linked yet. The person opens the WhatsApp tab in that folder once and scans the code with their phone; after that it stays linked and nobody has to touch it again.`);
     }
     return { tab, wc };
+  }
+
+  // Everything that types in WhatsApp's search box goes through here: whatever is typed comes out
+  // again, and the list goes back to where the person had it.
+  async function searching(wc, work) {
+    const place = await js(wc, LIST_PLACE);
+    try { return await work(); }
+    finally {
+      await js(wc, CLEAR_SEARCH).catch(() => {});
+      await js(wc, RESTORE_PLACE(place)).catch(() => {});
+    }
   }
 
   const refuseChoices = (want, identity, choices) => {
@@ -735,27 +775,29 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
     if (already && sameChat(already, want)) return already;
 
     let hit = null;
-    // 1. WhatsApp's own search, which reaches every chat and every saved contact.
-    const viaSearch = await js(wc, OPEN_VIA_SEARCH(want));
-    await js(wc, CLEAR_SEARCH).catch(() => {});
-    if (viaSearch.searched && viaSearch.trusted) {
-      if (viaSearch.found) hit = viaSearch;
-      else if (viaSearch.choices && viaSearch.choices.length > 1) refuseChoices(want, identity, viaSearch.choices);
-    }
-    // 2. Search could not be trusted, or found nothing: walk the list and click as it is drawn.
-    let walked = null;
-    if (!hit) {
-      walked = await js(wc, WALK_AND_OPEN(want));
-      if (walked.found) hit = walked;
-      else if (walked.choices && walked.choices.length > 1) refuseChoices(want, identity, walked.choices);
+    // 1. WhatsApp's memory: every chat, and the person's list and search box are not touched.
+    const memory = await js(wc, OPEN_VIA_MEMORY(want));
+    if (memory.ok && memory.found) hit = memory;
+    else if (memory.ok && memory.choices.length > 1) refuseChoices(want, identity, memory.choices);
+    // 2. WhatsApp's own search: a saved contact with no chat yet, or a WhatsApp whose memory Cue
+    // cannot read. It types in the search box, so never in the tab the person is looking at when
+    // memory has already answered.
+    let viaSearch = {};
+    if (!hit && !(memory.ok && inFront(tab))) {
+      viaSearch = await searching(wc, () => js(wc, OPEN_VIA_SEARCH(want)));
+      if (viaSearch.searched && viaSearch.trusted) {
+        if (viaSearch.found) hit = viaSearch;
+        else if (viaSearch.choices && viaSearch.choices.length > 1) refuseChoices(want, identity, viaSearch.choices);
+      }
     }
     // 3. A phone number with no chat at all.
     if (!hit && isPhone(want)) return openByNumber(tab, wc, want, identity);
     if (!hit) {
       // Say what IS there, by name, so the mistake is obvious: a typo, or the wrong account.
-      const near = [...new Set([...(viaSearch.offered || []), ...((walked && walked.offered) || [])])].slice(0, 5);
-      const total = walked ? walked.total : 0;
-      throw new Error(`No chat called “${want}” on the WhatsApp in ${whose(identity)}${total ? `, among ${total} chat${total === 1 ? '' : 's'}` : ''}.${near.length ? ` Nearest: ${near.join(', ')}.` : ''}`);
+      const near = [...new Set([...(viaSearch.offered || []), ...(memory.offered || [])])].slice(0, 5);
+      const total = memory.total || 0;
+      const blind = !memory.ok && !viaSearch.trusted ? ' WhatsApp has changed and Cue could read neither its chat list nor its search, so this chat may exist: fix src/main/whatsapp.js.' : '';
+      throw new Error(`No chat called “${want}” on the WhatsApp in ${whose(identity)}${total ? `, among ${total} chat${total === 1 ? '' : 's'}` : ''}.${near.length ? ` Nearest: ${near.join(', ')}.` : ''}${blind}`);
     }
     if (hit.mismatch) {
       throw new Error(`Cue clicked “${hit.name}” but WhatsApp opened “${hit.opened || 'nothing'}” instead. Nothing was read or sent.`);
@@ -867,15 +909,18 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
   const actions = {
     async chats({ wc, identity, unreadOnly, limit }) {
       const want = Math.min(Number(limit) || 15, 60);
-      // Unread chats can sit anywhere, so that question walks the whole list; a plain list stops
-      // walking once it has enough.
-      let rows = await js(wc, WALK_ROWS(unreadOnly ? 400 : want + 5));
-      if (!rows.length) rows = await js(wc, ROWS);
+      const memory = await js(wc, MEMORY_ROWS);
+      let rows = memory.rows;
+      let note = '';
+      if (!memory.ok) {
+        rows = await js(wc, ROWS);
+        note = `\nOnly the ${rows.length} chats drawn on screen: Cue could not read the rest of WhatsApp's list, and never scrolls it.`;
+      }
       if (unreadOnly) rows = rows.filter((r) => r.unread > 0);
       rows = rows.slice(0, want);
-      if (!rows.length) return { text: unreadOnly ? `${label(identity)}: nothing unread.` : `${label(identity)}: no chats on screen yet.` };
+      if (!rows.length) return { text: (unreadOnly ? `${label(identity)}: nothing unread.` : `${label(identity)}: no chats on screen yet.`) + note };
       const lines = rows.map((r) => `${r.unread ? `(${r.unread}) ` : ''}${r.name}${r.when ? ` · ${r.when}` : ''}${r.last ? ` · ${r.last}` : ''}`);
-      return { text: `${label(identity)} · ${rows.length} chat${rows.length === 1 ? '' : 's'}\n${lines.join('\n')}` };
+      return { text: `${label(identity)} · ${rows.length} chat${rows.length === 1 ? '' : 's'}\n${lines.join('\n')}${note}` };
     },
 
     async read({ tab, wc, identity, chat, limit }) {
@@ -930,14 +975,15 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
     },
 
     // WhatsApp's own search when it can be trusted: chat names, contacts, and words INSIDE the
-    // conversations. When it cannot, Cue's own look over the list, and the answer says it looked at
+    // conversations. When it cannot, or the person is looking at the tab, Cue's own look over the list, and the answer says it looked at
     // names and last lines only, because a search that quietly looks at less than you think is the
     // whole reason this was rewritten.
-    async search({ wc, identity, query }) {
+    async search({ tab, wc, identity, query }) {
       const q = String(query || '').trim();
       if (!q) throw new Error('Say what to look for.');
-      const found = await js(wc, SEARCH_ROWS(q));
-      await js(wc, CLEAR_SEARCH).catch(() => {});
+      const memory = await js(wc, MEMORY_ROWS);
+      // Never typed into the search box of the tab the person is looking at.
+      const found = memory.ok && inFront(tab) ? {} : await searching(wc, () => js(wc, SEARCH_ROWS(q)));
       if (found.searched && found.trusted) {
         if (!found.rows.length) return { text: `${label(identity)}: WhatsApp found nothing for “${q}”.` };
         const groups = new Map();
@@ -945,12 +991,12 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
         const parts = [...groups].map(([k, rs]) => `${k}:\n${rs.slice(0, 12).map((r) => `${r.unread ? `(${r.unread}) ` : ''}${r.name}${r.when ? ` · ${r.when}` : ''}${r.last ? ` · ${r.last}` : ''}`).join('\n')}`);
         return { text: `${label(identity)} · WhatsApp search for “${q}”\n${parts.join('\n')}` };
       }
-      const all = await js(wc, WALK_ROWS(400));
+      const all = memory.ok ? memory.rows : await js(wc, ROWS);
       if (!all.length) return { text: `${label(identity)}: no chats to look through yet.` };
       const needle = plainName(q);
       const digits = digitsOf(q);
       const hits = all.filter((r) => plainName(r.name).includes(needle) || plainName(r.last).includes(needle)
-        || (digits.length >= 6 && digitsOf(r.name).includes(digits)));
+        || (digits.length >= 6 && (digitsOf(r.name).includes(digits) || String(r.phone || '').includes(digits))));
       const scope = `Looked at ${all.length} chat${all.length === 1 ? '' : 's'} by name and last message only, not inside the conversations.`;
       if (!hits.length) return { text: `${label(identity)}: nothing matches “${q}”. ${scope}` };
       const lines = hits.slice(0, 15).map((r) => `${r.unread ? `(${r.unread}) ` : ''}${r.name}${r.last ? ` · ${r.last}` : ''}`);
@@ -972,12 +1018,13 @@ function makeWhatsApp({ stepMs = 15000, queueMs = 90000, tabs, openTab, ensureVi
   async function run(action, a, identity, job) {
     // status has to answer for an account that is not linked, so it skips the ready() check.
     const { tab, wc } = action === 'status' ? await wcFor(identity) : await ready(identity);
-    // A search left in the box (his, or an earlier job's) hides most of the list from every action.
-    if (action !== 'status' && !inFront(tab)) await js(wc, CLEAR_SEARCH).catch(() => {});
     try {
       return await actions[action]({ ...a, identity, tab, wc, job });
     } finally {
-      if (action !== 'status') await js(wc, CLEAR_SEARCH).catch(() => {});
+      // Jason, 21-Dec-2026: "whenever you are done with the work, scroll all the way up". A job in
+      // the background leaves the list at the top, ready for him. With the tab in front of him the
+      // list is his, and stays wherever he has it.
+      if (action !== 'status' && !inFront(tab)) await js(wc, RESTORE_PLACE(0)).catch(() => {});
     }
   }
 

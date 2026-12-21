@@ -157,7 +157,10 @@ async function startAgentPort({ port, tokenFile, api }) {
       return { typed: true, url: wc.getURL() };
     },
     press: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); wc.sendInputEvent({ type: 'keyDown', keyCode: a.key }); wc.sendInputEvent({ type: 'keyUp', keyCode: a.key }); await sleep(150); return { pressed: a.key }; },
-    scroll: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, false, sc); await wc.executeJavaScript(`window.scrollBy(0, ${Number(a.dy) || 600})`, true); return { ok: true }; },
+    scroll: async (a, sc) => { const t = api.get(a.id);
+      // The person's own WhatsApp list stays where they left it (21-Dec-2026).
+      if (t && /^https:\/\/web\.whatsapp\.com\//i.test(String(t.url || ''))) throw Error('Cue never scrolls WhatsApp: it is the tab the person is reading. Use cue_whatsapp, which reads chats without moving the list.');
+      const wc = await needAwake(t, false, sc); await wc.executeJavaScript(`window.scrollBy(0, ${Number(a.dy) || 600})`, true); return { ok: true }; },
     // Say so when the script is missing. String(undefined) is the word "undefined", which evaluates
     // to nothing and comes back as a perfectly innocent null - three calls in a row looked like the
     // page was empty when the real answer was that the caller had named the argument something else.
