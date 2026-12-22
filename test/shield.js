@@ -148,11 +148,13 @@ module.exports = async function run(c) {
   check('dangerous sites: a real list was fetched', dst.dangerous > 1000, { known: dst.dangerous });
   const cached = path.join(ud, 'danger-hosts.txt');
   check('dangerous sites: kept on disk so it works offline next time', fs.existsSync(cached));
-  const lines = fs.readFileSync(cached, 'utf8').split('\n').filter(Boolean);
-  const phish = (lines.find((l) => l.endsWith('\tphishing')) || '').split('\t')[0];
-  const mal = (lines.find((l) => l.endsWith('\tmalware')) || '').split('\t')[0];
+  // Each line is host, kind, feed (the feed column arrived with per-feed refreshes).
+  const lines = fs.readFileSync(cached, 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t'));
+  const phish = (lines.find((l) => l[1] === 'phishing') || [''])[0];
+  const mal = (lines.find((l) => l[1] === 'malware') || [''])[0];
   check('dangerous sites: both kinds are known', !!phish && !!mal, { phish: !!phish, malware: !!mal });
   check('dangerous sites: a listed host is recognised', shield.verdict(`https://${phish}/pay`) === 'phishing', { host: phish });
+  check('dangerous sites: a listed malware host is recognised', !!mal && shield.verdict(`https://${mal}/`) === 'malware', { host: mal });
   check('dangerous sites: so is anything under it', shield.verdict(`https://login.${phish}/`) === 'phishing');
   check('dangerous sites: an ordinary site is not', !shield.verdict('https://www.google.com/'));
   check('dangerous sites: the school is not', !shield.verdict('https://learning-portal.nathanielschool.com/'));

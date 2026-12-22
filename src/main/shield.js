@@ -109,7 +109,8 @@ const COSMETIC_OFF = /^https:\/\/(accounts\.google\.[a-z.]+\/|([\w-]+\.)*(youtub
 
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase(); } catch { return ''; } };
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
-const LOCAL_HOST_RE = /^(localhost|0\.|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[::1\])/i;
+// Whole addresses only: "10.evil.example" is somebody's website, not this network.
+const LOCAL_HOST_RE = /^(localhost|\[::1\]|(0|10|127)(\.\d{1,3}){3}|(192\.168|172\.(1[6-9]|2\d|3[01])|169\.254)(\.\d{1,3}){2})$/i;
 
 // RFC 3492 Punycode decoder for single DNS labels ("xn--pple-43d" -> "аpple"), zero dependencies.
 function decodePunycode(label) {

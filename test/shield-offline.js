@@ -129,6 +129,33 @@ async function quest() {
   await cold.start({});
   check('desktop: cold offline launch carries bundled baseline threats (>10,000 hosts)', cold.status().dangerous > 10000, cold.status().dangerous);
 
+  // Rules Ghostery comments out as duplicates of lists Cue does not bundle must be live on a first launch.
+  const missing = ['https://static.hotjar.com/c/hotjar-123.js', 'https://ads.bridgetrack.com/tag.js'].filter((u) => !cold.matches(u, 'https://example.com/', 'script'));
+  check('desktop: a first launch carries the rules shared with other lists', missing.length === 0, missing);
+  const bundled = require('node:zlib').gunzipSync(fs.readFileSync(path.join(__dirname, '../assets/shield/easylist-easyprivacy.txt.gz'))).toString('utf8');
+  check('desktop: no bundled rule is left commented out as a duplicate', !bundled.includes('! [dup] from '));
+
+  // Malware feeds that fail (one refused, one empty, one unreachable) must not cost the bundled malware hosts.
+  const bundledDanger = require('node:zlib').gunzipSync(fs.readFileSync(path.join(__dirname, '../assets/shield/danger-baseline.txt.gz'))).toString('utf8').split('\n').map((l) => l.split('\t'));
+  const bundledDangerHosts = new Set(bundledDanger.map((l) => l[0]));
+  const bundledMalware = bundledDanger.find((l) => l[1] === 'malware')[0];
+  const partDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-shield-part-'));
+  const partFetch = async (u) => {
+    if (u.includes('phishing')) return { ok: true, status: 200, headers: { get: () => '"p"' }, text: async () => '0.0.0.0 new-phish.invalid\n' };
+    if (u.includes('urlhaus')) return { ok: false, status: 503, headers: { get: () => '' }, text: async () => 'busy' };
+    if (u.includes('pup')) return { ok: true, status: 200, headers: { get: () => '' }, text: async () => '# nothing today\n' };
+    throw new Error('offline');
+  };
+  const part = createShield({ dir: partDir, fetchImpl: partFetch, log: () => {} });
+  await part.start({});
+  await part.refreshDanger();
+  check('desktop: failed malware feeds leave the bundled malware hosts in place', part.verdict(`https://${bundledMalware}/`) === 'malware' && part.verdict('https://new-phish.invalid/') === 'phishing', bundledMalware);
+
+  // A listed website whose name merely starts like a local address is still caught; real local addresses never are.
+  const lookalike = [...bundledDangerHosts].filter((h) => /^(0|10|127)\..*[a-z]/.test(h));
+  check('desktop: a dangerous name starting like a local address is caught', lookalike.length > 0 && lookalike.every((h) => cold.verdict(`https://${h}/`)), lookalike);
+  check('desktop: real local addresses are left alone', !['http://localhost:3000/', 'http://10.0.0.5/', 'http://127.0.0.1:8080/', 'http://192.168.1.9/', 'http://172.16.0.1/', 'http://[::1]/'].some((u) => cold.verdict(u)));
+
   // A malformed %-escape in the user part of a link must not throw out of a navigation handler.
   let threw = null;
   try { d.shield.verdict('https://a%E0%A4@example.com/'); } catch (e) { threw = e.name; }
