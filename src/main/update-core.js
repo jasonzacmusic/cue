@@ -402,9 +402,19 @@ function startWindowsSwap({ script, waitPid, live, staged, result, version = '',
         ['-NoProfile', '-NonInteractive', '-EncodedCommand', encode(invocation)],
         { cwd: path.dirname(script), env, windowsHide: true, stdio: ['ignore', fd, fd] });
     } finally { fs.closeSync(fd); }
+    const t0 = Date.now(); const seen = [`pid=${launcher.pid}`];
+    launcher.once('spawn', () => seen.push(`spawn@${Date.now() - t0}`));
+    const probe = (label, file, args, opts) => { try { const q = Date.now(); const c = spawn(file, args, { windowsHide: true, ...opts }); let o = ''; if (c.stdout) c.stdout.on('data', (d) => { o += d; });
+      c.once('error', (e) => seen.push(`${label}:err ${e.message}`)); c.once('exit', (x) => seen.push(`${label}:exit ${x}@${Date.now() - q} ${o.trim().slice(0, 1500)}`)); } catch (e) { seen.push(`${label}:throw ${e.message}`); } };
+    const cimg = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+    probe('cmd-ignore', cimg, ['/c', 'exit 0'], { stdio: 'ignore' });
+    probe('ps-ignore', executable, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { stdio: 'ignore' });
+    probe('ps-pipe', executable, ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.ToString(); $env:PROCESSOR_ARCHITECTURE'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    setTimeout(() => probe('tasks', executable, ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'powershell|cmd|conhost|Cue|WerFault' } | ForEach-Object { \"$($_.ProcessId)<$($_.ParentProcessId) $($_.Name) cpu=$($_.UserModeTime) thr=$($_.ThreadCount)\" }"], { stdio: ['ignore', 'pipe', 'pipe'] }), 12_000);
     const timer = setTimeout(() => {
+      let l = ''; try { l = fs.readFileSync(log, 'utf8').slice(0, 800); } catch {}
       launcher.kill();
-      reject(new Error('Windows did not start the update worker in time'));
+      reject(new Error('Windows did not start the update worker in time DIAG ' + JSON.stringify({ seen, exitCode: launcher.exitCode, log: l })));
     }, 30_000);
     launcher.once('error', (error) => { clearTimeout(timer); reject(error); });
     launcher.once('exit', (code) => {
