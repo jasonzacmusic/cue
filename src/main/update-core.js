@@ -372,7 +372,11 @@ function writeWinSwap(dir) {
   return out;
 }
 
-function startWindowsSwap({ script, waitPid, live, staged, result, version = '', relaunch = '', failAfterAside = false, timeoutSec = 90, launchFn = spawn, env = process.env } = {}) {
+// The first PowerShell on a slow or busy PC can take most of a minute to start (measured on Windows
+// ARM, 22-Dec-2026: 30 seconds was sometimes too short, and the update was then abandoned).
+const WIN_LAUNCH_MS = 90_000;
+
+function startWindowsSwap({ script, waitPid, live, staged, result, version = '', relaunch = '', failAfterAside = false, timeoutSec = 90, launchMs = WIN_LAUNCH_MS, launchFn = spawn, env = process.env } = {}) {
   // Pass the invocation as one PowerShell command. Script parameters like
   // -Version then belong to the script, never to powershell.exe itself.
   const literal = (value) => "'" + String(value).replace(/['\u2018-\u201b]/g, "$&$&") + "'";
@@ -405,7 +409,7 @@ function startWindowsSwap({ script, waitPid, live, staged, result, version = '',
     const timer = setTimeout(() => {
       launcher.kill();
       reject(new Error('Windows did not start the update worker in time'));
-    }, 30_000);
+    }, launchMs);
     launcher.once('error', (error) => { clearTimeout(timer); reject(error); });
     launcher.once('exit', (code) => {
       clearTimeout(timer);
