@@ -1,0 +1,622 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cue <cue@localhost>
+Date: Wed, 23 Dec 2026 19:46:51 +0530
+Subject: [PATCH] Cue Quest leaves a website's film without closing, and keeps
+ its shield
+
+---
+ app/build.gradle                              |   2 +-
+ .../browser/api/impl/GeckoWebExtension.kt     |  18 +-
+ .../wolvic/browser/CueCinemaPlayer.java       |  29 ++-
+ .../com/igalia/wolvic/browser/Services.kt     |   6 +-
+ .../content/TrackingProtectionStore.java      |   7 +-
+ .../wolvic/browser/engine/SessionStore.java   |   3 +-
+ .../wolvic/browser/extensions/CueShield.kt    |  43 ++--
+ .../wolvic/browser/extensions/LivePorts.java  |  41 ++++
+ .../igalia/wolvic/ui/CueCinemaCloseTest.java  | 190 ++++++++++++++++++
+ .../com/igalia/wolvic/ui/LivePortsTest.java   |  48 +++++
+ 10 files changed, 351 insertions(+), 36 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/extensions/LivePorts.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/CueCinemaCloseTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/LivePortsTest.java
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 551e04c..b52e14f 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.8.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.8.2' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
+index 35bd7d2..727261d 100644
+--- a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
++++ b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
+@@ -10,6 +10,7 @@ import com.igalia.wolvic.browser.api.await
+ import com.igalia.wolvic.browser.api.impl.SessionImpl
+ import com.igalia.wolvic.browser.engine.Session
+ import com.igalia.wolvic.browser.engine.SessionStore
++import com.igalia.wolvic.browser.extensions.LivePorts
+ import mozilla.components.concept.engine.EngineSession
+ import mozilla.components.concept.engine.Settings
+ import mozilla.components.concept.engine.webextension.*
+@@ -29,7 +30,7 @@ class GeckoWebExtension(
+         val runtime: GeckoRuntime
+ ) : WebExtension(nativeExtension.id, nativeExtension.location, true) {
+ 
+-    private val connectedPorts: MutableMap<PortId, Port> = mutableMapOf()
++    private val connectedPorts = LivePorts<PortId, Port>()
+     private val logger = Logger("GeckoWebExtension")
+ 
+     /**
+@@ -50,7 +51,7 @@ class GeckoWebExtension(
+             }
+ 
+             override fun onDisconnect(port: GeckoNativeWebExtension.Port) {
+-                connectedPorts.remove(PortId(name))
++                connectedPorts.closed(PortId(name), port)
+                 messageHandler.onPortDisconnected(GeckoPort(port))
+             }
+         }
+@@ -60,7 +61,7 @@ class GeckoWebExtension(
+             override fun onConnect(port: GeckoNativeWebExtension.Port) {
+                 port.setDelegate(portDelegate)
+                 val geckoPort = GeckoPort(port)
+-                connectedPorts[PortId(name)] = geckoPort
++                connectedPorts.opened(PortId(name), port, geckoPort)
+                 messageHandler.onPortConnected(geckoPort)
+             }
+ 
+@@ -90,7 +91,7 @@ class GeckoWebExtension(
+ 
+             override fun onDisconnect(port: GeckoNativeWebExtension.Port) {
+                 val geckoPort = GeckoPort(port, session)
+-                connectedPorts.remove(PortId(name, session))
++                connectedPorts.closed(PortId(name, session), port)
+                 messageHandler.onPortDisconnected(geckoPort)
+             }
+         }
+@@ -100,7 +101,7 @@ class GeckoWebExtension(
+             override fun onConnect(port: GeckoNativeWebExtension.Port) {
+                 port.setDelegate(portDelegate)
+                 val geckoPort = GeckoPort(port, session)
+-                connectedPorts[PortId(name, session)] = geckoPort
++                connectedPorts.opened(PortId(name, session), port, geckoPort)
+                 messageHandler.onPortConnected(geckoPort)
+             }
+ 
+@@ -134,7 +135,7 @@ class GeckoWebExtension(
+      * See [WebExtension.getConnectedPort].
+      */
+     override fun getConnectedPort(name: String, session: EngineSession?): Port? {
+-        return connectedPorts[PortId(name, session)]
++        return connectedPorts.get(PortId(name, session))
+     }
+ 
+     /**
+@@ -142,10 +143,9 @@ class GeckoWebExtension(
+      */
+     override fun disconnectPort(name: String, session: EngineSession?) {
+         val portId = PortId(name, session)
+-        val port = connectedPorts[portId]
+-        port?.let {
++        connectedPorts.get(portId)?.let {
+             it.disconnect()
+-            connectedPorts.remove(portId)
++            connectedPorts.closed(portId, (it as GeckoPort).nativePort)
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+index 0d46e5c..29ace8e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+@@ -27,6 +27,8 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+ import com.igalia.wolvic.browser.extensions.CueShield;
+ 
+ import java.io.IOException;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
+ import java.util.concurrent.TimeUnit;
+ import java.util.stream.Collectors;
+ 
+@@ -143,10 +145,27 @@ public final class CueCinemaPlayer {
+     public void close() {
+         if (closed) return;
+         closed = true;
+-        client.dispatcher().cancelAll();
+-        player.clearVideoSurface(surface);
+-        player.release();
+-        client.connectionPool().evictAll();
+-        surface.release();
++        shut(client, () -> {
++            player.clearVideoSurface(surface);
++            player.release();
++            surface.release();
++        });
++    }
++
++    /**
++     * Stops what a player still fetches, lets the player go at once, and closes its connections after it.
++     * Closing a secure connection writes a goodbye to it, and Android ends an app that uses the network on its main
++     * thread. So that is done on a thread of its own, which nobody waits for. Every player has connections of its own:
++     * the next one is not touched by this.
++     */
++    public static void shut(OkHttpClient client, Runnable release) {
++        ExecutorService away = Executors.newSingleThreadExecutor();
++        away.execute(() -> client.dispatcher().cancelAll());
++        try {
++            release.run();
++        } finally {
++            away.execute(() -> client.connectionPool().evictAll());
++            away.shutdown();
++        }
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/Services.kt b/app/src/common/shared/com/igalia/wolvic/browser/Services.kt
+index ac71202..d9ef5ca 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/Services.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/Services.kt
+@@ -28,9 +28,7 @@ import mozilla.components.service.fxa.manager.FxaAccountManager
+ import mozilla.components.service.fxa.manager.SCOPE_PROFILE
+ import mozilla.components.service.fxa.manager.SCOPE_SYNC
+ import mozilla.components.service.fxa.sync.GlobalSyncableStoreProvider
+-import mozilla.components.support.base.log.Log
+ import mozilla.components.support.base.log.logger.Logger
+-import mozilla.components.support.base.log.sink.AndroidLogSink
+ import mozilla.components.support.rusthttp.RustHttpConfig
+ import mozilla.components.support.rustlog.RustLog
+ 
+@@ -59,8 +57,8 @@ class Services(val context: Context, places: Places): WSession.NavigationDelegat
+         }
+         RustHttpConfig.setClient(lazy { EngineProvider.createClient(context) })
+ 
+-        // Make sure we get logs out of our android-components.
+-        Log.addSink(AndroidLogSink())
++        // Cue: Mozilla's components are given nowhere to write a log. They would name every page whose icon they load
++        // in the headset's own log, also in Vanish. Cue's own lines are taken out when it is built (proguard-rules.pro).
+ 
+         GlobalSyncableStoreProvider.configureStore(SyncEngine.Bookmarks to lazy {places.bookmarks})
+         GlobalSyncableStoreProvider.configureStore(SyncEngine.History to lazy {places.history})
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
+index 48bd3fe..638b3fe 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
+@@ -121,6 +121,11 @@ public class TrackingProtectionStore implements DefaultLifecycleObserver,
+         return new ArrayList<>(normalAllowed());
+     }
+ 
++    @NonNull
++    public synchronized List<String> getAllowedInVanish() {
++        return new ArrayList<>(mVanishAllowed);
++    }
++
+     private static String hostOf(String url) {
+         String host = UrlUtils.getHost(url);
+         if (host == null) return "";
+@@ -138,7 +143,7 @@ public class TrackingProtectionStore implements DefaultLifecycleObserver,
+             if (allowed) set.add(host); else set.remove(host);
+             mPrefs.edit().putStringSet(CUE_ALLOWED_KEY, set).apply();
+         }
+-        CueShield.allow(host, allowed, isPrivate);
++        CueShield.sitesChanged();
+     }
+ 
+     /** Vanish ended: forget every site whose shield was switched off there. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 2940d70..6181c00 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -151,7 +151,8 @@ public class SessionStore implements
+         // Web Extensions initialization
+         BUILTIN_WEB_EXTENSIONS.forEach(extension -> BuiltinExtension.install(mWebExtensionRuntime, extension.first, extension.second));
+         // Cue's ad, tracker and dangerous-site shield, on from the first page, in normal tabs and Vanish.
+-        CueShield.install(mWebExtensionRuntime, () -> mTrackingProtectionStore.getAllowedSites());
++        CueShield.install(mWebExtensionRuntime, () -> mTrackingProtectionStore.getAllowedSites(),
++                () -> mTrackingProtectionStore.getAllowedInVanish());
+         mBrowserIconsHelper = new BrowserIconsHelper(context, mWebExtensionRuntime, ComponentsAdapter.get().getStore());
+ 
+         mRemoteImageHelper = new RemoteImageHelper(context, new HttpURLConnectionClient());
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+index 98c5438..0026ead 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+@@ -57,11 +57,13 @@ object CueShield {
+         var sender: Port? = null
+     }
+     private var allowed: () -> Collection<String> = { emptyList() }
+-    private val waiting = ArrayList<JSONObject>()
++    private var allowedInVanish: () -> Collection<String> = { emptyList() }
++    private var vanish = 0
+ 
+     @JvmStatic
+-    fun install(runtime: WebExtensionRuntime, normalAllowList: () -> Collection<String>) {
++    fun install(runtime: WebExtensionRuntime, normalAllowList: () -> Collection<String>, vanishAllowList: () -> Collection<String>) {
+         allowed = normalAllowList
++        allowedInVanish = vanishAllowList
+         runtime.installBuiltInWebExtension(ID, URL, { ext: WebExtension ->
+             extension = ext
+             ext.registerBackgroundMessageHandler(PORT, handler)
+@@ -83,13 +85,20 @@ object CueShield {
+ 
+     private val handler = object : MessageHandler {
+         override fun onPortConnected(port: Port) {
++            if (this@CueShield.port != null) lost()
+             this@CueShield.port = port
+-            send(JSONObject().put("type", "init").put("allow", JSONArray(allowed())), queue = false)
+-            synchronized(waiting) { waiting.forEach { port.postMessage(it) }; waiting.clear() }
++            port.postMessage(sites())
+         }
+ 
+         override fun onPortDisconnected(port: Port) {
++            // The shield starts again when it is allowed in Vanish. Its first connection can be told closed after its second opened.
++            if (extension?.getConnectedPort(PORT) != null) return
+             this@CueShield.port = null
++            lost()
++        }
++
++        /** The shield that knew of a film and was asked about its addresses is gone. */
++        private fun lost() {
+             cinemaChecks.values.forEach { it(false) }
+             cinemaChecks.clear()
+             cinema?.onCinemaMessage(JSONObject().put("type", "cinemaDisconnected"))
+@@ -98,6 +107,7 @@ object CueShield {
+         override fun onPortMessage(message: Any, port: Port) {
+             val data = message as? JSONObject ?: return
+             when (data.optString("type")) {
++                "sites" -> port.postMessage(sites())
+                 "cinemaAllowResult" -> cinemaChecks.remove(data.optString("check"))?.invoke(data.optBoolean("ok"))
+                 "cinemaPlay", "cinemaPick", "cinemaStop", "cinemaOptics" -> cinema?.onCinemaMessage(data)
+             }
+@@ -113,7 +123,7 @@ object CueShield {
+ 
+     @JvmStatic
+     fun cinemaState(id: String, state: String) {
+-        send(JSONObject().put("type", "cinemaState").put("id", id).put("state", state), queue = false)
++        send(JSONObject().put("type", "cinemaState").put("id", id).put("state", state))
+     }
+ 
+     // Media3 loader thread. Every network request, including HLS and redirects, needs a
+@@ -185,24 +195,27 @@ object CueShield {
+         audio.remove(session.id)?.sender?.let { runCatching { it.disconnect() } }
+     }
+ 
+-    /** The shield is off (allowed = true) or back on for one site, in normal tabs or in Vanish. */
++    // Always the whole list, never a change to it. The shield is given it when it connects and at every change, so
++    // nothing is lost while it starts again. A new number means a new Vanish: what the last one allowed is forgotten.
++    private fun sites() = JSONObject().put("type", "init").put("allow", JSONArray(allowed()))
++        .put("vanish", JSONArray(allowedInVanish())).put("round", vanish)
++
++    /** The shield is off or back on for a site, in normal tabs or in Vanish. */
+     @JvmStatic
+-    fun allow(host: String, allowed: Boolean, inVanish: Boolean) {
+-        send(JSONObject().put("type", "allow").put("host", host).put("allowed", allowed).put("private", inVanish))
++    fun sitesChanged() {
++        send(sites())
+     }
+ 
+     /** Vanish ended: forget every site switched off there. */
+     @JvmStatic
+     fun vanishEnded() {
+         stopPrivateCinema()
+-        send(JSONObject().put("type", "vanishEnded"))
++        vanish++
++        sitesChanged()
+     }
+ 
+-    private fun send(message: JSONObject, queue: Boolean = true) {
+-        val p = port
+-        if (p != null) p.postMessage(message)
+-        // Before the extension has started, normal-tab choices arrive with "init"; a Vanish
+-        // choice made that early is held here, in memory only.
+-        else if (queue && message.optString("type") != "init") synchronized(waiting) { waiting.add(message) }
++    // With no shield connected there is nobody to tell: its list comes when it connects, and a film ends with it.
++    private fun send(message: JSONObject) {
++        port?.postMessage(message)
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/extensions/LivePorts.java b/app/src/common/shared/com/igalia/wolvic/browser/extensions/LivePorts.java
+new file mode 100644
+index 0000000..530e91a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/extensions/LivePorts.java
+@@ -0,0 +1,41 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser.extensions;
++
++import java.util.HashMap;
++import java.util.Map;
++
++/**
++ * The connection that is open now, for each place that has one. When an extension or a page starts again, its new
++ * connection can open before the old one is told closed. The old one must not take the new one with it.
++ */
++public final class LivePorts<K, P> {
++    private static final class Live<P> {
++        final Object line;
++        final P port;
++
++        Live(Object line, P port) {
++            this.line = line;
++            this.port = port;
++        }
++    }
++
++    private final Map<K, Live<P>> mLive = new HashMap<>();
++
++    /** @param line the engine's own object for this connection: the same one when it opens and when it closes. */
++    public void opened(K place, Object line, P port) {
++        mLive.put(place, new Live<>(line, port));
++    }
++
++    public void closed(K place, Object line) {
++        Live<P> live = mLive.get(place);
++        if (live != null && live.line == line) mLive.remove(place);
++    }
++
++    public P get(K place) {
++        Live<P> live = mLive.get(place);
++        return live == null ? null : live.port;
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueCinemaCloseTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueCinemaCloseTest.java
+new file mode 100644
+index 0000000..73d2f8d
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/CueCinemaCloseTest.java
+@@ -0,0 +1,190 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertThrows;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.TestApplication;
++import com.igalia.wolvic.browser.CueCinemaPlayer;
++
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.io.IOException;
++import java.net.InetAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import java.util.concurrent.CopyOnWriteArrayList;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++
++import javax.net.SocketFactory;
++
++import okhttp3.OkHttpClient;
++import okhttp3.Request;
++import okhttp3.Response;
++
++/** Letting a website's film go: its connections are closed, and never on the thread that draws Cue. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = TestApplication.class)
++public class CueCinemaCloseTest {
++    private final Thread mMain = Thread.currentThread();
++    private final List<String> mDid = new CopyOnWriteArrayList<>();
++    private final CountDownLatch mAsked = new CountDownLatch(1);
++    private ServerSocket mSite;
++
++    @Before
++    public void site() throws Exception {
++        mSite = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
++        Thread thread = new Thread(() -> {
++            while (!mSite.isClosed()) {
++                try {
++                    Socket visitor = mSite.accept();
++                    Thread one = new Thread(() -> answer(visitor));
++                    one.setDaemon(true);
++                    one.start();
++                } catch (IOException closed) {
++                    return;
++                }
++            }
++        });
++        thread.setDaemon(true);
++        thread.start();
++    }
++
++    @After
++    public void gone() throws Exception {
++        mSite.close();
++    }
++
++    /** The film is small and there at once. The connection stays, as sites leave it. "/slow" is never answered. */
++    private void answer(Socket visitor) {
++        try {
++            StringBuilder asked = new StringBuilder();
++            for (int next; (next = visitor.getInputStream().read()) >= 0; ) {
++                asked.append((char) next);
++                if (asked.indexOf("\r\n\r\n") < 0) continue;
++                if (asked.indexOf("/slow") >= 0) {
++                    mAsked.countDown();
++                    continue;
++                }
++                visitor.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfilm".getBytes(StandardCharsets.US_ASCII));
++                visitor.getOutputStream().flush();
++                asked.setLength(0);
++            }
++        } catch (IOException ended) {
++            // The visitor left.
++        }
++    }
++
++    /** As Android does with a secure connection: on the main thread, closing it is an error that ends the app. */
++    private OkHttpClient client(String name) {
++        return new OkHttpClient.Builder().socketFactory(new SocketFactory() {
++            @Override public Socket createSocket() {
++                return new Socket() {
++                    private boolean mClosed;
++                    @Override public synchronized void close() throws IOException {
++                        if (Thread.currentThread() == mMain) throw new IllegalStateException("the network on the main thread");
++                        if (!mClosed) mDid.add(name + " closed");
++                        mClosed = true;
++                        super.close();
++                    }
++                };
++            }
++            @Override public Socket createSocket(String host, int port) { throw new UnsupportedOperationException(); }
++            @Override public Socket createSocket(String host, int port, InetAddress from, int fromPort) { throw new UnsupportedOperationException(); }
++            @Override public Socket createSocket(InetAddress host, int port) { throw new UnsupportedOperationException(); }
++            @Override public Socket createSocket(InetAddress host, int port, InetAddress from, int fromPort) { throw new UnsupportedOperationException(); }
++        }).build();
++    }
++
++    private Request film(String name) {
++        return new Request.Builder().url("http://127.0.0.1:" + mSite.getLocalPort() + "/" + name).build();
++    }
++
++    /** The whole film was fetched, and its connection waits for more. */
++    private void fetched(OkHttpClient client) throws Exception {
++        try (Response response = client.newCall(film("clip.mp4")).execute()) {
++            assertEquals("film", response.body().string());
++        }
++        assertEquals(1, client.connectionPool().idleConnectionCount());
++    }
++
++    private void closes(OkHttpClient client, String name) throws Exception {
++        for (int i = 0; i < 200 && !(client.connectionPool().connectionCount() == 0 && mDid.contains(name + " closed")); i++) Thread.sleep(20);
++        assertEquals("nothing of it is left open", 0, client.connectionPool().connectionCount());
++    }
++
++    @Test
++    public void theOldWayEndsCue() throws Exception {
++        OkHttpClient client = client("film");
++        fetched(client);
++        assertThrows(IllegalStateException.class, () -> client.connectionPool().evictAll());
++    }
++
++    @Test
++    public void aFilmThatIsAllThereIsLetGo() throws Exception {
++        OkHttpClient client = client("film");
++        fetched(client);
++        CueCinemaPlayer.shut(client, () -> {
++            assertEquals("the player goes on the thread it lives on", mMain, Thread.currentThread());
++            assertFalse("and before its connections", mDid.contains("film closed"));
++            mDid.add("released");
++        });
++        closes(client, "film");
++        assertEquals(List.of("released", "film closed"), mDid);
++    }
++
++    @Test
++    public void aFilmTheSiteHasNotAnsweredForIsStopped() throws Exception {
++        OkHttpClient client = client("film");
++        CountDownLatch ended = new CountDownLatch(1);
++        Thread reader = new Thread(() -> {
++            try (Response response = client.newCall(film("slow")).execute()) {
++                mDid.add("answered");
++            } catch (IOException stopped) {
++                ended.countDown();
++            }
++        });
++        reader.start();
++        assertTrue(mAsked.await(5, TimeUnit.SECONDS));
++        CueCinemaPlayer.shut(client, () -> {});
++        assertTrue("what it was waiting for stops", ended.await(5, TimeUnit.SECONDS));
++        closes(client, "film");
++    }
++
++    @Test
++    public void theNextFilmIsNotTouched() throws Exception {
++        OkHttpClient first = client("first"), next = client("next");
++        fetched(first);
++        long start = System.nanoTime();
++        CueCinemaPlayer.shut(first, () -> {});
++        assertTrue("nobody waits for the old one", System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(500));
++        fetched(next);
++        closes(first, "first");
++        fetched(next);
++        assertFalse(mDid.contains("next closed"));
++    }
++
++    @Test
++    public void aPlayerThatFailsToGoStillLetsItsConnectionsGo() throws Exception {
++        OkHttpClient client = client("film");
++        fetched(client);
++        IllegalStateException wrong = assertThrows(IllegalStateException.class, () -> CueCinemaPlayer.shut(client, () -> { throw new IllegalStateException("release"); }));
++        assertEquals("release", wrong.getMessage());
++        assertNull(wrong.getCause());
++        closes(client, "film");
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/LivePortsTest.java b/app/src/test/java/com/igalia/wolvic/ui/LivePortsTest.java
+new file mode 100644
+index 0000000..2bad379
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/LivePortsTest.java
+@@ -0,0 +1,48 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++
++import com.igalia.wolvic.browser.extensions.LivePorts;
++
++import org.junit.Test;
++
++/** Cue Shield starts again right after Cue opens, when it is allowed in Vanish. Its first connection goes, its second stays. */
++public class LivePortsTest {
++    private final LivePorts<String, String> mPorts = new LivePorts<>();
++    private final Object mFirst = new Object(), mSecond = new Object();
++
++    @Test
++    public void theOldOneIsToldClosedAfterTheNewOneOpened() {
++        mPorts.opened("shield", mFirst, "first");
++        mPorts.opened("shield", mSecond, "second");
++        mPorts.closed("shield", mFirst);
++        assertEquals("second", mPorts.get("shield"));
++        mPorts.closed("shield", mSecond);
++        assertNull(mPorts.get("shield"));
++    }
++
++    @Test
++    public void theOldOneIsToldClosedFirst() {
++        mPorts.opened("shield", mFirst, "first");
++        mPorts.closed("shield", mFirst);
++        assertNull(mPorts.get("shield"));
++        mPorts.opened("shield", mSecond, "second");
++        mPorts.closed("shield", mFirst);
++        assertEquals("second", mPorts.get("shield"));
++    }
++
++    @Test
++    public void eachPlaceHasItsOwn() {
++        mPorts.opened("shield", mFirst, "first");
++        mPorts.opened("sound", mSecond, "second");
++        mPorts.closed("sound", mSecond);
++        assertEquals("first", mPorts.get("shield"));
++        mPorts.closed("nowhere", mFirst);
++        assertEquals("first", mPorts.get("shield"));
++    }
++}
+-- 
+2.50.1 (Apple Git-155)
+

@@ -16,6 +16,8 @@ import {
 const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
 let allowNormal = new Set();
 const allowVanish = new Set();
+let vanish = null; // which Vanish this is: Cue gives each one a number
+const vanishTabs = new Set(); // the tabs open in it
 const passedNormal = new Set(); // dangerous hosts you chose to open anyway in normal tabs
 const passedVanish = new Set(); // dangerous hosts you chose to open anyway in Vanish (wiped on exit)
 let adsOn = true;
@@ -92,6 +94,21 @@ function cinemaMessage(message) {
     }
   }
 }
+// Every message from Cue holds the whole list.
+function takeSites(m) {
+  if (m.round !== vanish) wipeVanishMemory();
+  vanish = m.round;
+  allowNormal = new Set((m.allow || []).map(String));
+  allowVanish.clear();
+  for (const host of m.vanish || []) allowVanish.add(String(host));
+}
+// Vanish is also over for the shield when its last tab closes, whether Cue can be heard or not. If there is
+// a Vanish still, Cue answers with its list.
+function vanishTabGone(id) {
+  if (!vanishTabs.delete(id) || vanishTabs.size) return;
+  wipeVanishMemory();
+  port?.postMessage({ type: 'sites' });
+}
 function wipeVanishMemory() {
   allowVanish.clear();
   passedVanish.clear();
@@ -103,7 +120,8 @@ function connect(tries = 0) {
     port = browser.runtime.connectNative('cueShield');
     port.onMessage.addListener((m) => {
       if (!m || typeof m !== 'object') return;
-      if (m.type === 'init') allowNormal = new Set((m.allow || []).map(String));
+      if (m.type === 'init') takeSites(m);
+      // One change at a time, as Cue said it until 0.8.1. test/shield-parity.js, shared with desktop Cue, still does.
       else if (m.type === 'allow') {
         const set = m.private ? allowVanish : allowNormal;
         if (m.allowed) set.add(String(m.host)); else set.delete(String(m.host));
@@ -182,6 +200,7 @@ const counts = new Map(); // tabId -> { page, private, n, dirty }
 let countTimer = null;
 function counted(d, stopped) {
   if (d.tabId === undefined || d.tabId < 0) return;
+  if (d.incognito) vanishTabs.add(d.tabId);
   if (d.type === 'main_frame') { counts.set(d.tabId, { page: d.url, private: !!d.incognito, n: 0, dirty: true }); scheduleCounts(); return; }
   if (!stopped) return;
   const c = counts.get(d.tabId) || { page: pageOf(d), private: !!d.incognito, n: 0, dirty: false };
@@ -207,6 +226,7 @@ const stopCinemaForTab = (id) => {
 browser.tabs?.onRemoved?.addListener((id) => {
   counts.delete(id);
   stopCinemaForTab(id);
+  vanishTabGone(id);
 });
 browser.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
   if (frameId === 0) stopCinemaForTab(tabId);

@@ -82,6 +82,9 @@
             case "unlink": // Cue loses its shield from here on, until one of the two starts again.
                 com.igalia.wolvic.browser.components.CueAuditLink.lose();
                 break;
+            case "shield-again":
+                com.igalia.wolvic.browser.components.CueAuditLink.again();
+                break;
             case "vanish": // In, or ended: as with the buttons.
                 if ("end".equals(text)) mWindows.exitPrivateMode(); else mWindows.enterPrivateMode();
                 break;

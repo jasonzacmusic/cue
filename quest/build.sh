@@ -48,6 +48,7 @@ done
 echo "== Cue's shield"
 npm ci --prefix "$CUE/quest/shield" --ignore-scripts --no-audit --no-fund
 npm run build --prefix "$CUE/quest/shield"
+node --test "$CUE/quest/test/shield-sites.test.js"
 rm -rf app/src/main/assets/extensions/cue_shield
 cp -R "$CUE/quest/shield/dist" app/src/main/assets/extensions/cue_shield
 python3 - "$CUE/quest/shield/src/vrscreen.js" app/src/main/cpp/CueCinemaShader.h <<'PYSHADER'
@@ -177,7 +178,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
   for attempt in 1 2 3 4; do
     if ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
       --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest' \
-      --tests '*CueStartPageTest'; then break; fi
+      --tests '*CueStartPageTest' --tests '*CueCinemaCloseTest' --tests '*LivePortsTest'; then break; fi
     # The tests fetch an Android library from Maven as they start, and that sometimes fails. Only
     # then try again: a test that fails for any other reason ends the build here.
     [ "$attempt" -lt 4 ] || exit 1
