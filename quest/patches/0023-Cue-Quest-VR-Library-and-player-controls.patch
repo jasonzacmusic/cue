@@ -34,8 +34,8 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  app/src/main/cpp/CueCinemaSurface.h           |    1 +
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
- .../igalia/wolvic/ui/CueVrLibraryTest.java    |  781 +++++++++++++
- 31 files changed, 5478 insertions(+), 61 deletions(-)
+ .../igalia/wolvic/ui/CueVrLibraryTest.java    |  787 +++++++++++++
+ 31 files changed, 5484 insertions(+), 61 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
@@ -5541,10 +5541,10 @@ index 28664e0..1758574 100644
      <string name="cue_menu_home" translatable="false">Home</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
 new file mode 100644
-index 0000000..b711f4c
+index 0000000..332bb05
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
-@@ -0,0 +1,781 @@
+@@ -0,0 +1,787 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6100,7 +6100,11 @@ index 0000000..b711f4c
 +        assertEquals("Reef at dawn", film.title);
 +        assertEquals(half.line(), film.shape().line());
 +        assertEquals(90_000, film.position);
-+        assertTrue(again.hasPicture(film));
++        for (int i = 0; i < 100 && again.picture(film) == null; i++) {
++            Shadows.shadowOf(Looper.getMainLooper()).idle();
++            Thread.sleep(10);
++        }
++        assertTrue("its picture is there after a restart", again.hasPicture(film));
 +        assertEquals(VrShape.CUT_CORNERS, again.page("https://dance.example.org/solo").shape().cut);
 +        assertTrue(again.hasSite("https://zoo.example.org/"));
 +
@@ -6247,6 +6251,7 @@ index 0000000..b711f4c
 +        now.shape = VrShape.SPHERE_3D;
 +        bar.update();
 +        draw(bar, "vr-bar-shapes", 0xFF33506B);
++        did.did.clear(); // Drawing takes the clock past the four seconds after which the bar asks to go.
 +        text(bar, "Fisheye").performClick();
 +        assertEquals(Arrays.asList("shape " + VrShape.FISHEYE), did.did);
 +
@@ -6256,6 +6261,7 @@ index 0000000..b711f4c
 +        lay(around, CueCinemaBarView.WIDTH, CueCinemaBarView.HEIGHT);
 +        whole(bar);
 +        draw(bar, "vr-bar-cut", 0xFF33506B);
++        did.did.clear();
 +        text(bar, "Green").performClick();
 +        assertEquals(Arrays.asList("cut " + VrShape.CUT_GREEN), did.did);
 +

@@ -4,6 +4,47 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Cue Quest 0.9.0 · signed, not yet tried on a headset · 23 December 2026
+
+Patch 0023. VR and AR video from any website, your own films, and one library for both. No new permission, the same package and the same signing key. The Store build and listing are untouched.
+
+### Watch in VR
+
+- A page with a video Cue takes for VR gets one button on the video: **Watch in VR**, with the shape it will use (180° 3D, 360°, Fisheye 3D, AR 3D and so on). **Save**, beside it, keeps the video in the library. **More** opens the chooser of 0.8.0 with every other control. On any other video the button comes when the pointer is on it.
+- A video with an address of its own (https MP4, WebM, HLS or DASH) goes to the app's player. A video the page puts together itself, as YouTube does, is shown by the page over WebXR. Both have the same controls in front of the viewer.
+- The controls show play and pause, a time line, back 10 and forward 30 seconds, sound, shape, which colour to cut out, lying down, recentre, the room, Save and close. A trigger or a pinch brings them and they go after 4 seconds. With them away a trigger no longer pauses the film. The sticks work as before.
+- The shape comes from the file's own marks (st3d, sv3d, Apple's vexu, Matroska's), then what the site says, then the name, then the size of the picture. What somebody chooses is remembered for that website, or for that file. An unknown mark is left alone.
+- YouTube gives this engine its 360° videos whole, in one eye. It gives VR180 only as a flat 2D copy, and Cue shows that flat and says **2D version**. So does Apple's spatial video, of which only one eye is shown.
+- A film marked `_alpha`, or one with green, blue or black cut out, shows the room behind it by itself where the headset can. The room goes back to what it was afterwards.
+- Pages with a VR button of their own keep it. Sites with protected video stay with their own player.
+
+### VR Library
+
+- Open it from the New Tab page, the menu or the library panel. Its sections are Continue watching, Saved videos, My VR sites, Recently added files, 180°, 360°, 3D, AR and passthrough, Films, Favourites and one for each folder. Empty ones are not shown.
+- A saved video is the address of its page with the title, a small picture, the shape and the place. The address of the video file is never kept, because such addresses expire and can carry private keys. Opening it opens the page, with the button ready.
+- **Add to My VR sites** is in the menu.
+- Films come from folders chosen in Android's own chooser, which also reaches USB drives. Cue only reads them. MP4, M4V, MOV, MKV, WebM and TS.
+- Where a film was left is kept, except in its first 30 seconds and last 2 %. With history off, or in Vanish, nothing about watching is written. **Remove history** clears it, and the shapes chosen on websites, and keeps favourites and saved videos.
+- A web page cannot open the library, read it or start a file. All a page's copy of Cue's script can ask about is its own address.
+- `quest/vr-media/send-to-quest.sh <files or folders>` copies films over USB into `Movies/Cue VR`, sorted by shape. It writes only to a Meta headset, skips what is there, checks each copy and deletes nothing.
+
+### Into VR and out again
+
+Every way out ends in one place in the app (`cueStopCinema`) and one in the page's script. The page is told where the film was, whether it played and why it stopped. Other tabs with sound wait while a film fills the view and go on afterwards. After the headset was taken off, everything waits.
+
+| Test | What it covers |
+|---|---|
+| `quest/test/vr-page-gate.js` | The page's side in Chromium and in Firefox, with a stand-in headset: ten times by the app's player, ten times by WebXR, out by the bar, Back, the site, the end, an error, sleep and a lost picture |
+| `quest/test/vr-gate.js` | The app itself over the cable, in the audit copy: the same, with real presses, a second tab with sound and a tab closed in the middle |
+| `quest/test/run.sh` | Shapes, marks, sections, addresses, resuming, and that the app and the copying script sort alike |
+| `CueVrLibraryTest` | The library and the controls drawn from their real layouts, Vanish, history off, saved videos and sites |
+
+`CUE_AUDIT=1` builds the audit copy, an app of its own (`…quest.audit`) that a computer on the cable may drive. `quest/audit` is added to that copy and the flat one only, and the build stops if it is found in the real app.
+
+### Left for 0.9.1
+
+Both eyes of Apple spatial video, cube maps (`cuv`), and moving website tiles.
+
 ## Cue Quest 0.8.0 · signed, not yet tried on a headset · 23 December 2026
 
 Patches 0021 and 0022. The headset was not connected while this was made, so everything here is proved by building it, by tests on a computer and by using a flat copy of it in an Android emulator, never by wearing it. The Store build and listing are untouched.
