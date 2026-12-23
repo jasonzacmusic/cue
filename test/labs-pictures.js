@@ -62,6 +62,17 @@ module.exports = async (c) => {
     const bill = await until(() => c.store.data.bills.find((b) => b.name === 'Website hosting'));
     await inPage(`window.cueInternal.invoke('bills.pay', { id: ${JSON.stringify(bill.id)} })`); await sleep(1500);
     await pic('pay');
+    // The guide's first steps, as somebody new would do them: an address, the + button, another address, Side by side.
+    for (const t of [...c.tabs]) c.closeTab(t.id);
+    c.command('pay-close'); await sleep(500);
+    const go = async (host) => { const id = c.getState().activeId; c.command('navigate', { id, url: `https://${host}/` }); await until(() => c.tabs.find((t) => t.id === id && t.url.includes(host) && !t.view.webContents.isLoading())); return id; };
+    if (!c.tabs.length) c.command('new-tab', {});
+    await sleep(500); await go('printfair.example');
+    await c.ui().webContents.executeJavaScript(`document.getElementById('newtab').click()`, true); await sleep(700);
+    await go('chat.example'); await sleep(300);
+    c.command('split', { mode: 'cols2' }); await sleep(1200);
+    await pic('guide');
+    console.log('GUIDE', JSON.stringify({ temp: c.tabs.map((t) => [t.title, !!t.temp]), split: c.getState().split, at: await c.ui().webContents.executeJavaScript(`Object.fromEntries(['omnibox', 'newtab', 'ts-add', 'sideshow'].map((id) => { const r = document.getElementById(id).getBoundingClientRect(); return [id, [r.x + r.width / 2, r.y + r.height / 2]]; }).concat([['cols2', (() => { const b = document.querySelector('[data-mode="cols2"], [title^="Side by side"]'); if (!b) return null; const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()]]))`) }));
     console.log('[cue-labs] PASS pictures made');
   } catch (e) { console.log(`[cue-labs] FAIL ${e.stack}`); c.app.exit(1); return; }
   c.app.exit(0);

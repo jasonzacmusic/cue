@@ -8,11 +8,17 @@ On top of that it adds the things creators reach for every day.
 
 ## What it does
 
+- **Tabs you keep, tabs that pass.** Kept tabs stay on the left. New tabs and links open in a strip across
+  the top and clear a day after you last used them. The arrow on a top tab keeps it.
+- **Files beside the page.** A PDF from WhatsApp Web, Gmail or a portal opens next to the chat. Pictures, sound,
+  video and text open in the same pane.
+- **Pay now.** Open a bill from its reminder, in the right account, with a bar that says which site you are on.
+  Cue never fills in or submits a payment. Addresses made to look like a bank's are stopped before they load.
 - **A volume knob on every tab.** Hover the speaker on any tab and drag. A tab that is too loud
   comes down without touching the page. Mute and play/pause sit right on the tab, no right-click.
 - **One player at a time.** Start a YouTube video and the other tab that was playing pauses.
-- **Your accounts, kept apart.** Personal and School logins live side by side in separate
-  containers, so two Gmails and two Instagrams stay signed in. Vanish tabs keep nothing at all.
+- **Your accounts, kept apart.** Any number of folders, each with its own Google, WhatsApp, cookies, history,
+  passwords and downloads, and its own passcode if you want one. Vanish tabs keep nothing at all.
 - **Tabs that sort themselves.** Nathaniel School, AI & Subscriptions (with billing pages),
   Google & YouTube, Social, Code. Drag to reorder; collapse a group; mute a group.
 - **Split views.** Two side by side, top and bottom, three columns, or a grid of four, with
@@ -27,7 +33,8 @@ On top of that it adds the things creators reach for every day.
   `c` (Claude) or `gpt` before your words. Right-click any image for Google Lens.
 - **Built for AI agents.** A local, token-protected door (port 8813) and an MCP server let Claude
   Code, Codex and other AI tools open tabs, read, click and type, using your logins, without
-  touching your private tabs or the tab that is on air. Every call is logged.
+  touching your private tabs or the tab that is on air. `cue_batch` runs up to 25 steps in one call, and a page is
+  read as soon as it is ready. Every call is logged.
 - **Ad and tracker blocking** built in, except on YouTube, which is left exactly as it is in Chrome. Idle tabs sleep after 30 minutes and unused ones archive after a week.
 - **Spaces.** Teach, Create, Business and Build each keep their own tabs, usual login and layout.
 - **Move in.** Bookmarks, history, open tabs, passwords and sign-ins from Helium, Chrome, Brave, Edge and Arc (bookmarks from Safari). The old browser is left untouched.
@@ -40,7 +47,8 @@ On top of that it adds the things creators reach for every day.
 - **Video kit.** Whole-page pictures, tab recording with clean tab sound, GIFs, timestamp links and frame grabs.
 - **Designer kit.** Colour picker, palette from any image, font finder, ruler and Boards that keep every image's source.
 - **Creator kit.** Thumbnail check, shown the way viewers see it, plus YouTube Studio shortcuts.
-- **Downloads shelf** sorted by type, with a warning before a big download on a nearly full disk.
+- **Downloads bar** along the bottom: open, preview, show in folder or drag a file out. The full shelf is sorted by
+  type, with a warning before a big download on a nearly full disk.
 - **Vanish tabs** keep nothing on disk and ask before saving a download. The test suite scans the disk to prove it.
 - **Kits you can switch off.** Chrome extensions can be copied in from your other browsers.
 
