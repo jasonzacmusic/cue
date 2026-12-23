@@ -66,6 +66,9 @@ async function main() {
       finally { execFileSync('hdiutil', ['detach', mount]); }
       execFileSync('codesign', ['--verify', '--deep', '--strict', live]);
       assert.ok(core.supportsMacArchitecture(live, key));
+      // The Mac predecessor is packaged by hand for each release, so ask it which version it is.
+      oldVersion = execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', path.join(live, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
+      assert.ok(core.newer(target, oldVersion), `the predecessor ${oldVersion} has to be older than ${target}`);
     } else fs.cpSync(baseline, live, { recursive: true, verbatimSymlinks: true });
   } else {
     const repo = 'https://github.com/jasonzacmusic/cue/releases';
