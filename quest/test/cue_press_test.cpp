@@ -82,6 +82,13 @@ int main() {
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 30; ++i) a.Remember(Ray(0.0f), t += 1.0 / 72);
     Check("a hop to the next key and an instant pinch types the next key",
           std::fabs(Degrees(a.Press(Ray(2.7f), t += 1.0 / 72)) - 2.7f) < 0.1f); }
+  { bool good = true;
+    for (float apart : {1.0f, 1.5f, 1.9f}) for (int late = 0; late < 12; ++late) for (float fps : {25.0f, 72.0f, 120.0f}) {
+      CueSteadyAim a; double t = 10; for (int i = 0; i < 40; ++i) a.Remember(Ray(0.0f), t += 1.0 / fps);
+      for (int i = 0; i < late; ++i) a.Remember(Ray(apart), t += 1.0 / fps);
+      good = good && std::fabs(Degrees(a.Press(Ray(apart), t += 1.0 / fps)) - apart) < 0.1f;
+    }
+    Check("a pointer that jumps to a key close by, at any frame rate: that key", good); }
   { for (int late = 0; late < 12; ++late) {
       CueSteadyAim a; double t = 10; for (int i = 0; i < 30; ++i) a.Remember(Ray(0.0f), t += 1.0 / 72);
       for (int i = 1; i <= 9; ++i) a.Remember(Ray(0.3f * i), t += 1.0 / 72);
@@ -93,7 +100,7 @@ int main() {
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 5; ++i) a.Remember(Ray(1.0f), t += 1.0 / 72);
     Check("an old ray is not used", std::fabs(Degrees(a.Press(Ray(3.0f), t + 1.0)) - 3.0f) < 0.1f); }
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 500; ++i) a.Remember(Ray(2.0f), t += 1.0 / 120);
-    for (int i = 0; i < 10; ++i) a.Remember(Ray(2.5f), t += 1.0 / 120);
+    for (int i = 1; i <= 10; ++i) a.Remember(Ray(2.0f + 0.15f * i), t += 1.0 / 120);
     Check("the same at 120 frames a second", std::fabs(Degrees(a.Press(Ray(3.5f), t += 1.0 / 120)) - 2.0f) < 0.1f); }
   printf("%d press checks passed\n", checks);
 }
