@@ -46,8 +46,8 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  app/src/main/res/values/cue_tabs.xml          |  24 ++
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
- .../com/igalia/wolvic/ui/CueBarsTest.java     | 140 +++++++
- 42 files changed, 1806 insertions(+), 460 deletions(-)
+ .../com/igalia/wolvic/ui/CueBarsTest.java     | 145 ++++++++
+ 42 files changed, 1811 insertions(+), 460 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -3723,10 +3723,10 @@ index 7492120..9c6a9a5 100644
  }
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java
 new file mode 100644
-index 0000000..6bde584
+index 0000000..80822da
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,145 @@
 +package com.igalia.wolvic.ui;
 +
 +import static org.junit.Assert.assertEquals;
@@ -3784,6 +3784,8 @@ index 0000000..6bde584
 +        View bar = LayoutInflater.from(mContext).inflate(aLayout, new FrameLayout(mContext), false);
 +        RecyclerView list = bar.findViewById(R.id.tabsRecyclerView);
 +        assertNotNull(list.getLayoutManager());
++        View sync = bar.findViewById(R.id.sync_tabs);
++        if (sync != null) sync.setVisibility(View.GONE); // as it is without a Firefox account
 +        list.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 +            @NonNull
 +            @Override
@@ -3813,6 +3815,8 @@ index 0000000..6bde584
 +    }
 +
 +    private void draw(View aView, int aWidth, int aHeight, String aName) throws Exception {
++        // The app's widgets have a parent to take this from. Without it a button leaves out its icon.
++        aView.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
 +        aView.measure(View.MeasureSpec.makeMeasureSpec(aWidth, View.MeasureSpec.EXACTLY),
 +                View.MeasureSpec.makeMeasureSpec(aHeight, View.MeasureSpec.EXACTLY));
 +        aView.layout(0, 0, aWidth, aHeight);
@@ -3836,6 +3840,7 @@ index 0000000..6bde584
 +            assertTrue("title has room", row.findViewById(R.id.tab_title).getWidth() > dp(R.dimen.horizontal_tabs_bar_item_width) / 5);
 +            for (int id : new int[]{R.id.tab_keep_button, R.id.tab_close_button}) {
 +                View button = row.findViewById(id);
++                assertNotNull("shows its icon", ((TextView) button).getCompoundDrawables()[0]);
 +                assertTrue("wide enough to hit", button.getWidth() >= 40 * 2);
 +                assertTrue("inside its row", button.getRight() <= ((View) button.getParent()).getWidth());
 +            }
