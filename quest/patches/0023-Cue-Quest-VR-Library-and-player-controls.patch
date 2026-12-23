@@ -14,7 +14,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../wolvic/ui/views/CueCirclesDeckView.java   |   13 +
  .../wolvic/ui/views/library/LibraryPanel.java |   17 +
  .../ui/views/library/VrLibraryView.java       |  102 ++
- .../ui/views/library/VrShelvesView.java       |  801 +++++++++++++
+ .../ui/views/library/VrShelvesView.java       |  805 +++++++++++++
  .../wolvic/ui/widgets/CueCinemaBar.java       |   75 ++
  .../com/igalia/wolvic/ui/widgets/Windows.java |   13 +-
  .../dialogs/ClearHistoryDialogWidget.java     |    6 +
@@ -40,7 +40,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
  .../igalia/wolvic/ui/CueVrLibraryTest.java    |  815 +++++++++++++
- 36 files changed, 5640 insertions(+), 90 deletions(-)
+ 36 files changed, 5644 insertions(+), 90 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
@@ -2028,10 +2028,10 @@ index 0000000..3c3cafb
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
 new file mode 100644
-index 0000000..f68683f
+index 0000000..34d2fa9
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
-@@ -0,0 +1,801 @@
+@@ -0,0 +1,805 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2127,6 +2127,8 @@ index 0000000..f68683f
 +    private VrShelves.Sort mSort;
 +    private String mSearch = "", mOpen = "", mToolsLook = "", mSectionsLook = "";
 +    private int mColumns = 3, mWidth;
++    private final android.os.Handler mMain = new android.os.Handler(android.os.Looper.getMainLooper());
++    private final Runnable mFill = this::onLibraryChanged;
 +    private boolean mShown;
 +
 +    public VrShelvesView(@NonNull Context aContext, @NonNull VrLibrary aLibrary, @NonNull Actions aActions) {
@@ -2325,7 +2327,9 @@ index 0000000..f68683f
 +
 +    /** A change of the columns changes how many cards a section shows. */
 +    private void fill() {
-+        post(this::onLibraryChanged);
++        // Not the view's own post(), which waits for as long as the view is in no window.
++        mMain.removeCallbacks(mFill);
++        mMain.post(mFill);
 +    }
 +
 +    private String looks(VrFilm aFilm) {
