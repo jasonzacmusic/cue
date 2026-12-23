@@ -152,6 +152,7 @@ if [ "${CUE_FLAT:-}" = 1 ]; then
   # Wolvic's no-headset build of the same source (…quest.noapi): the same windows, bars and keyboard
   # drawn flat, to look at in an Android emulator. It has no hands, controllers or stereo.
   NAME=Cue-quest-flat
+  python3 "$CUE/quest/audit/add.py"
   TASK=assembleNoapiArm64GeckoGenericRelease
   OUTPUT='*noapi*arm64*release*.apk'
   # Pressing a phone's screen puts Android in touch mode, which takes the focus from the page and

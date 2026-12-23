@@ -1,5 +1,5 @@
 
-    // ---- The audit copy only. quest/build.sh puts this in for CUE_AUDIT=1; the real app never has it.
+    // ---- The audit copy only. quest/build.sh puts this in for CUE_AUDIT=1 and CUE_FLAT=1; the real app never has it.
     //
     // Lets quest/test/vr-gate.js drive Cue over the cable: open a page, press on it as a hand would, and ask what is
     // going on. Only the shell of a connected computer may send these (android.permission.DUMP).
@@ -51,6 +51,40 @@
                 }
                 if (button == null) throw new IllegalStateException("no button " + text);
                 button.performClick();
+                break;
+            }
+            case "close-tab":
+                mWindows.closeTabs(java.util.Collections.singletonList(window.getSession()), mWindows.isInPrivateMode(), true);
+                break;
+            case "tap": {
+                // A share of the page's width and height, pressed and let go like a trigger: a real user activation.
+                String[] at = text.split(",");
+                float x = Float.parseFloat(at[0]) * window.getPlacement().textureWidth();
+                float y = Float.parseFloat(at[1]) * window.getPlacement().textureHeight();
+                int[] step = {0};
+                boolean[] pressed = {false, false, true, true, false};
+                Runnable[] hand = new Runnable[1];
+                hand[0] = () -> {
+                    // The pointer trembles a little, as a hand does.
+                    MotionEventGenerator.dispatch(this, window, 0, true, pressed[step[0]], x + step[0] * 0.3f, y);
+                    if (++step[0] < pressed.length) mCueCinemaMain.postDelayed(hand[0], 60);
+                };
+                hand[0].run();
+                break;
+            }
+            case "watch-main": // From here on Android writes down every use of the network or the disk on the main thread.
+                android.os.StrictMode.setThreadPolicy(new android.os.StrictMode.ThreadPolicy.Builder(android.os.StrictMode.getThreadPolicy())
+                        .detectNetwork().detectDiskReads().detectDiskWrites().penaltyLog().build());
+                break;
+            case "quit": // As when Cue is closed from the headset's own menu.
+                mCueCinemaMain.post(this::finish);
+                break;
+            case "vanish": // In, or ended: as with the buttons.
+                if ("end".equals(text)) mWindows.exitPrivateMode(); else mWindows.enterPrivateMode();
+                break;
+            case "shield": { // For the site in front, as with the button in the address bar.
+                com.igalia.wolvic.browser.content.TrackingProtectionStore sites = SessionStore.get().getTrackingProtectionStore();
+                if ("off".equals(text)) sites.add(window.getSession()); else sites.remove(window.getSession());
                 break;
             }
             case "state":
@@ -105,6 +139,8 @@
                 .put("immersive", mIsPresentingImmersive.getValue()).put("room", isPassthroughEnabled()).put("canRoom", isPassthroughSupported())
                 .put("keyboard", mKeyboard != null && mKeyboard.isVisible()).put("backs", mBackHandlers.size()).put("paused", mWindows.isPaused())
                 .put("players", ((android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE)).getActivePlaybackConfigurations().size())
+                .put("film", mCueCinemaRequest != null).put("filmPlayer", mCueCinemaPlayer != null)
+                .put("vanish", mWindows.isInPrivateMode()).put("shield", com.igalia.wolvic.browser.components.CueAuditLink.state())
                 .put("dialogs", dialogs);
         return state;
     }
