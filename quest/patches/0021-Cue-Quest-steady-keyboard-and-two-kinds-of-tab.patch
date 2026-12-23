@@ -19,7 +19,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  .../wolvic/ui/viewmodel/TrayViewModel.java    |   9 +-
  .../igalia/wolvic/ui/views/CueLetterIcon.java |  75 ++++
  .../wolvic/ui/views/CustomKeyboardView.java   |  20 +-
- .../igalia/wolvic/ui/views/TabsBarItem.java   |  65 +++-
+ .../igalia/wolvic/ui/views/TabsBarItem.java   |  68 +++-
  .../wolvic/ui/widgets/AbstractTabsBar.java    |  85 ++++-
  .../wolvic/ui/widgets/HorizontalTabsBar.java  |  27 +-
  .../wolvic/ui/widgets/KeyboardWidget.java     | 345 ++++++++++++------
@@ -46,7 +46,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  app/src/main/res/values/cue_tabs.xml          |  24 ++
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
- 41 files changed, 1663 insertions(+), 460 deletions(-)
+ 41 files changed, 1666 insertions(+), 460 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -834,7 +834,7 @@ index e6169fe..417dbfc 100644
          }
          mLastX = touchX;
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
-index 7fead7f..9e79fb6 100644
+index 7fead7f..a0cc0cb 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
 @@ -14,6 +14,7 @@ import androidx.annotation.NonNull;
@@ -903,7 +903,7 @@ index 7fead7f..9e79fb6 100644
              // Null session
              mTitle.setText(null);
              mSubtitle.setText(null);
-@@ -127,6 +133,26 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+@@ -127,6 +133,29 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
          }
      }
  
@@ -923,6 +923,9 @@ index 7fead7f..9e79fb6 100644
 +
 +    private void loadLogo() {
 +        if (mSession == null) return;
++        // Vanish may have ended since this was asked for: the lookup would then count as ordinary
++        // browsing, and leave the site's logo in the icon cache on disk.
++        if (mSession.isPrivateMode() && !com.igalia.wolvic.vanish.Vanish.isActive()) return;
 +        SessionStore.get().getBrowserIcons().loadIntoView(
 +                mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
 +    }
@@ -930,7 +933,7 @@ index 7fead7f..9e79fb6 100644
      public Session getSession() {
          return mSession;
      }
-@@ -141,6 +167,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+@@ -141,6 +170,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
              return;
          }
          mTitle.setText(getWindowPrefixedTitle(mSession.getCurrentUri(), title));
@@ -940,7 +943,7 @@ index 7fead7f..9e79fb6 100644
      }
  
      @Override
-@@ -156,8 +185,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+@@ -156,8 +188,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
          } else {
              mSubtitle.setText(UrlUtils.stripProtocol(url));
          }
@@ -950,7 +953,7 @@ index 7fead7f..9e79fb6 100644
      }
  
      private String getWindowPrefixedTitle(String url, String title) {
-@@ -184,15 +212,14 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+@@ -184,15 +215,14 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
  
      @Override
      public void onSessionStateChanged(Session aSession, boolean aActive) {
@@ -968,7 +971,7 @@ index 7fead7f..9e79fb6 100644
              mDelegate.onClose(this);
          }
      }
-@@ -202,5 +229,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+@@ -202,5 +232,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
          if (mTitle != null) {
              mTitle.setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
          }
