@@ -286,6 +286,8 @@ function render() {
   renderGutters();
   renderLive();
   renderDownloads();
+  renderShelf();
+  renderPreviewHead();
   renderExtras();
   const a = S.agent;
   const portBusy = a.last && a.last.tool === 'port';
@@ -342,6 +344,7 @@ function grip(handle, axis, onMove, onEnd) {
 const snapSide = (x) => (x < 96 ? 64 : Math.min(420, Math.round(x)));
 grip($('#sidegrip'), 'x', (x) => { const w = snapSide(x); applySide(w); send('side-width', { w }); });
 $('#sidegrip').ondblclick = () => send('side-width', { w: S.sideWidth < RAIL_AT ? 248 : 64 });
+grip($('#pvgrip'), 'x', (x) => { const r = S.preview?.rect; if (r) send('preview-width', { w: r.x + r.width - x }); });
 grip($('#aigrip'), 'x', (x) => send('ai-width', { w: Math.max(320, Math.min(720, Math.round(innerWidth - x))) }));
 $('#sideshow').innerHTML = ICONS.hide;
 $('#sideshow').onclick = () => send('side-hide');
@@ -1304,6 +1307,7 @@ function renderBar() {
     mute.innerHTML = ICON('<path d="M2 6h3l4-3v10l-4-3H2z"/>' + (muted ? '<path d="m11 6 4 4m0-4-4 4"/>' : '<path d="M11.5 5.5q2 2.5 0 5"/>'));
   }
   activity.classList.toggle('on-air', S.live);
+  activity.classList.toggle('busy', busy > 0);
   activity.setAttribute('aria-expanded', String(activityOpen));
   $('#livetoggle').checked = S.live;
   $('#take').hidden = !S.live;
@@ -1604,6 +1608,12 @@ function renderDownloads() {
     const acts = el('span', 'dl-acts');
     if (done) {
       r.title = d.file;
+      if (d.look) {
+        const look = el('button', 'dl-btn', 'Preview');
+        tip(look, 'Look at it here', d.look === 'quicklook' ? 'In Quick Look' : 'In a pane beside the page');
+        look.onclick = (e) => { e.stopPropagation(); send('download-preview', { id: d.id }); };
+        acts.append(look);
+      }
       const open = el('button', 'dl-btn', d.kind === 'Installers' ? 'Install' : 'Open');
       tip(open, d.kind === 'Installers' ? 'Open the installer' : 'Open this file',
         d.kind === 'Installers' ? 'It moves to the Trash a day later' : '');
@@ -1619,6 +1629,67 @@ function renderDownloads() {
     box.append(r);
   }
 }
+
+// ---- the bar that rises under the page when a file arrives, and the preview's title row
+const place = (n, r) => Object.assign(n.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px` });
+const showIn = () => (IS_MAC ? 'Show in Finder' : 'Show in folder');
+function fileChip(d) {
+  const chip = el('span', 'dl-chip', esc(kindShort(d)));
+  chip.style.setProperty('--k', KIND_COLOUR[d.kind] || 'var(--muted)');
+  return chip;
+}
+const dragFile = (n, id) => { n.draggable = true; n.ondragstart = (e) => { e.preventDefault(); send('download-drag', { id }); }; };
+let shelfSig = '';
+function renderShelf() {
+  const box = $('#shelf'); const s = S.shelf;
+  box.hidden = !s; if (!s) { shelfSig = ''; return; }
+  place(box, s.rect);
+  const list = s.ids.map((id) => S.downloads.find((d) => d.id === id)).filter(Boolean);
+  const sig = JSON.stringify([list.map((d) => [d.id, d.state, d.total ? Math.round(d.received / d.total * 200) : d.received >> 18]), S.preview?.id]);
+  if (sig === shelfSig) return;
+  shelfSig = sig;
+  $('#shelf-row').replaceChildren(...list.map((d) => {
+    const done = d.state === 'completed'; const bad = d.state === 'interrupted' || d.state === 'cancelled';
+    const n = el('div', 'sf' + (done ? ' fresh' : '')); n.dataset.id = d.id;
+    n.append(fileChip(d));
+    const mid = el('span', 'mid'); mid.append(el('span', 'nm', esc(d.name)));
+    if (done || bad) mid.append(el('span', 'sub', esc(bad ? (d.state === 'cancelled' ? 'Cancelled' : 'Did not finish') : `${size(d.total || d.received)} · in Downloads`)));
+    else {
+      const bar = el('span', 'dl-bar'); const fill = el('span', 'dl-fill');
+      if (d.total) fill.style.width = `${Math.min(100, d.received / d.total * 100)}%`; else bar.classList.add('unknown');
+      bar.append(fill); mid.append(bar, el('span', 'sub', esc(d.total ? `${size(d.received) || '0 KB'} of ${size(d.total)}` : size(d.received) || 'Starting')));
+    }
+    n.append(mid);
+    const act = (label, cls, fn, hint) => { const b = el('button', `shelf-btn ${cls}`, label); b.type = 'button'; b.setAttribute('aria-label', `${label}: ${d.name}`); if (hint) tip(b, hint); b.onclick = fn; n.append(b); };
+    if (done) {
+      if (d.look && S.preview?.id !== d.id) act('Preview', 'main', () => send('download-preview', { id: d.id }), 'Look at it beside the page');
+      else act(d.kind === 'Installers' ? 'Install' : 'Open', d.look ? '' : 'main', () => send('download-run', { id: d.id }));
+      act(showIn(), '', () => send('download-open', { id: d.id }));
+      dragFile(n, d.id);
+    } else if (!bad) act('Cancel', '', () => send('download-cancel', { id: d.id }));
+    const x = el('button', 'shelf-x', '×'); x.type = 'button'; x.setAttribute('aria-label', `Take ${d.name} off this bar`); x.onclick = () => send('shelf-close', { id: d.id });
+    if (done || bad) n.append(x);
+    return n;
+  }));
+}
+$('#shelf-x').onclick = () => send('shelf-close');
+$('#shelf-all').onclick = () => send('downloads-folder');
+tip($('#shelf-x'), 'Close this bar', 'Your files stay in the Downloads folder');
+function renderPreviewHead() {
+  const p = S.preview; const h = $('#pvhead'); const g = $('#pvgrip');
+  h.hidden = g.hidden = !p; if (!p) return;
+  place(g, { x: p.rect.x, y: p.rect.y, width: 8, height: p.rect.height });
+  place(h, { x: p.rect.x + 8, y: p.rect.y, width: p.rect.width - 8, height: 40 });
+  const d = S.downloads.find((x) => x.id === p.id) || { id: p.id, name: p.name, kind: 'Documents' };
+  const nm = $('#pvname');
+  if (nm.dataset.id !== String(p.id)) { nm.dataset.id = p.id; nm.replaceChildren(fileChip(d), el('span', '', esc(p.name))); dragFile(nm, p.id); tip(nm, p.name, 'Drag it into a chat, a folder or another app'); }
+  $('#pvopen').onclick = () => send('download-run', { id: p.id });
+  $('#pvshow').textContent = showIn();
+  $('#pvshow').onclick = () => send('download-open', { id: p.id });
+}
+$('#pvclose').onclick = () => send('preview-close');
+tip($('#pvopen'), 'Open in its own app');
+tip($('#pvclose'), 'Close the preview', 'Escape does the same');
 
 const KIND_COLOUR = {
   Installers: '#5F40CF', Video: '#C2410C', Audio: '#1F6F8B', Images: '#2E7D4F',
@@ -2670,6 +2741,8 @@ function settingsRooms(lockTarget) {
       build: (p) => {
         toggles(p, ...Object.entries(S.kits).map(([k, v]) => toggle(`kit.${k}`, s.kits[k], v.name, v.what)));
         toggles(p,
+          toggle('downloadBar', s.downloadBar !== false, 'Show a bar under the page when a file arrives', 'It has Preview, Open and Show in Finder on it, and goes a minute after the last file. Never during a class.'),
+          toggle('previewPdf', s.previewPdf !== false, 'Open a PDF beside the page as soon as it has downloaded', 'A PDF sent to you on WhatsApp or in an email opens next to the chat, so you keep both in view. Files an AI agent downloads never open.'),
           toggle('showDownloads', s.showDownloads !== false, 'Show downloads in the live queue panel', 'You can still open Downloads from the File menu.'),
           toggle('sideHidden', s.sideHidden, 'Sidebar hidden until you reach for it', keysFor('The whole sidebar slides away (⌘\\).') + ' Move the pointer to the left edge and it comes back.'));
       } },

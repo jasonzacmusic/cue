@@ -142,6 +142,18 @@
   </div>
   <div id="music-marks" class="music-marks" aria-label="Saved time markers" hidden></div>
 </section>
+<div id="shelf" class="shelf" role="region" aria-label="Downloads" hidden>
+  <div id="shelf-row" class="shelf-row"></div>
+  <button id="shelf-all" class="shelf-btn" type="button">Open Downloads</button>
+  <button id="shelf-x" class="shelf-x" type="button" aria-label="Close the downloads bar">×</button>
+</div>
+<div id="pvgrip" class="pvgrip" role="separator" aria-orientation="vertical" aria-label="Resize the preview" hidden></div>
+<div id="pvhead" class="pvhead" role="region" aria-label="File preview" hidden>
+  <span id="pvname" class="pvname" draggable="true"></span>
+  <button id="pvopen" class="shelf-btn" type="button">Open</button>
+  <button id="pvshow" class="shelf-btn" type="button"></button>
+  <button id="pvclose" class="shelf-x" type="button" aria-label="Close the preview">×</button>
+</div>
 <div id="aihead" class="aihead" hidden>
   <select id="aiswitch" class="aiswitch" aria-label="AI panel mode">
     <optgroup label="Gemini">

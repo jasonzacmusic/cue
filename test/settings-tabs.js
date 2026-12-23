@@ -114,7 +114,10 @@ module.exports = async function run(c) {
 
   // ======================================================== phase 1
   // ---- defaults and the one-time change
-  check('defaults: ordinary tabs are never put away, and "Just for now" clears when Cue closes', s().archiveDays === 0 && s().tempClear === 'quit' && s().linksJustForNow === false, { archiveDays: s().archiveDays, tempClear: s().tempClear });
+  check('defaults: ordinary tabs are never put away, and "Just for now" ones sit up top and last a day', s().archiveDays === 0 && s().tempClear === 24 && s().linksJustForNow === true && s().topTabs === true, { archiveDays: s().archiveDays, tempClear: s().tempClear });
+  // test/top-strip.js covers the strip. What follows is the other way to have it: everything in the
+  // sidebar, cleared when Cue closes, as it was before 0.8.
+  c.setSetting('topTabs', false); c.setSetting('tempClear', 'quit'); c.setSetting('linksJustForNow', false);
   {
     const had = { ...c.store.data.migrated };
     delete c.store.data.migrated['archive-off-0.7']; s().archiveDays = 2;
@@ -319,7 +322,7 @@ module.exports = async function run(c) {
   c.setSetting('tempClear', 1);
   const old1 = c.openTab({ url: page('temp old'), identity: 'personal', temp: true }); const new1 = c.openTab({ url: page('temp new'), identity: 'personal', temp: true });
   c.activate(k1.id); await sleep(300);
-  old1.tempAt = Date.now() - 2 * 3600000;
+  old1.tempAt = old1.lastActive = Date.now() - 2 * 3600000;
   check('temp: with hours, they are saved (so a restart keeps them until their time)', saved().tabs.some((x) => x.uid === new1.uid && x.temp));
   v = await sec();
   check('temp: the section says when they go', /after 1 hour/.test(v.sub), v.sub);

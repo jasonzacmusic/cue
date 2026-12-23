@@ -85,7 +85,7 @@ module.exports = async (c) => {
     await click('attachment');
     await check('the toolbar shows an active download', () => ui("document.querySelector('#activity').textContent.includes('(1)')"));
     finishFirstTransfer();
-    await check('attachment completion is visible', () => ui("document.querySelector('#toast').textContent.includes('Saved Class notes.pdf to Downloads')"));
+    await check('attachment completion is visible', () => ui("!document.querySelector('#shelf').hidden && /Class notes\\.pdf/.test(document.querySelector('#shelf-row').textContent) && /in Downloads/.test(document.querySelector('#shelf-row').textContent)"));
     assertSaved(path.join(dir, filename), attachment);
     await click('attachment');
     await check('second download gets a distinct filename', () => completed('Class notes (1).pdf'));

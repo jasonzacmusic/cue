@@ -43,6 +43,7 @@ const presets = require('./presets');
 const { liveContents, refreshPointer } = require('./view-contents');
 const { changeZoom, wireZoom, createZoomControls } = require('./zoom');
 const { Icons } = require('./icons');
+const { Preview, previewKind, exists: fileThere } = require('./preview');
 
 app.setName('Cue');
 if (process.env.CUE_USER_DATA) app.setPath('userData', process.env.CUE_USER_DATA);
@@ -77,6 +78,9 @@ const AGENT_PORT = (process.env.CUE_TEST && Number(process.env.CUE_AGENT_PORT)) 
 const AI_MIN = 320; const AI_MAX = 720; const AI_GRIP = 8;
 const AI_HEAD = 38;
 let stripHeight = 44;
+const SHELF = 52;        // the downloads bar along the bottom of the page
+const PREVIEW_HEAD = 40; // the preview pane's own title row
+const PREVIEW_GRIP = 8;
 // A plain install has one Space, and you can add more and call them anything you like. A starting
 // setup (presets.js) brings its own list. Renaming one has to carry every tab, login and layout
 // filed under the old name with it, which is why it happens in one place.
@@ -715,8 +719,18 @@ function sessionFor(identity) {
         .then((r) => { if (r.response === 1) item.resume(); else item.cancel(); });
     }
     // Filed under the folder it came from: the downloads list shows one folder's files only.
-    const d = { id: Date.now() + Math.random(), name: path.basename(file), file, kind: fileKind(file), received: 0, total: item.getTotalBytes(), state: 'progressing', folder: identity };
+    const d = { id: Date.now() + Math.random(), name: path.basename(file), file, kind: fileKind(file), received: 0, total: item.getTotalBytes(), state: 'progressing', folder: identity, stop: () => { try { item.cancel(); } catch {} } };
     downloads.unshift(d);
+    const asked = tabs.find((x) => x.view && liveContents(x.view) === fromWc);
+    d.fromTab = asked?.id;
+    // A link that opens a new tab only to hand over a file leaves that tab empty and in front of
+    // you, and the page you were on (a chat, usually) out of sight. The empty tab goes away again.
+    if (asked && !forAgent && asked.openedBy && !asked.landed && !asked.pinned && byId(asked.openedBy)) {
+      const back = asked.openedBy; d.fromTab = back;
+      setTimeout(() => { if (!byId(asked.id)) return; const front = activeId === asked.id; closeTab(asked.id); if (front && byId(back)) activate(back); }, 0);
+    }
+    const shown = !forAgent && !live;
+    if (shown) shelfAdd(d);
     let interrupted = false;
     const report = (message) => {
       if (!forAgent && !live && !vanish?.focused() && identity === openFolder() && !isLocked(identity)) tell(message);
@@ -742,11 +756,14 @@ function sessionFor(identity) {
       if (state === 'completed' && folder && !folder.historyOff) {
         const saved = store.data.recentDownloads;
         const older = saved.filter((row) => row.folder === identity).slice(0, RECENT_DOWNLOAD_LIMIT - 1);
-        store.data.recentDownloads = [d, ...older, ...saved.filter((row) => row.folder !== identity)];
+        store.data.recentDownloads = [{ ...d, stop: undefined, fromTab: undefined }, ...older, ...saved.filter((row) => row.folder !== identity)];
         store.save();
       }
+      if (shown) { shelfRest(); layout(); }
       pushState();
-      if (state === 'completed') report(`Saved ${d.name} to Downloads`);
+      if (state === 'completed' && shown) previewOnArrival(d, fromWc);
+      // The bar already says it is there. The words are for when the bar is switched off.
+      if (state === 'completed' && !(shown && shelfUp())) report(`Saved ${d.name} to Downloads`);
       else if (state === 'interrupted' && !interrupted) report(`Download did not finish: ${d.name}`);
     });
     pushState();
@@ -2018,6 +2035,8 @@ function wireTab(t) {
     t.iconSite = site;
   });
   wc.on('did-finish-load', () => { if (!t.iconKey) learnIcon(t, wc, [t.favicon]); });
+  wc.on('did-navigate', () => { t.landed = true; });
+  wc.on('dom-ready', () => { if (t.openedBy) besideOpener(t, wc); });
   wc.on('did-navigate', () => { t.holdAwake = false; t.dirty = false; t.crashed = false; if (shield) shield.reset(wc.id); });
   watchGoogleRefusal(wc, () => t.identity);
   wc.on('did-navigate', (_e, u) => sayProtected(u));
@@ -2130,9 +2149,24 @@ function wireTab(t) {
     const calm = t.playing && mode === 'stay'; // stay on the video; the new tab opens quietly behind it
     // A link you follow is just for now until you say otherwise: it goes up in the top strip.
     const nt = openTab({ url, identity: t.identity, background: calm || disposition === 'background-tab', after: t, agent: t.agent, temp: passing(t) });
+    if (!nt.landed && !nt.openedBy) nt.openedBy = t.id;
     if (calm) nt.calm = true; else if (t.playing && mode === 'switch') { nt.from = t.id; nt.openedAt = Date.now(); }
     return { action: 'deny' };
   });
+}
+
+// A PDF that a page opens in a new tab (a chat, an email, a portal) used to cover the page it came
+// from. It opens next to it instead, as an ordinary split view: close it and the page is whole again.
+async function besideOpener(t, wc) {
+  const from = byId(t.openedBy); t.openedBy = null;
+  if (!from || settings().previewPdf === false) return;
+  const type = await wc.executeJavaScript('document.contentType', true).catch(() => '');
+  if (type !== 'application/pdf' || liveContents(t.view) !== wc) return;
+  const sp = store.data.split;
+  if (live || t.agent || activeId !== t.id || sp.mode !== 'single' || from.identity !== t.identity || from.space !== t.space || from.host !== 'main' || t.host !== 'main' || isLocked(t.identity)) return;
+  delete sp.fr; sp.mode = 'cols2'; sp.ids = [from.id, t.id];
+  ensureView(from);
+  layout(); pushState(); persist();
 }
 
 // Fetch and keep this page's logo, through its own folder's session (icons.js).
@@ -2491,7 +2525,78 @@ function persist() {
 function contentRect() {
   const [w, h] = mainWin.getContentSize();
   const top = chromeTop() + (stripOpen ? stripHeight : 0); const x = sideSpace();
-  return { x, y: top, width: Math.max(0, w - x - (aiView ? aiWidth() + AI_GRIP : 0)), height: Math.max(0, h - top) };
+  const room = Math.max(0, w - x - (aiView ? aiWidth() + AI_GRIP : 0));
+  return { x, y: top, width: Math.max(0, room - previewSpace(room)), height: Math.max(0, h - top - (shelfUp() ? SHELF : 0)) };
+}
+
+// ---------------------------------------------------------------- downloads bar and file preview
+// A finished download used to be a line in a closed panel. Now a bar rises under the page with the
+// file on it, and the file itself can be looked at in a pane beside the page (preview.js).
+const shelf = { ids: [], timer: null };
+const shelfRows = () => (live || isLocked(openFolder()) ? [] : shelf.ids.map((id) => downloads.find((d) => d.id === id)).filter((d) => d && d.folder === openFolder()));
+const shelfUp = () => settings().downloadBar !== false && shelfRows().length > 0;
+function shelfAdd(d) {
+  shelf.ids = [d.id, ...shelf.ids.filter((id) => id !== d.id)].slice(0, 12);
+  clearTimeout(shelf.timer); shelf.timer = null;
+  layout();
+}
+// It goes by itself a minute after the last file arrives, unless something on it did not finish.
+function shelfRest() {
+  clearTimeout(shelf.timer);
+  if (shelfRows().some((d) => d.state !== 'completed')) return;
+  shelf.timer = setTimeout(() => shelfClear(), 60000);
+  shelf.timer.unref?.();
+}
+function shelfClear(id) {
+  shelf.ids = id ? shelf.ids.filter((x) => x !== id) : shelf.ids.filter((x) => downloads.some((d) => d.id === x && d.state === 'progressing'));
+  if (mainWin && !mainWin.isDestroyed() && !quitting) { layout(); pushState(); }
+}
+const preview = new Preview({ WebContentsView, session }, {
+  link: (url) => { const folder = preview.open?.folder; if (folder && !isLocked(folder)) openTab({ url, identity: folder, temp: topTabs() }); },
+  close: () => closePreview(),
+  save: () => sendEvent('toast', 'This file is already in your Downloads folder.'),
+  failed: () => { sendEvent('toast', 'Cue could not show this file here. Press Open to see it in its own app.'); pushState(); },
+});
+function previewSpace(room) {
+  if (!preview.open) return 0;
+  const want = settings().previewWidth || Math.round(room * 0.46);
+  return Math.round(Math.max(300, Math.min(want, room - 360, room * 0.75)));
+}
+function previewRect() {
+  const c = contentRect(); const [w, h] = mainWin.getContentSize();
+  const right = w - (aiView ? aiWidth() + AI_GRIP : 0);
+  return { x: c.x + c.width, y: c.y, width: Math.max(0, right - c.x - c.width), height: Math.max(0, h - c.y) };
+}
+// Which of this folder's files, by its place in the downloads list: nothing else can be asked for.
+function myDownload(id) {
+  const folder = openFolder();
+  const d = !isLocked(folder) && downloads.find((x) => x.id === id && x.folder === folder && x.state === 'completed');
+  if (!d) return null;
+  if (!fileThere(d.file)) { sendEvent('toast', 'This file has been moved or removed.'); return null; }
+  return d;
+}
+function openPreview(d) {
+  const kind = previewKind(d.file, d.total || d.received);
+  if (!kind) { sendEvent('toast', 'Cue cannot show this kind of file. Press Open to see it in its own app.'); return false; }
+  if (kind === 'quicklook') { if (process.env.CUE_TEST) global.__cueQuickLook = d.file; else mainWin.previewFile(d.file, d.name); return true; }
+  preview.show(mainWin, { file: d.file, name: d.name, kind, folder: d.folder });
+  preview.open.id = d.id;
+  layout(); pushState();
+  return true;
+}
+function closePreview() {
+  if (!preview.close(mainWin)) return;
+  layout(); pushState();
+  liveContents(byId(activeId)?.view)?.focus();
+}
+// Only a file asked for from the page in front of you opens by itself: never one an agent fetched,
+// one from another account, or anything during a class.
+function previewOnArrival(d, fromWc) {
+  const t = byId(activeId);
+  if (settings().previewPdf === false || live || overlay || peek || vanish?.focused() || isLocked(d.folder) || d.folder !== openFolder()) return;
+  if (!t || t.fullscreen || previewKind(d.file) !== 'pdf') return;
+  if (!fromWc || d.fromTab !== t.id) return;
+  openPreview(d);
 }
 
 function splitRects(mode, r, sp = {}) {
@@ -2572,6 +2677,7 @@ function zoomTab(t, options) {
 function layout() {
   if (!mainWin || mainWin.isDestroyed()) return;
   for (const t of tabs) if (t.view && !liveContents(t.view)) forgetDeadView(t, t.view);
+  if (preview.open && (live || preview.open.folder !== openFolder() || isLocked(preview.open.folder))) preview.close(mainWin);
   const [w, h] = mainWin.getContentSize();
   // A revealed sidebar floats over the page, so the page itself never jumps.
   uiView.setBounds({ x: 0, y: 0, width: sideReveal && !overlay ? sideWidth() : w, height: h });
@@ -2593,6 +2699,11 @@ function layout() {
     else { t.view.setVisible(false); t.view.setBounds(rects[0] || contentRect()); }
   }
   if (aiView) { aiView.setBounds({ x: w - aiWidth(), y: chromeTop() + AI_HEAD, width: aiWidth(), height: Math.max(0, h - chromeTop() - AI_HEAD) }); aiView.setVisible(!full); }
+  if (preview.open) {
+    const r = previewRect();
+    preview.open.view.setBounds({ x: r.x + PREVIEW_GRIP, y: r.y + PREVIEW_HEAD, width: Math.max(0, r.width - PREVIEW_GRIP), height: Math.max(0, r.height - PREVIEW_HEAD) });
+    preview.open.view.setVisible(!full);
+  }
   if (peek) {
     const r = contentRect(); const pw = Math.round(r.width * 0.5);
     peek.view.setBounds({ x: r.x + r.width - pw - 8, y: r.y + 8, width: pw, height: r.height - 16 });
@@ -3420,7 +3531,9 @@ function sendState() {
     // Settings without anything that belongs to another folder: no account names, and only this
     // folder's own nine number keys.
     settings: { ...s, identityLabels: undefined, presetUndo: undefined, quickKeys: shut ? [] : quickKeysFor(here), sharedPairs: undefined, obs: { ...s.obs, password: s.obs.password ? '••••' : '' } },
-    recordHistory: !folderById(here)?.historyOff, collapsed: store.data.collapsed, obs: obs.status, downloads: shut ? [] : downloads.filter((d) => d.folder === here).slice(0, RECENT_DOWNLOAD_LIMIT),
+    recordHistory: !folderById(here)?.historyOff, collapsed: store.data.collapsed, obs: obs.status, downloads: shut ? [] : downloads.filter((d) => d.folder === here).slice(0, RECENT_DOWNLOAD_LIMIT).map(({ stop, ...d }) => ({ ...d, look: d.state === 'completed' ? previewKind(d.file, d.total || d.received) : '' })),
+    shelf: shelfUp() && mainWin ? { ids: shelfRows().map((d) => d.id), rect: (() => { const r = contentRect(); return { x: r.x, y: r.y + r.height, width: r.width, height: SHELF }; })() } : null,
+    preview: preview.open && mainWin ? { id: preview.open.id, name: preview.open.name, kind: preview.open.kind, failed: preview.open.failed, rect: previewRect() } : null,
     agent: { port: AGENT_PORT, on: doorOpen, listening: s.agentPort !== false, last: (() => { const l = agentLog[agentLog.length - 1]; return l ? { agent: l.agent, tool: l.tool, ok: l.ok } : null; })(),
       sites: Object.entries(AGENT_SITES).map(([id, v]) => ({ id, name: v.name, what: v.what })) },
     update: updater ? updater.state() : null,
@@ -3980,6 +4093,19 @@ function uiCommandRaw(cmd, a = {}) {
           store.save();
         }
       });
+      break;
+    }
+    case 'download-preview': { const d = myDownload(a.id); if (d) openPreview(d); break; }
+    case 'download-cancel': { const d = downloads.find((x) => x.id === a.id && x.folder === openFolder() && x.state === 'progressing'); if (d) d.stop?.(); break; }
+    case 'shelf-close': shelfClear(a.id); break;
+    case 'preview-close': closePreview(); break;
+    case 'preview-width': settings().previewWidth = Math.max(300, Math.round(Number(a.w) || 0)); store.save(); layout(); pushState(); break;
+    // Dragging a file off the bar or the preview hands the real file to wherever it is dropped: a
+    // chat, a folder, an editing app.
+    case 'download-drag': {
+      const d = myDownload(a.id); if (!d || process.env.CUE_TEST) break;
+      const icon = nativeImage.createFromPath(path.join(ROOT, '..', 'assets', 'drag-file.png'));
+      uiView.webContents.startDrag({ file: d.file, icon });
       break;
     }
     case 'downloads-folder':
@@ -6205,7 +6331,7 @@ function createMain() {
     if (store.data.welcome === 'pending' && !process.env.CUE_TEST && !process.env.CUE_SMOKE && !isLocked(openFolder())) sendEvent('welcome', welcomeData());
     if (process.env.CUE_SMOKE) { console.log('CUE_SMOKE_OK'); app.quit(); }
   });
-  mainWin.on('resize', () => { layout(); if (!mainWin.isFullScreen() && !mainWin.isSimpleFullScreen()) { store.data.bounds = mainWin.getBounds(); store.save(); } });
+  mainWin.on('resize', () => { layout(); if (preview.open || shelfUp()) pushState(); if (!mainWin.isFullScreen() && !mainWin.isSimpleFullScreen()) { store.data.bounds = mainWin.getBounds(); store.save(); } });
   mainWin.on('enter-full-screen', () => { const t = byId(activeId); if (t && t.fullscreen) settleAfterFullScreen(t, true); });
   mainWin.on('move', () => { if (!mainWin.isFullScreen() && !mainWin.isSimpleFullScreen()) { store.data.bounds = mainWin.getBounds(); store.save(); } });
   // Leaving full screen by the green button, Escape or a Mac swipe tells the WINDOW
@@ -6830,7 +6956,7 @@ app.whenReady().then(async () => {
     // Google sign-in and the Chrome carry (test/signin.js)
     chromeCarry: () => ({ canCarryFromChrome, chromeProfilesFor }),
     // Settings, Spaces and the two tiers of tabs (test/settings-tabs.js)
-    putAwayAiTabs, chromeTop: () => chromeTop(), icons: () => icons, settings, stripRow,
+    putAwayAiTabs, preview, shelf, shelfClear, contentRect: () => contentRect(), chromeTop: () => chromeTop(), icons: () => icons, settings, stripRow,
     spaceList, spaceCommand, setTemp, clearTemp, sweepTemp, tabMenuItems: (t) => tabMenuItems(t), openFromApp,
     // starting setups, the frozen owner's world and the first-run sheet (test/first-run.js, test/world.js)
     applyPreset, removePreset, presets, freezeLegacy, legacyFolders: () => structuredClone(LEGACY_FOLDERS), seedEveryday, buildMenu, wireSharing,

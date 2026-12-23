@@ -127,8 +127,8 @@ button { font: inherit; color: inherit; }
 .omni-id:hover { background: color-mix(in srgb, var(--ring, var(--muted)) 24%, transparent); }
 .omni-id > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .omni-id.vanish::before { background: transparent; border: 1.5px dashed var(--muted); }
-#omnibox { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13.5px; user-select: text; }
-.engines { display: flex; gap: 3px; }
+#omnibox { flex: 1 0 200px; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13.5px; user-select: text; }
+.engines { display: flex; gap: 3px; min-width: 0; overflow: hidden; }
 .engines button { border: 1px solid var(--line); background: var(--side); border-radius: 6px; padding: 3px 7px; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
 .engines button:hover { border-color: var(--muted); }
 .findbar { display: flex; align-items: center; gap: 6px; height: 34px; background: var(--raised); border: 1px solid var(--accent); border-radius: 10px; padding: 0 8px; }
@@ -920,3 +920,30 @@ body.mac.rail:not(.sidehidden) .tabstrip { padding-left: 24px; }
 .aisec .aiclear:hover { background: var(--hover); color: var(--ink); }
 .aisec .ghead .n { order: 3; }
 body.rail .aisec .aiclear { display: none; }
+
+#activity { flex: none; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); padding: 6px 10px; font: 500 12px/1 -apple-system, system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
+#activity:hover { border-color: var(--muted); }
+#activity.busy { border-color: var(--accent); }
+/* ---- The downloads bar under the page, and the file preview beside it. */
+.shelf { position: fixed; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--side); border-top: 1px solid var(--line); z-index: 3; container-type: inline-size; }
+@container (max-width: 640px) { #shelf-all { display: none; } .sf .mid { max-width: 130px; } }
+.shelf-row { flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.shelf-row::-webkit-scrollbar { display: none; }
+.sf { flex: none; display: flex; align-items: center; gap: 9px; height: 40px; max-width: 460px; padding: 0 6px 0 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.sf.fresh { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.sf .dl-chip { flex: none; }
+.sf .mid { min-width: 90px; max-width: 220px; display: flex; flex-direction: column; gap: 3px; }
+.sf .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12.5px/1.15 -apple-system, system-ui, sans-serif; }
+.sf .sub { font: 400 11px/1.1 -apple-system, system-ui, sans-serif; color: var(--muted); white-space: nowrap; }
+.sf .dl-bar { height: 3px; }
+.shelf-btn { flex: none; border: 1px solid var(--line); border-radius: 7px; background: var(--side); color: var(--ink); padding: 5px 9px; font: 500 12px/1 -apple-system, system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
+.shelf-btn:hover { border-color: var(--muted); }
+.shelf-btn.main { background: var(--ink); color: var(--side); border-color: var(--ink); }
+.shelf-x { flex: none; width: 24px; height: 24px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.shelf-x:hover { background: var(--hover); color: var(--ink); }
+.pvhead { position: fixed; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; background: var(--side); border-bottom: 1px solid var(--line); z-index: 3; }
+.pvname { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; cursor: grab; font: 600 13px/1.2 -apple-system, system-ui, sans-serif; }
+.pvname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvname .dl-chip { flex: none; }
+.pvgrip { position: fixed; width: 8px; background: var(--side); border-left: 1px solid var(--line); cursor: col-resize; z-index: 3; }
+.pvgrip:hover { background: var(--hover); }
