@@ -54,6 +54,8 @@ const quote = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
 function ask(order, text = '') {
   const out = adb('shell', `am broadcast -a com.nathanielschool.cue.AUDIT -p ${PACKAGE} --es do ${quote(order)} --es text ${quote(text)}`);
   const said = /data="(.*)"/s.exec(out);
+  // While Android closes a crashed app it is still there for a moment and says nothing.
+  if (!said) for (let i = 0; i < 6 && !gone(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
   if (!said) throw new Error(gone() || `No answer from ${PACKAGE}, which is running (process ${process_()}). It may be stuck.\n${out.trim()}`);
   const state = JSON.parse(said[1]);
   if (state.wrong) throw new Error(state.wrong);

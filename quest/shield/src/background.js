@@ -201,6 +201,11 @@ function connect(tries = 0) {
     port.onMessage.addListener((m) => {
       if (!m || typeof m !== 'object') return;
       if (m.type === 'init') takeSites(m);
+      // One change at a time, as Cue said it until 0.8.1. test/shield-parity.js, shared with desktop Cue, still does.
+      else if (m.type === 'allow') {
+        const set = m.private ? allowVanish : allowNormal;
+        if (m.allowed) set.add(String(m.host)); else set.delete(String(m.host));
+      } else if (m.type === 'vanishEnded') wipeVanishMemory();
       else if (m.type === 'switches') { adsOn = m.ads !== false; dangerOn = m.danger !== false; }
       else cinemaMessage(m);
     });
