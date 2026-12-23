@@ -79,7 +79,7 @@ for film in "${films[@]}"; do
   read -r width height < <(measure "$film")
   read -r _ _ _ sure place < <(printf '%s\t%s\t%s\t%s\n' "$(printf '%s' "$name" | tr '\t\n' '  ')" \
     "$(basename "$(cd "$(dirname "$film")" && pwd)" | tr '\t\n' '  ')" "$width" "$height" | python3 -I "$HERE/shape.py")
-  size="$(stat -f %z "$film" 2>/dev/null || stat -c %s "$film")"
+  size="$(wc -c < "$film" | tr -d " ")"
   there="$(size_there "$ROOT/$place/$name")"
   if [ "$there" = "$size" ]; then echo "Already there: $place/$name"; continue; fi
   if [ -n "$there" ]; then
