@@ -171,8 +171,17 @@ fi
 if [ "${CUE_TESTS:-}" = 1 ]; then
   echo "== Tests"
   "$CUE/quest/test/run.sh" "$PWD"
-  ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
-    --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest'
+  for attempt in 1 2 3 4; do
+    if ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
+      --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest'; then break; fi
+    # The tests fetch an Android library from Maven as they start, and that sometimes fails. Only
+    # then try again: a test that fails for any other reason ends the build here.
+    [ "$attempt" -lt 4 ] || exit 1
+    grep -rq MavenArtifactFetcher app/build/test-results || exit 1
+    ! grep -rhE '^\s+at com\.igalia\.wolvic\..*Test\.' app/build/test-results || exit 1
+    echo "== The Android library for the tests did not arrive; again in 20 seconds"
+    sleep 20
+  done
   mkdir -p "$WORK/out" && cp -R app/build/cue-pictures "$WORK/out/"
 fi
 APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"
