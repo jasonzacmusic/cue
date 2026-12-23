@@ -4,6 +4,16 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Cue Quest 0.8.1 · one fault fixed · 23 December 2026
+
+Patch 0023, and nothing else new. versionCode 203444002.
+
+Cue could close by itself about a second after a website was opened from the New Tab page or the library. The renderer asks to be told when a window has been drawn for the first time, and gave Java the address of the function to call. A window that shows the New Tab page before a website reports its first drawing twice, so the second report ran a function that had already been freed. The fault is in Wolvic too, and in every Cue for Quest before this one. It was seen on a Quest 3 in an audit copy of 0.9.0, twice in three openings.
+
+Java is now given a number, and the renderer keeps the function (`CueCallbacks.h`). A number is answered once. One that was used, dropped or never given is ignored, and none is used again.
+
+`quest/test/run.sh` forces every order of drawing, dropping and shutting down, also from several threads, with the address checker on, and checks that the old way fails that same test. The audit copy (`CUE_AUDIT=1`) can now be driven over the cable to open a page and say how Cue is (`quest/audit`). The build stops if that is ever found in the real app.
+
 ## Cue Quest 0.8.0 · signed, not yet tried on a headset · 23 December 2026
 
 Patches 0021 and 0022. The headset was not connected while this was made, so everything here is proved by building it, by tests on a computer and by using a flat copy of it in an Android emulator, never by wearing it. The Store build and listing are untouched.

@@ -141,6 +141,10 @@ assert s.count(old) == 1
 s = s.replace(old, 'applicationId = "com.nathanielschool.cue.quest.audit"')
 open(p, 'w').write(s)
 PY
+  # A computer on the cable may drive this copy. The real app has no such door.
+  python3 "$CUE/quest/audit/add.py"
+  # Above the audit copies of 0.9.0 made before this, so that it installs over them. Only this copy's number.
+  CUE_QUEST_VERSION_CODE=203445005
 fi
 
 echo "== Build"
@@ -184,6 +188,9 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
     sleep 20
   done
   mkdir -p "$WORK/out" && cp -R app/build/cue-pictures "$WORK/out/"
+fi
+if [ "$NAME" = Cue-quest ] && grep -rqi cueAudit app/src --include="*.java" --include="*.cpp"; then
+  echo "The audit door is in the real app"; exit 1
 fi
 APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }

@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cue <cue@localhost>
+Date: Wed, 23 Dec 2026 18:42:50 +0530
+Subject: [PATCH] Cue Quest never runs a drawing callback twice
+
+---
+ app/build.gradle                              |  2 +-
+ .../com/igalia/wolvic/FinalizerRunnable.java  | 14 ++--
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  2 +
+ app/src/main/cpp/BrowserWorld.cpp             | 13 +--
+ app/src/main/cpp/CueCallbacks.h               | 79 +++++++++++++++++++
+ app/src/main/cpp/VRBrowser.cpp                | 16 +---
+ 6 files changed, 96 insertions(+), 30 deletions(-)
+ create mode 100644 app/src/main/cpp/CueCallbacks.h
+
+diff --git a/app/build.gradle b/app/build.gradle
+index fd2af62..551e04c 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.8.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.8.1' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java b/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
+index 3890ffe..94fe653 100644
+--- a/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
++++ b/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
+@@ -5,9 +5,7 @@
+ 
+ package com.igalia.wolvic;
+ 
+-import android.view.Surface;
+-
+-import com.igalia.wolvic.ui.widgets.Widget;
++import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ public class FinalizerRunnable implements Runnable {
+     public FinalizerRunnable(Runnable callback, Runnable destroyCallback) {
+@@ -16,17 +14,17 @@ public class FinalizerRunnable implements Runnable {
+     }
+     @Override
+     public void run() {
+-        mExecuted = true;
++        mExecuted.set(true);
+         mCallback.run();
+     }
+     protected void finalize()
+     {
+-        if (mExecuted)
+-            return;
+-        mDestroyCallback.run();
++        // On the finaliser's own thread, and once.
++        if (mExecuted.compareAndSet(false, true))
++            mDestroyCallback.run();
+     }
+ 
+     private Runnable mCallback;
+     private Runnable mDestroyCallback;
+-    private boolean mExecuted = false;
++    private final AtomicBoolean mExecuted = new AtomicBoolean();
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index fdc6193..3176afa 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1510,6 +1510,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     queueRunnable(() -> runCallbackNative(aCallback));
+                 }
+                 Log.d(LOGTAG, "Compositor resume end");
++            } else if (aCallback != 0) {
++                queueRunnable(() -> deleteCallbackNative(aCallback));
+             }
+         }, 20);
+     }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 0743c63..2f68956 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "BrowserWorld.h"
++#include "CueCallbacks.h"
+ #include "CueCinemaSurface.h"
+ #include "CuePress.h"
+ #include "Controller.h"
+@@ -1917,6 +1918,7 @@ void
+ BrowserWorld::ShutdownJava() {
+   ASSERT_ON_RENDER_THREAD();
+   VRB_LOG("BrowserWorld::ShutdownJava");
++  CueCallbacks::Shared().Clear();
+   EngineSurfaceTexture::ShutdownJava();
+   VRBrowser::ShutdownJava();
+   if (m.env) {
+@@ -3278,19 +3280,12 @@ JNI_METHOD(void, setCylinderDensityNative)
+ 
+ JNI_METHOD(void, runCallbackNative)
+ (JNIEnv*, jobject, jlong aCallback) {
+-  if (aCallback) {
+-    auto func = reinterpret_cast<std::function<void()> *>((uintptr_t)aCallback);
+-    (*func)();
+-    delete func;
+-  }
++  crow::CueCallbacks::Shared().Run(aCallback);
+ }
+ 
+ JNI_METHOD(void, deleteCallbackNative)
+ (JNIEnv*, jobject, jlong aCallback) {
+-  if (aCallback) {
+-    auto func = reinterpret_cast<std::function<void()> *>((uintptr_t)aCallback);
+-    delete func;
+-  }
++  crow::CueCallbacks::Shared().Drop(aCallback);
+ }
+ 
+ JNI_METHOD(void, setWebXRIntersitialStateNative)
+diff --git a/app/src/main/cpp/CueCallbacks.h b/app/src/main/cpp/CueCallbacks.h
+new file mode 100644
+index 0000000..119ee0b
+--- /dev/null
++++ b/app/src/main/cpp/CueCallbacks.h
+@@ -0,0 +1,79 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef CUE_CALLBACKS_H
++#define CUE_CALLBACKS_H
++
++#include <cstdint>
++#include <functional>
++#include <mutex>
++#include <unordered_map>
++#include <utility>
++
++namespace crow {
++
++// The things the renderer asks Java to tell it later, such as "this window has been drawn once".
++//
++// Java gets a number, never an address. The function stays here and is given out once: a window that
++// shows the New Tab page before a website tells its first drawing twice, and Java's finaliser may come
++// at any time. With an address the second of those ran or freed memory that was no longer the
++// function's, and Cue closed. A number that has been used, dropped or never given is simply unknown,
++// and no number is used again.
++class CueCallbacks {
++public:
++  static CueCallbacks& Shared() {
++    static CueCallbacks* sShared = new CueCallbacks(); // Never destroyed: Java's threads outlive statics.
++    return *sShared;
++  }
++
++  // 0 when there is nothing to call.
++  int64_t Keep(std::function<void()> aFunction) {
++    if (!aFunction) return 0;
++    std::lock_guard<std::mutex> lock(mLock);
++    mKept.emplace(++mLast, std::move(aFunction));
++    return mLast;
++  }
++
++  // Runs it if it is still here. True when it ran.
++  bool Run(const int64_t aNumber) {
++    std::function<void()> function = Take(aNumber);
++    if (!function) return false;
++    function(); // Not under the lock: it may keep, run or drop others.
++    return true;
++  }
++
++  bool Drop(const int64_t aNumber) {
++    return (bool) Take(aNumber); // Destroyed here, not under the lock.
++  }
++
++  // The renderer is going away, and with it everything the functions point at.
++  void Clear() {
++    std::unordered_map<int64_t, std::function<void()>> old; // Destroyed last, after the lock is let go.
++    std::lock_guard<std::mutex> lock(mLock);
++    old.swap(mKept);
++  }
++
++  size_t Count() {
++    std::lock_guard<std::mutex> lock(mLock);
++    return mKept.size();
++  }
++
++private:
++  std::function<void()> Take(const int64_t aNumber) {
++    std::lock_guard<std::mutex> lock(mLock);
++    auto found = mKept.find(aNumber);
++    if (found == mKept.end()) return nullptr;
++    std::function<void()> function = std::move(found->second);
++    mKept.erase(found);
++    return function;
++  }
++
++  std::mutex mLock;
++  std::unordered_map<int64_t, std::function<void()>> mKept;
++  int64_t mLast = 0;
++};
++
++} // namespace crow
++
++#endif // CUE_CALLBACKS_H
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index da2df19..6bd4d91 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "VRBrowser.h"
++#include "CueCallbacks.h"
+ #include "vrb/ConcreteClass.h"
+ #include "vrb/Logger.h"
+ #include "JNIUtil.h"
+@@ -250,10 +251,7 @@ VRBrowser::DispatchCreateWidget(jint aWidgetHandle, jobject aSurface, jint aWidt
+ void
+ VRBrowser::DispatchCreateWidgetLayer(jint aWidgetHandle, jobject aSurface, jint aWidth, jint aHeight, const std::function<void()>& aFirstCompositeCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sDispatchCreateWidgetLayer, __FUNCTION__)) { return; }
+-  jlong callback = 0;
+-  if (aFirstCompositeCallback) {
+-    callback = reinterpret_cast<jlong>(new std::function<void()>(aFirstCompositeCallback));
+-  }
++  jlong callback = CueCallbacks::Shared().Keep(aFirstCompositeCallback);
+   sEnv->CallVoidMethod(sActivity, sDispatchCreateWidgetLayer, aWidgetHandle, aSurface, aWidth, aHeight, callback);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+@@ -325,10 +323,7 @@ VRBrowser::OnEnterWebXR() {
+ void
+ VRBrowser::OnExitWebXR(const std::function<void()>& aCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnExitWebXR, __FUNCTION__)) { return; }
+-  jlong callback = 0;
+-  if (aCallback) {
+-    callback = reinterpret_cast<jlong>(new std::function<void()>(aCallback));
+-  }
++  jlong callback = CueCallbacks::Shared().Keep(aCallback);
+   sEnv->CallVoidMethod(sActivity, sOnExitWebXR, callback);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+@@ -348,10 +343,7 @@ void VRBrowser::OnWebXRRenderStateChange(const bool aRendering) {
+ void
+ VRBrowser::RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sRenderPointerLayer, __FUNCTION__)) { return; }
+-  jlong callback = 0;
+-  if (aFirstCompositeCallback) {
+-    callback = reinterpret_cast<jlong>(new std::function<void()>(aFirstCompositeCallback));
+-  }
++  jlong callback = CueCallbacks::Shared().Keep(aFirstCompositeCallback);
+   sEnv->CallVoidMethod(sActivity, sRenderPointerLayer, aSurface, color, callback);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+-- 
+2.50.1 (Apple Git-155)
+

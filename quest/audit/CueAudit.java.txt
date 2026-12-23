@@ -1,0 +1,111 @@
+
+    // ---- The audit copy only. quest/build.sh puts this in for CUE_AUDIT=1; the real app never has it.
+    //
+    // Lets quest/test/vr-gate.js drive Cue over the cable: open a page, press on it as a hand would, and ask what is
+    // going on. Only the shell of a connected computer may send these (android.permission.DUMP).
+
+    private BroadcastReceiver mCueAudit;
+
+    /** What OpenXR says: the session's state, and + 256 / 512 / 1024 when the head's turn, its place and its place by sight are known. */
+    private native int cueAuditHeadsetNative();
+
+    private void cueAuditStart() {
+        mCueAudit = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String answer;
+                try {
+                    answer = cueAudit(intent);
+                } catch (Exception wrong) {
+                    answer = "{\"wrong\":" + JSONObject.quote(String.valueOf(wrong)) + "}";
+                }
+                setResultData(answer);
+            }
+        };
+        androidx.core.content.ContextCompat.registerReceiver(this, mCueAudit, new IntentFilter("com.nathanielschool.cue.AUDIT"),
+                android.Manifest.permission.DUMP, null, androidx.core.content.ContextCompat.RECEIVER_EXPORTED);
+    }
+
+    private void cueAuditStop() {
+        if (mCueAudit != null) unregisterReceiver(mCueAudit);
+        mCueAudit = null;
+    }
+
+    private String cueAudit(Intent ask) throws Exception {
+        WindowWidget window = mWindows.getFocusedWindow();
+        String what = String.valueOf(ask.getStringExtra("do")), text = String.valueOf(ask.getStringExtra("text"));
+        switch (what) {
+            case "open":
+                window.getSession().loadUri(text);
+                break;
+            case "tab":
+                openNewTabForeground(text);
+                break;
+            case "back":
+                handleBack();
+                break;
+            case "press": { // A button of a message in front, by its name.
+                View button = null;
+                for (Widget widget : mWidgets.values()) {
+                    if (button == null && widget instanceof com.igalia.wolvic.ui.widgets.dialogs.UIDialog && widget.isVisible()) button = cueAuditNamed((View) widget, text);
+                }
+                if (button == null) throw new IllegalStateException("no button " + text);
+                button.performClick();
+                break;
+            }
+            case "state":
+                break;
+            default:
+                throw new IllegalArgumentException(what);
+        }
+        return cueAuditState().toString();
+    }
+
+    private static View cueAuditNamed(View view, String name) {
+        if (view.getVisibility() != View.VISIBLE) return null;
+        if (view.isClickable() && (name.equals(String.valueOf(view.getContentDescription()))
+                || view instanceof android.widget.TextView && name.equals(String.valueOf(((android.widget.TextView) view).getText())))) return view;
+        if (view instanceof android.view.ViewGroup) {
+            for (int i = 0; i < ((android.view.ViewGroup) view).getChildCount(); i++) {
+                View found = cueAuditNamed(((android.view.ViewGroup) view).getChildAt(i), name);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private JSONObject cueAuditState() throws Exception {
+        JSONObject state = new JSONObject();
+        JSONArray windows = new JSONArray(), tabs = new JSONArray();
+        for (WindowWidget one : mWindows.getCurrentWindows()) {
+            Session session = one.getSession();
+            windows.put(new JSONObject().put("visible", one.isVisible()).put("focused", one == mWindows.getFocusedWindow())
+                    .put("wide", one.getPlacement().textureWidth()).put("high", one.getPlacement().textureHeight())
+                    .put("tab", session == null ? "" : session.getId()).put("address", session == null ? "" : session.getCurrentUri()));
+        }
+        int playing = 0;
+        for (boolean vanish : new boolean[]{false, true}) {
+            for (Session session : SessionStore.get().getSessions(vanish)) {
+                com.igalia.wolvic.browser.Media media = session.getActiveVideo();
+                boolean on = media != null && media.isPlaying();
+                if (on) playing++;
+                tabs.put(new JSONObject().put("id", session.getId()).put("address", session.getCurrentUri()).put("active", session.isActive()).put("playing", on));
+            }
+        }
+        JSONArray dialogs = new JSONArray();
+        for (Widget widget : mWidgets.values()) {
+            if (widget instanceof com.igalia.wolvic.ui.widgets.dialogs.UIDialog && widget.isVisible()) dialogs.put(widget.getClass().getSimpleName());
+        }
+        int headset = cueAuditHeadsetNative();
+        String[] says = {"unknown", "idle", "ready", "synchronized", "visible", "focused", "stopping", "loss pending", "exiting"};
+        state.put("headset", headset < 0 ? "none" : says[Math.min(headset & 255, says.length - 1)])
+                .put("turnKnown", headset > 0 && (headset & 256) != 0).put("placeKnown", headset > 0 && (headset & 512) != 0)
+                .put("placeSeen", headset > 0 && (headset & 1024) != 0);
+        state.put("windows", windows).put("tabs", tabs).put("pagesPlaying", playing)
+                .put("immersive", mIsPresentingImmersive.getValue()).put("room", isPassthroughEnabled()).put("canRoom", isPassthroughSupported())
+                .put("keyboard", mKeyboard != null && mKeyboard.isVisible()).put("backs", mBackHandlers.size()).put("paused", mWindows.isPaused())
+                .put("players", ((android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE)).getActivePlaybackConfigurations().size())
+                .put("dialogs", dialogs);
+        return state;
+    }
+}
