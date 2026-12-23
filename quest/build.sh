@@ -188,7 +188,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
   done
   mkdir -p "$WORK/out" && cp -R app/build/cue-pictures "$WORK/out/"
 fi
-if [ "$NAME" = Cue-quest ] && grep -rqi cueAudit app/src --include="*.java" --include="*.cpp"; then
+if [ "$NAME" = Cue-quest ] && grep -rqi cueAudit app/src --include="*.java" --include="*.kt" --include="*.cpp"; then
   echo "The audit door is in the real app"; exit 1
 fi
 APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"

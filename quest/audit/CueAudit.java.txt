@@ -79,6 +79,9 @@
             case "quit": // As when Cue is closed from the headset's own menu.
                 mCueCinemaMain.post(this::finish);
                 break;
+            case "unlink": // Cue loses its shield from here on, until one of the two starts again.
+                com.igalia.wolvic.browser.components.CueAuditLink.lose();
+                break;
             case "vanish": // In, or ended: as with the buttons.
                 if ("end".equals(text)) mWindows.exitPrivateMode(); else mWindows.enterPrivateMode();
                 break;

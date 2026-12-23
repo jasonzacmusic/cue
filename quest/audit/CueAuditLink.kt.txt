@@ -30,9 +30,12 @@ object CueAuditLink {
         return true
     }
 
+    @JvmStatic
+    fun lose() { named("port").set(CueShield, null) }
+
     /** Whether Cue can speak to its shield: its own field, as it uses it. */
     @JvmStatic
-    fun state(): JSONObject = JSONObject().put("linked", field("port") != null).put("installed", field("extension") != null).put("order", JSONArray(said))
+    fun state(): JSONObject = JSONObject().put("linked", named("port").get(CueShield) != null).put("installed", named("extension").get(CueShield) != null).put("order", JSONArray(said))
 
-    private fun field(name: String) = CueShield::class.java.getDeclaredField(name).apply { isAccessible = true }.get(CueShield)
+    private fun named(name: String) = CueShield::class.java.getDeclaredField(name).apply { isAccessible = true }
 }
