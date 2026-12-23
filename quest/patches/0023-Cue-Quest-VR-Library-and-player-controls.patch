@@ -5,6 +5,8 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
 
 ---
  app/build.gradle                              |    2 +-
+ app/proguard-rules.pro                        |    8 +-
+ .../browser/api/impl/GeckoViewFetchClient.kt  |    5 +
  .../browser/api/impl/GeckoWebExtension.kt     |   18 +-
  .../com/igalia/wolvic/FinalizerRunnable.java  |   14 +-
  .../com/igalia/wolvic/VRBrowserActivity.java  |  674 ++++++++++-
@@ -17,6 +19,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../wolvic/ui/viewmodel/WindowViewModel.java  |    2 +-
  .../wolvic/ui/views/CueCinemaBarView.java     |  537 +++++++++
  .../wolvic/ui/views/CueCirclesDeckView.java   |   13 +
+ .../com/igalia/wolvic/ui/views/TabView.java   |    7 +-
  .../wolvic/ui/views/library/LibraryPanel.java |   17 +
  .../ui/views/library/VrLibraryView.java       |  102 ++
  .../ui/views/library/VrShelvesView.java       |  805 +++++++++++++
@@ -44,10 +47,11 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../main/res/drawable/cue_film_previous.xml   |   13 +
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
+ app/src/main/res/values/strings.xml           |    2 +-
  .../igalia/wolvic/ui/CueCinemaCloseTest.java  |  190 +++
  .../igalia/wolvic/ui/CueVrLibraryTest.java    |  815 +++++++++++++
  .../com/igalia/wolvic/ui/LivePortsTest.java   |   48 +
- 43 files changed, 5993 insertions(+), 124 deletions(-)
+ 47 files changed, 6011 insertions(+), 128 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/extensions/LivePorts.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
@@ -82,6 +86,48 @@ index fd2af62..750bac7 100644
  def CHROMIUM_VERSION_NAME = '1.5'
  
  android {
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index 2037fac..4a3315c 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -21,7 +21,7 @@
+ #-renamesourcefileattribute SourceFile
+ 
+ # --------------------------------------------------------------------
+-# REMOVE all Log messages except warnings and errors
++# Cue: REMOVE every Log message, of Cue and of the libraries in it. Many name a page, also one open in Vanish.
+ # --------------------------------------------------------------------
+ -assumenosideeffects class android.util.Log {
+     public static boolean isLoggable(java.lang.String, int);
+@@ -30,6 +30,12 @@
+     public static int d(...);
+     public static int w(...);
+     public static int e(...);
++    public static int wtf(...);
++    public static int println(...);
++}
++# An error's own words can name a page too. What ends Cue is still reported: Android writes that itself.
++-assumenosideeffects class java.lang.Throwable {
++    public void printStackTrace();
+ }
+ 
+ # --------------------------------------------------------------------
+diff --git a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoViewFetchClient.kt b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoViewFetchClient.kt
+index 4744fe5..c8cc91e 100644
+--- a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoViewFetchClient.kt
++++ b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoViewFetchClient.kt
+@@ -47,6 +47,11 @@ class GeckoViewFetchClient(
+             if (request.cookiePolicy == Request.CookiePolicy.OMIT) {
+                 fetchFlags += GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
+             }
++            // Cue: what is asked for in Vanish, such as a site's icon, is kept in memory with the rest of Vanish. Without
++            // this it went to the normal cache on disk, with its address, and stayed there after Vanish.
++            if (request.private) {
++                fetchFlags += GeckoWebExecutor.FETCH_FLAGS_PRIVATE
++            }
+             if (request.redirect == Request.Redirect.MANUAL) {
+                 fetchFlags += GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS
+             }
 diff --git a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
 index 35bd7d2..727261d 100644
 --- a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
@@ -2155,6 +2201,24 @@ index 5da2c02..8354160 100644
          // 3. Cue Circles Grid (up to 6 columns)
          List<CircleItem> circles = loadCircles();
          GridLayout grid = new GridLayout(getContext());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java
+index 4942a17..9fd40da 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java
+@@ -168,8 +168,11 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+             return null;
+         });
+ 
+-        SessionStore.get().getBrowserIcons().loadIntoView(
+-                mFavicon, aSession.getCurrentUri(), IconRequest.Size.DEFAULT);
++        // Vanish may have ended a moment ago: the icon would then be fetched, and kept, as in an ordinary tab.
++        if (!aSession.isPrivateMode() || com.igalia.wolvic.vanish.Vanish.isActive()) {
++            SessionStore.get().getBrowserIcons().loadIntoView(
++                    mFavicon, aSession.getCurrentUri(), IconRequest.Size.DEFAULT);
++        }
+         mURL.setText(UrlUtils.stripProtocol(aSession.getCurrentUri()));
+         if (!mShowAddTab) {
+             if (mSession.getCurrentUri().equals(mSession.getHomeUri())) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java
 index 36aa9ba..542bf26 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java
@@ -6128,6 +6192,19 @@ index 28664e0..1758574 100644
      <string name="cue_menu_forward" translatable="false">Forward</string>
      <string name="cue_menu_reload" translatable="false">Reload page</string>
      <string name="cue_menu_home" translatable="false">Home</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 5f60645..5f8859e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2703,7 +2703,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="privacy_policy_subtitle_2">What leaves the headset</string>
+     <string name="privacy_policy_section_2">\n\t\u2022 The websites you open, and anything you type into them.\n\t\u2022 Searches go straight to Google.\n\t\u2022 Search suggestions go to Google while you type, in normal tabs only.\n\t\u2022 The list of VR experiences comes from igalia.github.io and heyvr.io, without cookies.\n\t\u2022 Voice typing sends your voice to the speech service named in Settings. It is off in Vanish.\n\t\u2022 Add-ons come from addons.mozilla.org when you browse them.\n\t\u2022 Bookmarks and history sync only if you sign in to a Mozilla account yourself.</string>
+     <string name="privacy_policy_subtitle_3">Vanish</string>
+-    <string name="privacy_policy_section_3">Vanish keeps its pages, cookies, site storage and cache in memory. Closing the last Vanish tab ends the session and Cue forgets it. A crash or restart never brings it back. Cue does not record Vanish in history, suggestions, thumbnails, closed tabs or logs. Websites, your network, your VPN provider, Google when you search, and Meta\'s headset software can still see what they normally see. Vanish is privacy on this headset, not anonymity. Files you choose to download stay until you delete them.</string>
++    <string name="privacy_policy_section_3">Vanish keeps its pages, cookies and cache in memory. What a site itself stores is kept encrypted, in a folder that names the site, and only while Vanish is open. Closing the last Vanish tab ends the session, and Cue deletes that folder and forgets the rest. If Cue is stopped with Vanish open, the folder is deleted the next time Cue starts, and nothing brings the session back. Cue does not record Vanish in history, suggestions, thumbnails, closed tabs or logs. Websites, your network, your VPN provider, Google when you search, and Meta\'s headset software can still see what they normally see. Vanish is privacy on this headset, not anonymity. Files you choose to download stay until you delete them.</string>
+     <string name="terms_service_title">Cue for Quest licence</string>
+     <string name="terms_service_section_1">Cue for Quest is made by Nathaniel School of Music. It is free and open-source software, and its source is at github.com/jasonzacmusic/cue. It is built on Wolvic by Igalia, under the Mozilla Public License 2.0 (MPL-2.0), which lets you use, copy, change and share it. The licence is at mozilla.org/MPL/2.0. Wolvic is a trademark of Igalia. Cue is not made or endorsed by Igalia, Mozilla or Meta.</string>
+     <string name="terms_service_subtitle_2">Web services</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueCinemaCloseTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueCinemaCloseTest.java
 new file mode 100644
 index 0000000..73d2f8d

@@ -8,6 +8,8 @@ Mac, Windows and Linux.
 
 Patch 0023. VR and AR video from any website, your own films, and one library for both. No new permission, the same package and the same signing key. The Store build and listing are untouched.
 
+It also holds everything 0.8.2 fixes: leaving a film no longer closes Cue, the shield is not lost, and Vanish leaves neither a site's icon on disk nor addresses in the log (see that section on the 0.8 branch, `claude/cue-quest-0.8.1`).
+
 ### Watch in VR
 
 - A page with a video Cue takes for VR gets one button on the video: **Watch in VR**, with the shape it will use (180° 3D, 360°, Fisheye 3D, AR 3D and so on). **Save**, beside it, keeps the video in the library. **More** opens the chooser of 0.8.0 with every other control. On any other video the button comes when the pointer is on it.
@@ -331,13 +333,23 @@ trademark, so the app is called Cue, and Cue is not endorsed by Igalia, Mozilla 
 
 What it does:
 - Separate private Gecko context: nothing from normal tabs (cookies, sign-ins, storage) is visible
-  inside it, and nothing from it reaches normal tabs.
+  inside it, and nothing from it reaches normal tabs. Pages, cookies and the cache are in memory only,
+  and so are the site icons fetched for its tabs (since 0.8.2; before, an icon was cached on disk).
+- What a site stores for itself (IndexedDB, the Cache API) is on disk **while Vanish is open**: Gecko
+  encrypts it with a key it holds only in memory, but the folder beside it names the site. It is deleted
+  when Vanish ends.
 - Closing the last Vanish tab, or choosing End Vanish, ends it: the private windows and sessions are
   destroyed, its thumbnails (kept only in memory) dropped, its site switches forgotten.
 - No history, no bookmarks offered, no saved logins, no remembered permissions, no address-bar
   suggestions from history, no "send tab", no installing a page as an app.
-- Gecko's private storage folder and crash dumps are deleted at every start, so a crash or a forced
-  stop cannot leave a Vanish session to come back.
+- After a crash or a forced stop with Vanish open, that folder is still there until Cue is next
+  opened: Gecko's private storage and crash dumps are deleted at every start. The session cannot come back.
+- The Java side of Cue, with every library in it, writes nothing to Android's log (since 0.8.2; before, Mozilla's icon
+  helper wrote the address of every page there, in Vanish too). `build.sh` stops if a call that does is left.
+- `test/vr-gate.js quiet` visits a page, a redirect, two pages that fail, a search and a film in Vanish,
+  all with a made-up word in them, then looks for the word in every log buffer, in what Android tells of
+  its apps and Recents, and in every file, with Vanish open, ended, Cue closed and opened again. The same
+  in a normal tab shows that the search finds it.
 - Vanish tabs never come back after a restart; the app always starts in normal browsing.
 - The window is marked secure while Vanish is open, which keeps it out of Android's Recents
   thumbnails and ordinary screenshots. Whether Horizon OS's own capture respects that in the

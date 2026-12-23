@@ -16,6 +16,7 @@
 <video id="film" playsinline></video>
 <script>
 // ?film=<address>  a video the app's own player can open   ?stream  the same shown by the page itself
+// ?at=<seconds>     where it starts
 // ?name=<words>    the page's name, which says the shape   ?tone    only plays, as a second tab with sound
 const ask = new URLSearchParams(location.search), film = document.querySelector('#film'), count = document.querySelector('#count');
 document.title = ask.get('name') || 'Cue gate 180 LR';
@@ -46,6 +47,7 @@ document.querySelector('#own').onclick = async () => {
   if (ask.has('stream')) film.src = URL.createObjectURL(await (await fetch('/clip.mp4')).blob());
   else film.src = ask.get('film') || '/clip.mp4';
   film.loop = ask.has('tone');
+  if (ask.has('at')) film.addEventListener('loadedmetadata', () => { film.currentTime = Number(ask.get('at')); }, { once: true });
 })();
 // A press on the picture plays and pauses, as on any site.
 film.onclick = () => { film.paused ? film.play().catch(() => {}) : film.pause(); };
@@ -56,6 +58,7 @@ function tell() {
   const state = { who: ask.has('tone') ? 'tone' : 'film', wide: innerWidth, high: innerHeight, ready: film.readyState, error: film.error?.message || '', playing: !film.paused, muted: film.muted, volume: film.volume,
     at: film.currentTime, long: film.duration || 0, pressed, own, typed: document.querySelector('#typed').value, focus: document.activeElement?.id || '',
     scroll: Math.round(scrollY), extra: document.documentElement.children.length, full: !!document.fullscreenElement, hidden: document.hidden,
+    covered: !document.body.contains(document.elementFromPoint(innerWidth - 4, innerHeight - 4)) && document.elementFromPoint(innerWidth - 4, innerHeight - 4) !== document.documentElement,
     xr: !!navigator.xr, button: there && there !== film && !document.body.contains(there), watch: [at[0] / innerWidth, at[1] / innerHeight],
     film: middle(film), count: middle(count), ownAt: middle(document.querySelector('#own')), box: middle(document.querySelector('#typed')) };
   document.querySelector('#said').textContent = `${state.playing ? 'playing' : 'paused'} ${film.currentTime.toFixed(1)}\n${film.error?.message || ''}`;

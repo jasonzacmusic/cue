@@ -2,7 +2,8 @@
 //
 //   gate                    all of it: opened anew, then ten times in and out by the app's own player, and by the page's (WebXR)
 //   fresh | leave           parts of it that close and open the audit copy: opened anew ten times; every way out of a film
-//   shield [starts] [late]  Cue and its shield hear each other after every start, and Vanish leaves nothing with it
+//   shield [starts | late | vanish | anyway [lost]]  Cue and its shield hear each other after every start, and Vanish leaves nothing with it
+//   quiet                   what a visit leaves behind: a normal tab for comparison, then Vanish
 //   native | page           the two halves of ten times in and out
 //   state                   what Cue says is going on now
 //   open <address>          open a page in the tab in front        tab <address>   in a new tab
@@ -25,6 +26,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const args = process.argv.slice(2);
 const option = (name, or) => { const i = args.indexOf(`--${name}`); if (i < 0) return or; const [, value] = args.splice(i, 2); return value; };
@@ -32,12 +34,13 @@ const flag = (name) => { const i = args.indexOf(`--${name}`); if (i >= 0) args.s
 const PACKAGE = option('package', 'com.nathanielschool.cue.quest.audit');
 const FILM = option('film', 'https://cdn.jsdelivr.net/gh/jasonzacmusic/cue@c6175e596fcddb903e8acbecb65fdd8b5fd4fc46/quest/test/media/Cue_gate_180_LR.mp4');
 const EMULATOR = flag('emulator');
+const NATIVE = option('native', '0.199,0.949'); // where Cue 0.8's Native VR button is
 const PORT = 8098;
 const ADB = process.env.ADB || path.join(process.env.ANDROID_HOME || path.join(os.homedir(), 'Library/Android/sdk'), 'platform-tools/adb');
 let serial = option('serial');
 const [what = 'gate', ...words] = args;
 
-const adb = (...rest) => execFileSync(ADB, [...(serial ? ['-s', serial] : []), ...rest], { encoding: 'utf8', timeout: 30000 }).replace(/\r/g, '');
+const adb = (...rest) => execFileSync(ADB, [...(serial ? ['-s', serial] : []), ...rest], { encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 }).replace(/\r/g, '');
 const wait = (ms) => new Promise((go) => { setTimeout(go, ms); });
 
 function find() {
@@ -55,7 +58,7 @@ function ask(order, text = '') {
   const out = adb('shell', `am broadcast -a com.nathanielschool.cue.AUDIT -p ${PACKAGE} --es do ${quote(order)} --es text ${quote(text)}`);
   const said = /data="(.*)"/s.exec(out);
   // While Android closes a crashed app it is still there for a moment and says nothing.
-  if (!said) for (let i = 0; i < 6 && !gone(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  if (!said) for (let i = 0; i < 24 && !gone(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
   if (!said) throw new Error(gone() || `No answer from ${PACKAGE}, which is running (process ${process_()}). It may be stuck.\n${out.trim()}`);
   const state = JSON.parse(said[1]);
   if (state.wrong) throw new Error(state.wrong);
@@ -132,6 +135,17 @@ const server = http.createServer((request, response) => {
   }
   if (url.pathname === '/ad_300x250.jpg') return void response.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' }).end('ad');
   if (url.pathname === '/invoice.pdf.exe') return void response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end('<h1>The dangerous page itself</h1>');
+  const [, does, word] = /^\/(say|go|there|heard|icon)-(\w+)$/.exec(url.pathname) || [];
+  if (does === 'go') return void response.writeHead(302, { location: `/there-${word}` }).end();
+  if (does === 'heard') return void response.writeHead(204).end();
+  if (does === 'icon') return void response.writeHead(200, { 'content-type': 'image/png' }).end(fs.readFileSync(path.join(__dirname, '../meta-store-assets/app-icon-512x512.png')));
+  if (does) { // Says the word in every way a page can.
+    return void response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>${word} title</title><link rel="icon" href="/icon-${word}"><h1>${word}</h1><video src="/clip.mp4?${word}" autoplay muted></video><script>
+      console.log('${word}'); console.error(new Error('${word}')); document.cookie = 'said=${word}'; localStorage.said = '${word}'; indexedDB.open('${word}');
+      caches.open('${word}').then((all) => all.add('/heard-${word}?cached')).catch(() => {});
+      navigator.mediaSession.metadata = new MediaMetadata({ title: '${word} film', artist: '${word}' });
+      fetch('/heard-${word}'); setTimeout(() => { throw new Error('${word} thrown'); }, 300);</script>`);
+  }
   if (url.pathname !== '/') return void response.writeHead(404).end();
   response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(fs.readFileSync(path.join(site, 'index.html')));
 });
@@ -167,6 +181,23 @@ async function openPage(query, front = true) {
     return page && page.ready >= 2;
   }, 40000);
   await wait(800);
+}
+// Cue 0.8 has no bar of its own and says less about its player.
+const inFilm = (s) => s.film && (s.filmShown === undefined ? s.filmPlayer : s.filmShown && s.filmDrawn === true);
+const filmPlays = (s) => (s.filmPlaying === undefined ? s.filmPlayer && s.players > s.pagesPlaying : s.filmPlaying);
+const outOfFilm = (s) => !s.film && !s.filmDrawn && !s.paused;
+/** In Cue 0.8: its Cinema screen first, by the first button over the film, and there its Native VR button. */
+async function watch08() {
+  await until('the Cinema screen opens', async () => {
+    if (page.covered) return true;
+    ask('tap', spot([page.film[0], page.film[1] + 0.1]));
+    await wait(700);
+    await fresh();
+    if (!page.covered) { ask('tap', spot([page.watch[0] - 0.02, page.watch[1] + 0.03])); await wait(1200); await fresh(); }
+    return page.covered;
+  }, 30000);
+  ask('tap', NATIVE);
+  await until('Cue is in VR', () => inFilm(ask('state')), 25000);
 }
 async function play(on) {
   if (page.playing !== on) ask('tap', spot(page.film));
@@ -330,26 +361,32 @@ async function restart() {
  */
 async function leaving() {
   console.log("\n== Every way out of a film that has been fetched whole");
-  const inside = (s) => s.film && s.filmShown && s.filmDrawn === true;
-  adb('shell', `am force-stop ${PACKAGE}`);
-  for (const way of words.length ? [words.join(' ')] : ['bar', 'back', 'the end', 'an error', 'sleep', 'its tab closed', 'another film at once', 'Cue closed']) {
+  const inside = inFilm;
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+  const old = ask('state').filmShown === undefined;
+  if (old) console.log('      (Cue 0.8: no bar, so seven ways and the page left)');
+  for (const way of words.length ? [words.join(' ')] : [...(old ? [] : ['bar']), 'back', 'the end', 'an error', 'sleep', 'its tab closed', 'its page left', 'another film at once', 'Cue closed']) {
     try {
       if (!process_() && !await restart()) throw new Error('headset blocked: Cue never started');
       started = process_();
-      const query = `film=${encodeURIComponent(way === 'an error' ? FILM.replace('Cue_gate_', 'Cue_gate_damaged_') : FILM)}`;
+      const query = `film=${encodeURIComponent(way === 'an error' ? FILM.replace('Cue_gate_', 'Cue_gate_damaged_') : FILM)}${old && way === 'the end' ? '&at=32' : ''}`;
       if (way === 'its tab closed') await openPageInTab(query); else await openPage(query);
-      await play(true);
-      await watch(inside);
-      await until('the film plays in VR', () => ask('state').filmPlaying);
+      if (old) await watch08(); else { await play(true); await watch(inside); }
+      await until('the film plays in VR', () => filmPlays(ask('state')));
+      const since = Date.now();
       await wait(4000); // A quarter of a megabyte: long since there.
       let quiet = true;
-      if (way === 'bar' || way === 'another film at once') {
+      if (!old && (way === 'bar' || way === 'another film at once')) {
         if (!ask('state').bar) ask('trigger');
         await until('the bar comes', () => ask('state').bar);
         ask('press', 'Close the film');
-      } else if (way === 'back') ask('back');
-      else if (way === 'the end') { ask('seek', ask('state').length - 1200); await until('the film ends', () => !ask('state').film, 20000); }
-      else if (way === 'an error') ask('seek', 30000);
+      } else if (way === 'back' || way === 'another film at once') ask('back');
+      else if (way === 'its page left') ask('open', `http://localhost:${PORT}/?tone`);
+      else if (way === 'the end') { if (!old) ask('seek', ask('state').length - 1200); await until('the film ends', () => !ask('state').film, 20000); }
+      else if (way === 'an error') {
+        if (!old) ask('seek', 30000); else await until('the damaged film breaks off', () => !ask('state').film, 60000);
+        if (old) console.log(`      it broke off after ${Math.round((Date.now() - since) / 1000)} of its 40 s`);
+      }
       else if (way === 'sleep') await sleep();
       else if (way === 'its tab closed') ask('close-tab');
       else {
@@ -362,14 +399,14 @@ async function leaving() {
         started = '';
         continue;
       }
-      await until('out of VR', () => { const s = ask('state'); return !s.film && s.filmDrawn === false && !s.paused; }, 20000);
+      await until('out of VR', () => outOfFilm(ask('state')), 20000);
       if (way === 'another film at once') {
-        ask('tap', spot(page.watch));
-        await until('the next one plays', () => { const s = ask('state'); return inside(s) && s.filmPlaying; }, 25000);
+        ask('tap', old ? NATIVE : spot(page.watch));
+        await until('the next one plays', () => { const s = ask('state'); return inside(s) && filmPlays(s); }, 25000);
         const from = ask('state').position;
         await wait(5000);
         const now = ask('state');
-        check(`left by ${way}: the next film plays on`, inside(now) && now.filmPlaying && now.position > from + 3000, { from, now: now.position });
+        check(`left by ${way}: the next film plays on`, inside(now) && filmPlays(now) && (old || now.position > from + 3000), { from, now: now.position });
         ask('back');
         await until('out of VR', () => !ask('state').film);
       }
@@ -390,7 +427,7 @@ async function leaving() {
 }
 
 // ---- Cue and its shield
-const QUIET = `http://cuegatequiet.localhost:${PORT}`; // The site visited in Vanish. Its name must be nowhere afterwards.
+const QUIET = `http://cuequiet${Date.now().toString(36)}.localhost:${PORT}`; // The site visited in Vanish: a new name, which must be nowhere afterwards.
 let visits = 0;
 async function advert(site) {
   const number = String(++visits);
@@ -444,8 +481,38 @@ async function vanished(when, { lose = false } = {}) {
     check(`${when}: no file of Cue names it`, files === '', files);
   }
 }
+/** "Open it anyway": kept until Cue closes for normal tabs, and never carried between them and Vanish. */
+async function anyway(when, { lose = false } = {}) {
+  const name = (kind) => `http://cue${kind}${Date.now().toString(36)}.localhost:${PORT}`;
+  const open = async (site) => { ask('tap', option('anyway', '0.40,0.70')); await until('the page is opened anyway', () => opened.includes('/invoice.pdf.exe')); };
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+  await wait(5000);
+  if (lose) { ask('unlink'); check(`${when}: the link is lost`, !linked()); }
+  const usual = name('usual'), hidden = name('hidden');
+  check(`${when}: a normal tab is warned of a dangerous page`, await dangerous(usual) === 'warned');
+  await open(usual);
+  check(`${when}: opened anyway, it opens again in a normal tab`, await dangerous(usual) === 'opened');
+  ask('vanish', 'start');
+  await until('Vanish opens', () => ask('state').vanish);
+  await wait(1500);
+  check(`${when}: Vanish still warns of it`, await dangerous(usual) === 'warned');
+  check(`${when}: Vanish warns of another`, await dangerous(hidden) === 'warned');
+  await open(hidden);
+  ask('vanish', 'end');
+  await until('Vanish ends', () => !ask('state').vanish);
+  await wait(1500);
+  check(`${when}: opened anyway in Vanish, a normal tab still warns of it`, await dangerous(hidden) === 'warned');
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+  await wait(5000);
+  check(`${when}: after Cue was closed a normal tab warns again`, await dangerous(usual) === 'warned');
+}
 /** shield [starts]: its first connection told closed late, then so many ordinary starts, and what Vanish leaves behind. */
 async function shield() {
+  if (words.includes('vanish')) { // In Cue as it is now.
+    console.log(`\n== Vanish, with the shield ${linked() ? 'linked' : 'NOT linked'}`);
+    return void await vanished('Vanish');
+  }
+  if (words.includes('anyway')) { await anyway('linked'); return void await anyway('link lost', { lose: words.includes('lost') }); }
   const starts = words[0] ? Number(words[0]) : 20;
   console.log('\n== The shield starts again as Cue opens, and its first connection is told closed late');
   adb('shell', 'setprop debug.cue.late 3000');
@@ -473,6 +540,9 @@ async function shield() {
   if (!await restart()) throw new Error('headset blocked: Cue never started');
   await wait(5000);
   await vanished('link lost', { lose: true });
+  console.log('\n== "Open it anyway" in normal tabs');
+  await anyway('linked');
+  await anyway('link lost', { lose: true });
   console.log(`\n== ${starts} ordinary starts`);
   const lost = [];
   for (let index = 1; index <= starts; index++) {
@@ -489,6 +559,107 @@ async function shield() {
     console.log(`      start ${index}: ${fine ? 'linked, and it hears Cue' : 'LOST'} (${link.order.join(', ')})`);
   }
   check(`the shield hears Cue after each of ${starts} starts`, lost.length === 0, lost);
+}
+
+// ---- What a visit leaves behind on the headset
+/** A page, its title and icon, a redirect, pages that fail, a search and a film, each with the same made-up word in it. */
+let faulty = false;
+async function wander(word) {
+  const here = `http://${word}.localhost:${PORT}`;
+  opened.length = 0;
+  ask('open', `${here}/say-${word}`);
+  await until('the page with the word opens', () => opened.includes(`/heard-${word}`), 40000);
+  await wait(2500);
+  ask('open', `${here}/go-${word}`);
+  await until('the redirect is followed', () => opened.includes(`/there-${word}`));
+  await wait(1500);
+  for (const lost of [`http://${word}.localhost:1/`, `https://${word}.invalid/${word}`]) { ask('open', lost); await wait(4000); }
+  try {
+    ask('type', `${word} lesson`); // As it is typed: suggestions are asked for here, or not.
+    await wait(2000);
+    ask('go', `${word} lesson`);
+  } catch (error) { // An older copy has no such order.
+    if (!/IllegalArgument/.test(error.message)) throw error;
+    ask('open', `https://www.google.com/search?q=${word}+lesson`);
+  }
+  await until('it is searched for', () => ask('state').windows.some((one) => one.address.includes(`q=${word}`) || one.address.includes(word) && /google/.test(one.address)), 20000);
+  await wait(5000);
+  await openPage(`film=${encodeURIComponent(`${FILM}?${word}`)}&name=${word}`, false);
+  if (faulty) return; // No other film can be opened in it.
+  if (ask('state').filmShown === undefined) await watch08(); else { await play(true); await watch(inFilm); }
+  await until('the film plays in VR', () => filmPlays(ask('state')));
+  await wait(3000);
+  try { ask('back'); } catch (error) { if (!/MainThread/.test(error.message)) throw error; faulty = true; console.log('      (this copy still has the fault of closing a film)'); return; }
+  await until('out of VR', () => outOfFilm(ask('state')));
+}
+// Everywhere Android and its apps write. The rest of /data is the programs themselves.
+const WRITTEN = ['data', 'user_de', 'system', 'system_ce', 'system_de', 'misc', 'misc_ce', 'misc_de', 'media', 'anr', 'tombstones', 'vendor'].map((one) => `/data/${one}`).join(' ');
+/** Where the word is: the log of every process, what Android tells about its apps, and every file, also in UTF-16 or packed. */
+function traces(word) {
+  const log = adb('logcat', '-b', 'all', '-d').split('\n').filter((line) => line.includes(word));
+  const door = log.filter((line) => /ActivityManager|BroadcastQueue/.test(line) && /cue\.AUDIT|Broadcast completed/.test(line)); // this test's own questions
+  const told = ['activity recents', 'activity activities', 'activity intents', 'activity services', 'media_session', 'notification', 'audio', 'jobscheduler', 'package ' + PACKAGE]
+      .filter((service) => adb('shell', `dumpsys ${service}`).includes(word));
+  const files = [];
+  if (EMULATOR) { // Only there may anybody look into an app's files.
+    const plain = adb('shell', `su 0 grep -rlaF ${word} ${WRITTEN} 2>/dev/null || true`).trim().split('\n').filter((one) => one && !one.startsWith('/data/misc/logd'));
+    files.push(...plain);
+    const names = adb('shell', `su 0 find ${WRITTEN} -name '*${word}*' 2>/dev/null || true`).trim();
+    if (names) files.push(...names.split('\n'));
+    const pack = execFileSync(ADB, ['-s', serial, 'exec-out', `su 0 tar -c /data/data/${PACKAGE} /data/user_de/0/${PACKAGE} /sdcard/Android/data/${PACKAGE} 2>/dev/null`], { maxBuffer: 2 ** 31 - 1, timeout: 120000 });
+    if (pack.includes(Buffer.from(word, 'utf16le'))) files.push("(in UTF-16, in one of Cue's files)");
+    for (let at = 0; (at = pack.indexOf(Buffer.from([0x1f, 0x8b, 8]), at)) >= 0; at++) {
+      try { if (zlib.gunzipSync(pack.subarray(at), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).includes(word)) files.push("(packed, in one of Cue's files)"); } catch { /* not a packed file */ }
+    }
+  }
+  return { log: log.filter((line) => !door.includes(line)), door: door.length, told, files: [...new Set(files)] };
+}
+const brief = (found) => ({ log: found.log.slice(0, 6).map((line) => line.slice(0, 260)), lines: found.log.length, told: found.told, files: found.files.slice(0, 12) });
+async function quiet() {
+  const make = (kind) => `cue${kind}${Date.now().toString(36)}`;
+  if (EMULATOR) adb('logcat', '-G', '16M');
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+  await wait(5000);
+  console.log('\n== What a visit in a normal tab leaves (the search has to find that)');
+  const known = make('open');
+  adb('shell', `log -t control ${known}`);
+  await wander(known);
+  await wait(3000);
+  const usual = traces(known);
+  check('the search finds a word in the log', usual.log.some((line) => / control *: /.test(line)), brief(usual));
+  if (EMULATOR) check("the search finds it in Cue's history", usual.files.some((one) => one.includes('places.sqlite')), brief(usual));
+  const talk = usual.log.filter((line) => !/ control *: /.test(line));
+  check('the log says nothing of a normal visit either', talk.length === 0, brief({ ...usual, log: talk }));
+  console.log(`      told by Android: ${usual.told.join(', ') || 'nothing'}. Files: ${usual.files.join(', ')}`);
+
+  console.log('\n== The same in Vanish, with another word');
+  const secret = make('quiet');
+  ask('vanish', 'start');
+  await until('Vanish opens', () => ask('state').vanish);
+  await wait(1500);
+  await wander(secret);
+  const nothing = (when) => {
+    const found = traces(secret);
+    check(`${when}: not in the log`, found.log.length === 0, brief(found));
+    check(`${when}: not in what Android tells of its apps and Recents`, found.told.length === 0, found.told);
+    if (EMULATOR) check(`${when}: in no file`, found.files.length === 0, found.files);
+    return found.door;
+  };
+  nothing('Vanish still open');
+  ask('vanish', 'end');
+  await until('Vanish ends', () => !ask('state').vanish);
+  await wait(4000);
+  nothing('Vanish ended');
+  adb('shell', 'input keyevent HOME');
+  await wait(4000);
+  nothing('Cue in the background');
+  adb('shell', `am force-stop ${PACKAGE}`);
+  await wait(2000);
+  started = '';
+  nothing('Cue closed');
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+  await wait(6000);
+  console.log(`      (${nothing('Cue opened again')} lines in the log are this test's own orders)`);
 }
 
 /** Cue opened anew, and at once a website where the New Tab page was: a window is told twice that it has been drawn. */
@@ -520,16 +691,17 @@ async function openedAnew() {
   find();
   if (what === 'sleep') return void adb('shell', 'input keyevent KEYCODE_SLEEP');
   if (what === 'wake') return void adb('shell', 'input keyevent KEYCODE_WAKEUP');
-  if (!['gate', 'fresh', 'native', 'leave', 'page', 'shield'].includes(what)) { console.log(JSON.stringify(ask(what, words.join(' ')), null, 1)); return; }
+  if (!['gate', 'fresh', 'native', 'leave', 'page', 'shield', 'quiet'].includes(what)) { console.log(JSON.stringify(ask(what, words.join(' ')), null, 1)); return; }
   await new Promise((go) => { server.listen(PORT, '127.0.0.1', go); });
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
   try {
-    if (['native', 'page'].includes(what)) { // The others open it themselves.
+    if (['native', 'page'].includes(what) || words.includes('vanish')) { // The others open it themselves.
       started = process_();
       if (!started) throw new Error(gone());
       ask('state');
     }
     if (['gate', 'shield'].includes(what)) await shield();
+    if (['gate', 'quiet'].includes(what)) await quiet();
     if (['gate', 'fresh'].includes(what)) await openedAnew();
     if (['gate', 'leave'].includes(what)) await leaving();
     if (['gate', 'native'].includes(what)) await native();

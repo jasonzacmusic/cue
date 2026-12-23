@@ -88,6 +88,12 @@
             case "unlink": // Cue loses its shield from here on, until one of the two starts again.
                 com.igalia.wolvic.browser.components.CueAuditLink.lose();
                 break;
+            case "type": // Words in the address bar, as from the keyboard.
+                cueAuditFind(mNavigationBar, android.widget.EditText.class).setText(text);
+                break;
+            case "go":
+                cueAuditFind(mNavigationBar, com.igalia.wolvic.ui.views.NavigationURLBar.class).handleURLEdit(text);
+                break;
             case "shield-again":
                 com.igalia.wolvic.browser.components.CueAuditLink.again();
                 break;
@@ -105,6 +111,15 @@
                 throw new IllegalArgumentException(what);
         }
         return cueAuditState().toString();
+    }
+
+    private static <T extends View> T cueAuditFind(View view, Class<T> kind) {
+        if (kind.isInstance(view)) return kind.cast(view);
+        for (int i = 0; view instanceof android.view.ViewGroup && i < ((android.view.ViewGroup) view).getChildCount(); i++) {
+            T found = cueAuditFind(((android.view.ViewGroup) view).getChildAt(i), kind);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static View cueAuditNamed(View view, String name) {
