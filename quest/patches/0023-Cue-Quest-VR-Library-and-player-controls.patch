@@ -14,7 +14,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../wolvic/ui/views/CueCirclesDeckView.java   |   13 +
  .../wolvic/ui/views/library/LibraryPanel.java |   17 +
  .../ui/views/library/VrLibraryView.java       |  102 ++
- .../ui/views/library/VrShelvesView.java       |  799 +++++++++++++
+ .../ui/views/library/VrShelvesView.java       |  800 +++++++++++++
  .../wolvic/ui/widgets/CueCinemaBar.java       |   75 ++
  .../com/igalia/wolvic/ui/widgets/Windows.java |   13 +-
  .../dialogs/ClearHistoryDialogWidget.java     |    6 +
@@ -35,10 +35,12 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  app/src/main/cpp/CueCinemaSurface.cpp         |   20 +-
  app/src/main/cpp/CueCinemaSurface.h           |    1 +
  app/src/main/cpp/VRBrowser.cpp                |   16 +-
+ app/src/main/res/drawable/cue_film_next.xml   |   13 +
+ .../main/res/drawable/cue_film_previous.xml   |   13 +
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
- .../igalia/wolvic/ui/CueVrLibraryTest.java    |  787 +++++++++++++
- 34 files changed, 5584 insertions(+), 90 deletions(-)
+ .../igalia/wolvic/ui/CueVrLibraryTest.java    |  799 +++++++++++++
+ 36 files changed, 5623 insertions(+), 90 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
@@ -53,6 +55,8 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrStyle.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrTitle.java
  create mode 100644 app/src/main/cpp/CueCallbacks.h
+ create mode 100644 app/src/main/res/drawable/cue_film_next.xml
+ create mode 100644 app/src/main/res/drawable/cue_film_previous.xml
  create mode 100644 app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
 
 diff --git a/app/build.gradle b/app/build.gradle
@@ -1265,7 +1269,7 @@ index d3086ae..815abbd 100644
              } else if (contentType == Windows.ContentType.NEW_TAB) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
 new file mode 100644
-index 0000000..6a34d95
+index 0000000..d5d8b71
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
 @@ -0,0 +1,537 @@
@@ -1523,7 +1527,7 @@ index 0000000..6a34d95
 +        mPanel.addView(time, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(aContext, 44)));
 +
 +        LinearLayout buttons = row();
-+        mPrevious = icon(aContext, R.drawable.ic_icon_media_seek_backward, "Previous film", v -> {
++        mPrevious = icon(aContext, R.drawable.cue_film_previous, "Previous film", v -> {
 +            stay();
 +            mActions.step(-1);
 +        });
@@ -1536,7 +1540,7 @@ index 0000000..6a34d95
 +        });
 +        addTo(buttons, mPlay, 54, 54, 6);
 +        addTo(buttons, icon(aContext, R.drawable.ic_icon_media_seek_forward_30, "Forward 30 seconds", v -> skip(30_000)), 48, 48, 6);
-+        mNextFilm = icon(aContext, R.drawable.ic_icon_media_seek_forward, "Next film", v -> {
++        mNextFilm = icon(aContext, R.drawable.cue_film_next, "Next film", v -> {
 +            stay();
 +            mActions.step(1);
 +        });
@@ -2024,10 +2028,10 @@ index 0000000..3c3cafb
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
 new file mode 100644
-index 0000000..2ea0a65
+index 0000000..8c809a1
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
-@@ -0,0 +1,799 @@
+@@ -0,0 +1,800 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2248,7 +2252,7 @@ index 0000000..2ea0a65
 +    protected void onMeasure(int aWidth, int aHeight) {
 +        int width = MeasureSpec.getSize(aWidth);
 +        int columns = Math.max(1, width / dp(getContext(), CARD_MIN));
-+        if (columns != mColumns || width != mWidth && mEmpty.getVisibility() == VISIBLE) {
++        if (columns != mColumns || width != mWidth && !mRows.isEmpty() && mRows.get(0).type == Row.INTRO) {
 +            mColumns = columns;
 +            mWidth = width;
 +            mGrid.setSpanCount(columns);
@@ -2302,7 +2306,8 @@ index 0000000..2ea0a65
 +        boolean nothing = mLibrary.fileCount() == 0 && !mLibrary.isSearching();
 +        for (VrFilm film : mLibrary.films()) nothing &= film.kind != VrFilm.Kind.PAGE;
 +        if (nothing && mSearch.isEmpty() && mOpen.isEmpty()) {
-+            rows.add(new Row(mWidth + "|" + mLibrary.folders().isEmpty() + "|" + mLibrary.isVanish() + "|" + shelves.isEmpty()));
++            // First, so that somebody new sees how it works before anything else.
++            rows.add(0, new Row(mWidth + "|" + mLibrary.folders().isEmpty() + "|" + mLibrary.isVanish() + "|" + shelves.isEmpty()));
 +        }
 +        List<Row> old = mRows;
 +        DiffUtil.DiffResult changes = DiffUtil.calculateDiff(new DiffUtil.Callback() {
@@ -2557,7 +2562,7 @@ index 0000000..2ea0a65
 +
 +    private void choice(LinearLayout aLine, TextView aChip) {
 +        aChip.setPadding(dp(getContext(), 6), 0, dp(getContext(), 6), 0);
-+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(getContext(), 42), 1f);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(getContext(), 38), 1f);
 +        int gap = dp(getContext(), 3);
 +        lp.setMargins(gap, gap, gap, gap);
 +        aLine.addView(aChip, lp);
@@ -2571,7 +2576,7 @@ index 0000000..2ea0a65
 +
 +    private void done(LinearLayout aSheet) {
 +        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(getContext(), 42));
-+        lp.topMargin = dp(getContext(), 12);
++        lp.topMargin = dp(getContext(), 8);
 +        lp.gravity = Gravity.END;
 +        aSheet.addView(chip(getContext(), "Done", true, v -> onBack()), lp);
 +    }
@@ -5735,6 +5740,44 @@ index da2df19..6bd4d91 100644
    sEnv->CallVoidMethod(sActivity, sRenderPointerLayer, aSurface, color, callback);
    CheckJNIException(sEnv, __FUNCTION__);
  }
+diff --git a/app/src/main/res/drawable/cue_film_next.xml b/app/src/main/res/drawable/cue_film_next.xml
+new file mode 100644
+index 0000000..6a2acc4
+--- /dev/null
++++ b/app/src/main/res/drawable/cue_film_next.xml
+@@ -0,0 +1,13 @@
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<vector
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="200"
++    android:viewportHeight="200">
++    <path
++        android:fillColor="@color/white"
++        android:pathData="M44 26.5v147a8 8 0 0 0 12.4 6.7L144 117v56a9 9 0 0 0 18 0V27a9 9 0 0 0-18 0v56L56.400 19.800a8 8 0 0 0-12.400 6.700z"/>
++</vector>
+diff --git a/app/src/main/res/drawable/cue_film_previous.xml b/app/src/main/res/drawable/cue_film_previous.xml
+new file mode 100644
+index 0000000..a04f29d
+--- /dev/null
++++ b/app/src/main/res/drawable/cue_film_previous.xml
+@@ -0,0 +1,13 @@
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<vector
++    xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="200"
++    android:viewportHeight="200">
++    <path
++        android:fillColor="@color/white"
++        android:pathData="M156 26.5v147a8 8 0 0 1-12.4 6.7L56 117v56a9 9 0 0 1-18 0V27a9 9 0 0 1 18 0v56l87.600-63.200a8 8 0 0 1 12.400 6.700z"/>
++</vector>
 diff --git a/app/src/main/res/layout/library.xml b/app/src/main/res/layout/library.xml
 index b63d4d7..10b9f08 100644
 --- a/app/src/main/res/layout/library.xml
@@ -5768,10 +5811,10 @@ index 28664e0..1758574 100644
      <string name="cue_menu_home" translatable="false">Home</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
 new file mode 100644
-index 0000000..332bb05
+index 0000000..d0b51ab
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
-@@ -0,0 +1,787 @@
+@@ -0,0 +1,799 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6063,8 +6106,14 @@ index 0000000..332bb05
 +        assertNotNull(text(page, "Press Watch in VR"));
 +        assertNotNull(text(page, "Add your own films"));
 +        assertNotNull("somewhere to start", text(page, "My VR sites"));
++        lay(page, WIDE, 900);
++        assertTrue("how it works comes first", top(text(page, "Press Watch in VR")) < top(text(page, "YouTube 360\u00b0")));
 +        lay(page, NARROW, 440);
++        lay(page, NARROW, 1100);
 +        draw(page, "vr-library-empty-narrow", 0xFF202833);
++        whole(page);
++        assertTrue("one under the other in a small window", top(text(page, "Press Watch in VR")) > top(text(page, "Find a VR video")) + 40);
++        lay(page, WIDE, 440);
 +        lay(page, WIDE, 440);
 +        text(page, "Choose a folder of films").performClick();
 +        assertEquals(Arrays.asList("folder"), pressed);
@@ -6420,6 +6469,12 @@ index 0000000..332bb05
 +            text.getLocationInWindow(at);
 +            assertTrue(text.getText() + " is past the edge", at[0] >= 0 && at[0] + text.getWidth() <= aBar.getWidth());
 +        }
++    }
++
++    private static int top(View aView) {
++        int[] at = new int[2];
++        aView.getLocationInWindow(at);
++        return at[1];
 +    }
 +
 +    private void wait(int aMillis) {
