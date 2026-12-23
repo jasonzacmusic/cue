@@ -180,6 +180,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
       --tests '*CueStartPageTest' --tests '*CueVrLibraryTest' 2>&1 | tee "$WORK/tests.log"; then break; fi
     # The tests fetch an Android library from Maven as they start, and that sometimes fails. Only
     # then try again: a test that fails for any other reason ends the build here.
+    grep -rhE 'AssertionError: |ComparisonFailure: ' app/build/test-results 2>/dev/null | sort -u | head -20 || true
     [ "$attempt" -lt 4 ] || exit 1
     grep -rq MavenArtifactFetcher app/build/test-results 2>/dev/null || grep -qE 'Could not (resolve|download|GET)' "$WORK/tests.log" || exit 1
     ! grep -rhE '^\s+at com\.igalia\.wolvic\..*Test\.' app/build/test-results 2>/dev/null || exit 1
