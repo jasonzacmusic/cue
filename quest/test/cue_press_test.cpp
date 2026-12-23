@@ -68,8 +68,8 @@ int main() {
 
   // Pinches: the hand turns while the fingers close.
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 30; ++i) a.Remember(Ray(5.0f), t += 1.0 / 72);
-    for (int i = 1; i <= 6; ++i) a.Remember(Ray(5.0f + 0.4f * i), t += 1.0 / 72);
-    const float at = Degrees(a.Press(Ray(7.6f), t += 1.0 / 72));
+    for (int i = 1; i <= 6; ++i) a.Remember(Ray(5.0f + 0.25f * i), t += 1.0 / 72);
+    const float at = Degrees(a.Press(Ray(6.7f), t += 1.0 / 72));
     Check("a pinch types the key pointed at before the hand moved", std::fabs(at - 5.0f) < 0.1f);
     Check("  a wobble keeps it there", std::fabs(Degrees(a.Hold(Ray(6.0f))) - 5.0f) < 0.1f && a.locked);
     Check("  and so does letting go", std::fabs(Degrees(a.Hold(Ray(5.5f))) - 5.0f) < 0.1f);
@@ -78,11 +78,22 @@ int main() {
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 30; ++i) a.Remember(Ray(float(i)), t += 1.0 / 72);
     Check("sweeping across the keys: the press goes where the ray is now",
           std::fabs(Degrees(a.Press(Ray(30.0f), t += 1.0 / 72)) - 30.0f) < 0.1f); }
+  // Keys are nearly 3 degrees apart. A quick hop to the next one must not type the one before.
+  { CueSteadyAim a; double t = 10; for (int i = 0; i < 30; ++i) a.Remember(Ray(0.0f), t += 1.0 / 72);
+    Check("a hop to the next key and an instant pinch types the next key",
+          std::fabs(Degrees(a.Press(Ray(2.7f), t += 1.0 / 72)) - 2.7f) < 0.1f); }
+  { for (int late = 0; late < 12; ++late) {
+      CueSteadyAim a; double t = 10; for (int i = 0; i < 30; ++i) a.Remember(Ray(0.0f), t += 1.0 / 72);
+      for (int i = 1; i <= 9; ++i) a.Remember(Ray(0.3f * i), t += 1.0 / 72);
+      for (int i = 0; i < late; ++i) a.Remember(Ray(2.7f), t += 1.0 / 72);
+      if (Degrees(a.Press(Ray(2.7f), t += 1.0 / 72)) < 1.4f) Check("a hop, then a pinch", false);
+    }
+    Check("a hop in an eighth of a second, then a pinch at any moment after it: the next key", true); }
   { CueSteadyAim a; Check("nothing remembered yet: the ray as it is", std::fabs(Degrees(a.Press(Ray(3.0f), 1.0)) - 3.0f) < 0.1f); }
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 5; ++i) a.Remember(Ray(1.0f), t += 1.0 / 72);
     Check("an old ray is not used", std::fabs(Degrees(a.Press(Ray(3.0f), t + 1.0)) - 3.0f) < 0.1f); }
   { CueSteadyAim a; double t = 10; for (int i = 0; i < 500; ++i) a.Remember(Ray(2.0f), t += 1.0 / 120);
-    for (int i = 0; i < 10; ++i) a.Remember(Ray(3.0f), t += 1.0 / 120);
-    Check("the same at 120 frames a second", std::fabs(Degrees(a.Press(Ray(4.0f), t += 1.0 / 120)) - 2.0f) < 0.1f); }
+    for (int i = 0; i < 10; ++i) a.Remember(Ray(2.5f), t += 1.0 / 120);
+    Check("the same at 120 frames a second", std::fabs(Degrees(a.Press(Ray(3.5f), t += 1.0 / 120)) - 2.0f) < 0.1f); }
   printf("%d press checks passed\n", checks);
 }

@@ -32,7 +32,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  .../com/igalia/wolvic/ui/widgets/Windows.java | 187 +++++++++-
  .../ui/widgets/menus/HamburgerMenuWidget.java |  53 ++-
  app/src/main/cpp/BrowserWorld.cpp             | 219 ++++++++---
- app/src/main/cpp/CuePress.h                   | 154 ++++++++
+ app/src/main/cpp/CuePress.h                   | 162 ++++++++
  .../main/res/drawable/ic_cue_just_for_now.xml |  11 +
  app/src/main/res/drawable/ic_cue_keep.xml     |   8 +
  app/src/main/res/layout/hamburger_menu.xml    |   6 +-
@@ -47,7 +47,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
  .../com/igalia/wolvic/ui/CueBarsTest.java     | 145 ++++++++
- 42 files changed, 1811 insertions(+), 460 deletions(-)
+ 42 files changed, 1819 insertions(+), 460 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -2879,10 +2879,10 @@ index debcc10..0743c63 100644
    WidgetPtr parent;
 diff --git a/app/src/main/cpp/CuePress.h b/app/src/main/cpp/CuePress.h
 new file mode 100644
-index 0000000..a01bf17
+index 0000000..a7bee31
 --- /dev/null
 +++ b/app/src/main/cpp/CuePress.h
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,162 @@
 +/* -*- Mode: C++; tab-width: 20; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 + * This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2965,7 +2965,10 @@ index 0000000..a01bf17
 +public:
 +  static constexpr double kLookBack = 0.09;    // seconds a pinch takes to close
 +  static constexpr double kOldest = 0.20;
-+  static constexpr float kPinchShift = 0.070f; // radians (4 degrees): more is a sweep, not a pinch
++  static constexpr double kSettled = 0.05;     // seconds the hand has to have been still before that
++  static constexpr float kStill = 0.014f;      // radians (0.8 degrees)
++  static constexpr float kPinchShift = 0.035f; // radians (2 degrees): keys are nearly 3 apart, so
++                                               // more is a move to the next key, not a pinch
 +  static constexpr float kLetGo = 0.061f;      // radians (3.5 degrees): the hand is dragging
 +
 +  void Remember(const CueRay& aRay, const double aNow) {
@@ -2980,19 +2983,12 @@ index 0000000..a01bf17
 +  // The first frame of a press: the ray to press with.
 +  CueRay Press(const CueRay& aRay, const double aNow) {
 +    lockedRay = aRay;
-+    // The newest ray that is at least kLookBack old.
-+    for (size_t i = 1; i <= count; ++i) {
-+      const size_t at = (next + kKept - i) % kKept;
-+      const double age = aNow - times[at];
-+      if (age > kOldest) {
-+        break;
-+      }
-+      if (age >= kLookBack) {
-+        if (Angle(rays[at], aRay) <= kPinchShift) {
-+          lockedRay = rays[at];
-+        }
-+        break;
-+      }
++    // Before the pinch began to close, and a moment earlier still. A hand that was moving then was
++    // on its way to this key, and where it had been is the key before.
++    const CueRay* before = RayFrom(kLookBack, aNow);
++    const CueRay* settled = RayFrom(kLookBack + kSettled, aNow);
++    if (before && settled && Angle(*before, *settled) <= kStill && Angle(*before, aRay) <= kPinchShift) {
++      lockedRay = *before;
 +    }
 +    pressedWith = aRay;
 +    locked = true;
@@ -3016,6 +3012,18 @@ index 0000000..a01bf17
 +
 +private:
 +  static constexpr size_t kKept = 32;
++
++  // The newest ray that is at least that old, unless it is too old to mean anything.
++  const CueRay* RayFrom(const double aAge, const double aNow) const {
++    for (size_t i = 1; i <= count; ++i) {
++      const size_t at = (next + kKept - i) % kKept;
++      const double age = aNow - times[at];
++      if (age >= aAge) {
++        return age <= kOldest ? &rays[at] : nullptr;
++      }
++    }
++    return nullptr;
++  }
 +
 +  static float Angle(const CueRay& a, const CueRay& b) {
 +    const auto& p = a.direction;
