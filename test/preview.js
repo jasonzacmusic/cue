@@ -87,8 +87,10 @@ module.exports = async (c) => {
     let shown = null; let opened = null; shell.showItemInFolder = (f) => { shown = f; }; shell.openPath = async (f) => { opened = f; return ''; };
     await ui(`document.getElementById('pvshow').click(); document.getElementById('pvopen').click()`); await sleep(200);
     check('Show in Finder and Open use that very file', shown === fee.file && opened === fee.file, { shown, opened });
+    // As wide as asked, or as wide as leaves the page its 360 pixels in a smaller window. The grip takes 8.
+    const first = c.preview.open.view.getBounds().width;
     c.command('preview-width', { w: 700 }); await sleep(200);
-    check('the pane can be made wider', c.preview.open.view.getBounds().width === 692, c.preview.open.view.getBounds());
+    check('the pane can be made wider', c.preview.open.view.getBounds().width === Math.min(700, wide.width - 360) - 8 && c.preview.open.view.getBounds().width > first, { wide, first, now: c.preview.open.view.getBounds() });
     c.command('preview-width', { w: 99999 }); await sleep(200);
     check('but never so wide that the page is lost', chat.view.getBounds().width >= 360 || chat.view.getBounds().width >= wide.width * 0.25, chat.view.getBounds());
     c.preview.open.view.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
