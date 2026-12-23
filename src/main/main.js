@@ -42,6 +42,7 @@ const attachKit = require('./attach');
 const presets = require('./presets');
 const { liveContents, refreshPointer } = require('./view-contents');
 const { changeZoom, wireZoom, createZoomControls } = require('./zoom');
+const { Icons } = require('./icons');
 
 app.setName('Cue');
 if (process.env.CUE_USER_DATA) app.setPath('userData', process.env.CUE_USER_DATA);
@@ -66,6 +67,10 @@ const UI_PRELOAD = path.join(ROOT, 'preload', 'ui.js');
 const PAGES = path.join(ROOT, 'ui', 'pages');
 const SIDE_MIN = 64; const SIDE_MAX = 420; const SIDE_EDGE = 8;
 const TOOLBAR = 52;
+// The strip of tabs across the very top, for the ones that are only for now (settings().topTabs).
+const TABSTRIP = 38;
+const topTabs = () => !!store && !!store.data.settings && settings().topTabs !== false;
+const chromeTop = () => TOOLBAR + (topTabs() ? TABSTRIP : 0);
 const GAP = 8;
 // A test run may take another port, so it never fights the installed Cue for 8813.
 const AGENT_PORT = (process.env.CUE_TEST && Number(process.env.CUE_AGENT_PORT)) || 8813;
@@ -1322,6 +1327,7 @@ async function removeFolder({ id, confirmed } = {}) {
   // Everything Cue kept for it.
   vault.removeIdentity(id);
   lib.removeFolder(id);
+  if (icons) icons.forgetFolder(id);
   const d = store.data; const s = settings();
   if (d.whose) delete d.whose[id];
   for (const k of Object.keys(d.permissions || {})) if (k.startsWith(`${id}|`)) delete d.permissions[k];
@@ -1362,6 +1368,7 @@ function makeTab(opts) {
     private: !!opts.private, obsScene: opts.obsScene || '', agent: !!opts.agent, aiAllowed: !!opts.aiAllowed,
     order: opts.order ?? Date.now(), playing: false, audible: false, loading: false, space: spaces().includes(opts.space) ? opts.space : store.data.space,
     view: null, host: 'main', popout: null, mini: false, lastActive: opts.lastActive || Date.now(), canBack: false, canFwd: false, zoom: opts.zoom || 0, mediaCapable: !!opts.mediaCapable,
+    aiAt: opts.aiAt || 0, iconKey: opts.iconKey && icons && icons.get(opts.iconKey) ? opts.iconKey : null,
     badge: 0, marks: [], log: [],
   };
   // "Just for now": the second tier of tabs. Same folder, same sign-ins - this is not Vanish -
@@ -1437,8 +1444,8 @@ const NO_SECURE_DOOR = new Set([-100, -101, -102, -107, -113, -118, -200, -201, 
 
 // ---------------------------------------------------------------- what a tab is called
 // Page titles are written for search engines, not for a sidebar. His own history is full of
-// "(20+) Facebook", "(1) WhatsApp Business", "Inbox (1) - music@nathanielschool.com - Nathaniel
-// School of Music Mail" and "Pitara: piano, tuner, metronome, tanpura and music theory on one desk
+// "(20+) Facebook", "(1) WhatsApp Business", "Inbox (1) - you@example.com - Example
+// Mail" and "Pitara: piano, tuner, metronome, tanpura and music theory on one desk
 // | Nathaniel School of Music". The unread count belongs in the badge Cue already draws, and the
 // rest is noise. These are the sites his history actually shows him using.
 const SITE_NAMES = [
@@ -2003,7 +2010,14 @@ function wireTab(t) {
     t.badge = countIn(t, title);
     pushState(); persist();
   });
-  wc.on('page-favicon-updated', (_e, favs) => { t.favicon = favs[0] || null; pushState(); persist(); });
+  wc.on('page-favicon-updated', (_e, favs) => { t.favicon = favs[0] || null; pushState(); persist(); learnIcon(t, wc, favs); });
+  // A tab that goes to another site must not wear the last one's logo while the new one loads.
+  wc.on('did-navigate', (_e, u) => {
+    const site = safeOrigin(u);
+    if (t.iconSite !== undefined && t.iconSite !== site) { t.favicon = null; t.iconKey = null; }
+    t.iconSite = site;
+  });
+  wc.on('did-finish-load', () => { if (!t.iconKey) learnIcon(t, wc, [t.favicon]); });
   wc.on('did-navigate', () => { t.holdAwake = false; t.dirty = false; t.crashed = false; if (shield) shield.reset(wc.id); });
   watchGoogleRefusal(wc, () => t.identity);
   wc.on('did-navigate', (_e, u) => sayProtected(u));
@@ -2114,10 +2128,24 @@ function wireTab(t) {
     // 'switch': pause the old one and play the new. 'stay': stay; the new tab waits quietly.
     const mode = settings().videoSwitch || 'both';
     const calm = t.playing && mode === 'stay'; // stay on the video; the new tab opens quietly behind it
-    const nt = openTab({ url, identity: t.identity, background: calm || disposition === 'background-tab', after: t, agent: t.agent });
+    // A link you follow is just for now until you say otherwise: it goes up in the top strip.
+    const nt = openTab({ url, identity: t.identity, background: calm || disposition === 'background-tab', after: t, agent: t.agent, temp: passing(t) });
     if (calm) nt.calm = true; else if (t.playing && mode === 'switch') { nt.from = t.id; nt.openedAt = Date.now(); }
     return { action: 'deny' };
   });
+}
+
+// Fetch and keep this page's logo, through its own folder's session (icons.js).
+async function learnIcon(t, wc, named) {
+  if (!icons || !isFolder(t.identity)) return;
+  const page = wc.getURL();
+  const list = named.filter(Boolean);
+  if (!/^https?:/i.test(page) && !list.some((u) => /^data:image\//i.test(u))) return;
+  const key = await icons.find(t.identity, wc.session, page, list);
+  if (!key || liveContents(t.view) !== wc || safeOrigin(wc.getURL()) !== safeOrigin(page)) return;
+  if (t.iconKey !== key) { t.iconKey = key; persist(); }
+  sentIcons.delete(key);
+  pushState();
 }
 
 function sharesSplit(t) { const sp = store.data.split; return sp.mode !== 'single' && sp.ids.includes(t.id); }
@@ -2182,9 +2210,20 @@ function seedEveryday() {
 // cricket score opened from a school app was filed under Nathaniel School for
 // ever, and a bank page opened from Facebook lived in Social. A tab's group is
 // its address, every time, unless you move it yourself.
+// What a tab opened FROM this one is: with the strip on, just for now. An agent's stays its own.
+const passing = (t) => (topTabs() && !t.agent && isFolder(t.identity) ? true : undefined);
 function placeTab(t, from) {
-  const list = spaceOrder().filter((x) => !x.pinned && x !== t);
-  const how = from.pinned && settings().newTabPlace === 'next' ? 'start' : settings().newTabPlace;
+  if (t.temp) {
+    // In the top strip a link opens beside the tab it came from; from the left it joins the end.
+    const row = stripRow(t).filter((x) => x !== t); const i = row.indexOf(from); const place = settings().newTabPlace;
+    if (!row.length) t.order = Date.now();
+    else if (place === 'start') t.order = row[0].order - 1;
+    else if (place === 'end' || i < 0 || i === row.length - 1) t.order = row[row.length - 1].order + 1;
+    else t.order = (row[i].order + row[i + 1].order) / 2;
+    return;
+  }
+  const list = spaceOrder().filter((x) => !x.pinned && !x.temp && x !== t);
+  const how = (from.pinned || from.temp) && settings().newTabPlace === 'next' ? 'start' : settings().newTabPlace;
   const beside = how === 'start' ? list[0] : how === 'end' ? list[list.length - 1] : from;
   if (!beside) { t.order = from.order + 0.001; return; }
   const group = groupOf(beside);
@@ -2199,7 +2238,7 @@ function placeTab(t, from) {
 function jumpTo(url) {
   const folder = openFolder();
   if (isLocked(folder)) { askUnlock(folder); return; }
-  if (!url) { openTab({}); return; }
+  if (!url) { openTab({ temp: topTabs() }); return; }
   const existing = tabs.find(t => t.identity === folder && !t.private && !t.agent && t.id !== programId && t.url === url);
   if (existing) { activate(existing.id); return; }
   openTab({ url, identity: folder });
@@ -2247,8 +2286,12 @@ function openTab({ url, requestedUrl = url, identity, background, after, agent, 
   if (identity === 'vanish') return vanish.add(url && !isStart(url) ? url : undefined);
   const who = identityOf(identity) ? identity : folderForNewTab();
   if (isLocked(who)) throw new Error(`${folderName(who)} is locked. Type its passcode first.`);
-  const temporary = temp ?? !!(after && after.temp && after.identity === who && !agent);
-  const only = url && isFolder(who) && !own && !agent && !pinned && (matchingHomepage(requestedUrl, who, temporary) || matchingHomepage(url, who, temporary));
+  // A site there is only ever one of in a folder (WhatsApp allows one linked browser) is never a
+  // passing tab, however it was opened.
+  const temporary = !(url && alwaysPinned(url)) && (temp ?? !!(after && after.temp && after.identity === who && !agent));
+  const same = (tier) => matchingHomepage(requestedUrl, who, tier) || matchingHomepage(url, who, tier);
+  // With the strip on, a homepage you already keep on the left wins over a second copy up top.
+  const only = url && isFolder(who) && !own && !agent && !pinned && (same(temporary) || (temporary && topTabs() && same(false)));
   if (only) {
     if (!background) activate(only.id, 'user', { keepUiFocus: focusUi });
     return only;
@@ -2286,6 +2329,7 @@ function activate(id, by = 'user', { keepUiFocus = false } = {}) {
   if (previous?.fullscreen && previous !== t && previous.host === 'main') exitPageFullScreen(previous);
   if (t.space !== store.data.space && t.id !== programId) enterSpace(t.space);
   if (t.id !== programId && by === 'user') followFolder(t);
+  if (previous) previous.lastActive = Date.now(); // the clock on a passing tab starts when you leave it
   activeId = id; t.lastActive = Date.now();
   if (t.mini) { miniBack(t); } else if (t.host === 'popout' && t.popout) { t.popout.focus(); }
   ensureView(t);
@@ -2312,6 +2356,9 @@ function reopenClosed(folder = openFolder()) {
 function closeTab(id) {
   const i = tabs.findIndex((t) => t.id === id); if (i < 0) return;
   const t = tabs[i];
+  // Closing a tab in the top strip lands on the one beside it, as in any browser.
+  const row = t.temp ? stripRow(t) : [];
+  const neighbour = row[row.indexOf(t) + 1] || row[row.indexOf(t) - 1];
   if (t.identity !== 'vanish') closedStack.push(serialize(t));
   if (t.fullscreen) { const w = hostWindow(t); if (w) w.setFullScreen(false); }
   if (recTabId === id) { sendEvent('rec-stop'); recTabId = null; }
@@ -2324,9 +2371,9 @@ function closeTab(id) {
   fitSplit(store.data.split);
   if (activeId === id) {
     // The next tab of the same folder, so closing a tab never walks you into somebody else's.
-    const next = byId(store.data.split.ids[0]) || spaceOrder().find((x) => x.identity === t.identity);
+    const next = byId(store.data.split.ids[0]) || neighbour || spaceOrder().find((x) => x.identity === t.identity);
     if (next) activate(next.id);
-    else if (isFolder(t.identity) && !isLocked(t.identity)) openTab({ identity: t.identity });
+    else if (isFolder(t.identity) && !isLocked(t.identity)) openTab({ identity: t.identity, temp: topTabs() });
     else { const any = spaceOrder()[0]; if (any) activate(any.id); else if (!isLocked(openFolder())) openTab({}); }
   }
   layout(); pushState(); persist();
@@ -2379,16 +2426,20 @@ function forgetDeadView(t, view, contentsId) {
 
 function serialize(t) {
   const { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent } = t;
-  return { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}) };
+  return { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}), ...(t.iconKey ? { iconKey: t.iconKey } : {}), ...(t.aiAt ? { aiAt: t.aiAt } : {}) };
 }
 
 // ---------------------------------------------------------------- the two tiers of tabs
 // Tier 1, kept: pinned apps and ordinary tabs stay until the person closes them (archiveDays 0).
-// Tier 2, "Just for now": their own section under the ordinary tabs. With tempClear 'quit' they
-// are never written to cue.json at all, so neither a quit nor a crash brings them back; with a
-// number of hours they are saved and cleared once that long has passed since they became temp.
+// Tier 2, "Just for now": the strip across the top of the window (or, with settings().topTabs off,
+// their own section under the ordinary tabs). With tempClear 'quit' they are never written to
+// cue.json at all, so neither a quit nor a crash brings them back; with a number of hours they are
+// saved, and cleared once that long has passed since they were last looked at.
 const tempHours = () => { const v = settings().tempClear; return v === 'quit' || v == null ? 0 : Math.max(1, Number(v) || 0); };
 const savesTemp = () => tempHours() > 0;
+const tempSince = (t) => Math.max(t.tempAt || 0, t.lastActive || 0);
+// The strip a tab sits in, left to right: one folder, one Space.
+const stripRow = (t) => tabs.filter((x) => x.temp && x.identity === t.identity && x.space === t.space).sort((a, b) => a.order - b.order);
 // Make a tab "Just for now" or keep it. A pinned tab is kept by definition, so making one
 // temporary unpins it - except the strip apps, which are one per folder for good.
 function setTemp(t, on) {
@@ -2404,12 +2455,12 @@ function setTemp(t, on) {
 // Throw "Just for now" tabs away: no archive, and out of Reopen Closed Tab for good.
 // `folder` limits it to one person's folder; `olderThan` (ms timestamp) to tabs past the limit.
 function clearTemp({ folder, olderThan, spare = [] } = {}) {
-  const gone = tabs.filter((t) => t.temp && (!folder || t.identity === folder) && (!olderThan || (t.tempAt || 0) <= olderThan) && !spare.includes(t.id));
+  const gone = tabs.filter((t) => t.temp && (!folder || t.identity === folder) && (!olderThan || tempSince(t) <= olderThan) && !spare.includes(t.id));
   const uids = new Set(gone.map((t) => t.uid));
   for (const t of gone) closeTab(t.id);
   for (let i = closedStack.length - 1; i >= 0; i--) {
     const c = closedStack[i];
-    if (uids.has(c.uid) || (c.temp && (!folder || c.identity === folder) && (!olderThan || (c.tempAt || 0) <= olderThan))) closedStack.splice(i, 1);
+    if (uids.has(c.uid) || (c.temp && (!folder || c.identity === folder) && (!olderThan || tempSince(c) <= olderThan))) closedStack.splice(i, 1);
   }
   if (gone.length) { layout(); pushState(); persist(); }
   return gone.length;
@@ -2419,7 +2470,9 @@ function sweepTemp(now = Date.now()) {
   const h = tempHours();
   if (!h) return 0;
   // The tab you are reading and the one on air wait for the next sweep after you leave them.
-  return clearTemp({ olderThan: now - h * 3600000, spare: [activeId, programId].filter(Boolean) });
+  // So does one that is playing, half-typed, lined up for a class or in a split view.
+  const busy = tabs.filter((t) => t.temp && (t.playing || t.audible || t.dirty || t.mini || t.host !== 'main' || cueIds.includes(t.id) || store.data.split.ids.includes(t.id))).map((t) => t.id);
+  return clearTemp({ olderThan: now - h * 3600000, spare: [activeId, programId, ...busy].filter(Boolean) });
 }
 
 function persist() {
@@ -2437,7 +2490,7 @@ function persist() {
 // ---------------------------------------------------------------- layout
 function contentRect() {
   const [w, h] = mainWin.getContentSize();
-  const top = TOOLBAR + (stripOpen ? stripHeight : 0); const x = sideSpace();
+  const top = chromeTop() + (stripOpen ? stripHeight : 0); const x = sideSpace();
   return { x, y: top, width: Math.max(0, w - x - (aiView ? aiWidth() + AI_GRIP : 0)), height: Math.max(0, h - top) };
 }
 
@@ -2539,7 +2592,7 @@ function layout() {
     else if (t.awake) { t.view.setBounds(offStage()); t.view.setVisible(true); }
     else { t.view.setVisible(false); t.view.setBounds(rects[0] || contentRect()); }
   }
-  if (aiView) { aiView.setBounds({ x: w - aiWidth(), y: TOOLBAR + AI_HEAD, width: aiWidth(), height: Math.max(0, h - TOOLBAR - AI_HEAD) }); aiView.setVisible(!full); }
+  if (aiView) { aiView.setBounds({ x: w - aiWidth(), y: chromeTop() + AI_HEAD, width: aiWidth(), height: Math.max(0, h - chromeTop() - AI_HEAD) }); aiView.setVisible(!full); }
   if (peek) {
     const r = contentRect(); const pw = Math.round(r.width * 0.5);
     peek.view.setBounds({ x: r.x + r.width - pw - 8, y: r.y + 8, width: pw, height: r.height - 16 });
@@ -2617,7 +2670,7 @@ function addToSplit(id) {
 // not Ctrl-Tab's. They are still there, asleep, for when the folder is unlocked.
 function sidebarOrder() {
   const order = groupList().map((g) => g.id);
-  return tabs.filter((t) => !isLocked(t.identity)).sort((a, b) => (b.pinned - a.pinned) || (order.indexOf(groupOf(a)) - order.indexOf(groupOf(b))) || (a.order - b.order));
+  return tabs.filter((t) => !isLocked(t.identity)).sort((a, b) => (b.pinned - a.pinned) || (!!a.temp - !!b.temp) || (a.temp ? 0 : order.indexOf(groupOf(a)) - order.indexOf(groupOf(b))) || (a.order - b.order));
 }
 function spaceOrder() { return sidebarOrder().filter((t) => t.space === store.data.space); }
 
@@ -3084,11 +3137,17 @@ function navigate({ text, engine, newTab, identity }) {
   const t = byId(activeId);
   if (newTab || !t) {
     const who = identity || (t ? t.identity : undefined);
-    return openTab({ url: googleForFolder(secure, who || store.data.folder), requestedUrl: secure, identity: who });
+    return openTab({ url: googleForFolder(secure, who || store.data.folder), requestedUrl: secure, identity: who, temp: topTabs() && !/^cue:/i.test(secure) ? true : undefined });
   }
   const url = googleForFolder(secure, t.identity);
   if (isStart(t.url) && !t.private && !t.agent && !t.pinned && !sharesSplit(t) && !cueIds.includes(t.id)) {
-    const existing = matchingHomepage(secure, t.identity, !!t.temp) || matchingHomepage(url, t.identity, !!t.temp);
+    const tier = (k) => matchingHomepage(secure, t.identity, k) || matchingHomepage(url, t.identity, k);
+    let existing = tier(!!t.temp) || (t.temp && topTabs() && tier(false));
+    // One per folder, so typing its address in a passing tab goes to it, or makes this tab it.
+    if (!existing && t.temp && alwaysPinned(url)) {
+      existing = tabs.filter((x) => x !== t && x.identity === t.identity && !x.private && !x.agent && hostOf(x.url) === hostOf(url)).sort((a, b) => b.lastActive - a.lastActive)[0];
+      if (!existing) { delete t.temp; delete t.tempAt; t.pinned = true; }
+    }
     if (existing && t.id !== programId) {
       activate(existing.id);
       closeTab(t.id);
@@ -3108,16 +3167,16 @@ function contextMenu(t, p) {
   const items = [];
   const ids = openableIds();
   if (p.linkURL) {
-    items.push({ label: 'Open link in new tab', click: () => openTab({ url: p.linkURL, identity: t.identity, background: true, after: t }) });
+    items.push({ label: 'Open link in new tab', click: () => openTab({ url: p.linkURL, identity: t.identity, background: true, after: t, temp: passing(t) }) });
     items.push({ label: 'Peek at this link', click: () => openPeek(p.linkURL, t) });
     items.push({ label: 'Open link as…', submenu: ids.map((i) => ({ label: folderName(i), click: () => openTab({ url: p.linkURL, identity: i, after: t }) })) });
     items.push({ label: 'Copy link', click: () => clipboard.writeText(p.linkURL) }, { type: 'separator' });
   }
   if (p.mediaType === 'image' && p.srcURL) {
-    items.push({ label: 'Open image in new tab', click: () => openTab({ url: p.srcURL, identity: t.identity, after: t }) });
+    items.push({ label: 'Open image in new tab', click: () => openTab({ url: p.srcURL, identity: t.identity, after: t, temp: passing(t) }) });
     items.push({ label: 'Save image as…', click: () => wc.downloadURL(p.srcURL) });
     items.push({ label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) });
-    items.push({ label: 'Search this image with Google Lens', click: () => openTab({ url: 'https://lens.google.com/uploadbyurl?url=' + encodeURIComponent(p.srcURL), identity: t.identity, after: t }) });
+    items.push({ label: 'Search this image with Google Lens', click: () => openTab({ url: 'https://lens.google.com/uploadbyurl?url=' + encodeURIComponent(p.srcURL), identity: t.identity, after: t, temp: passing(t) }) });
     items.push({ label: 'Ask Claude about this image', click: () => askAboutPage('claudecode', 'Describe the images on this page.') });
     if (kit('designer') && t.identity !== 'vanish') {
       const mine = lib.in(t.identity); // this folder's boards, never another's
@@ -3131,9 +3190,9 @@ function contextMenu(t, p) {
   if (sel) {
     const short = sel.length > 30 ? sel.slice(0, 30) + '…' : sel;
     items.push({ label: 'Copy', role: 'copy' });
-    items.push({ label: `Search Google for “${short}”`, click: () => openTab({ url: resolveInput(sel, 'google'), identity: t.identity, after: t }) });
-    items.push({ label: 'Ask Claude about this', click: () => openTab({ url: resolveInput(sel, 'claude'), identity: t.identity, after: t }) });
-    items.push({ label: 'Ask ChatGPT about this', click: () => openTab({ url: resolveInput(sel, 'chatgpt'), identity: t.identity, after: t }) });
+    items.push({ label: `Search Google for “${short}”`, click: () => openTab({ url: resolveInput(sel, 'google'), identity: t.identity, after: t, temp: passing(t) }) });
+    items.push({ label: 'Ask Claude about this', click: () => openTab({ url: resolveInput(sel, 'claude'), identity: t.identity, after: t, temp: passing(t) }) });
+    items.push({ label: 'Ask ChatGPT about this', click: () => openTab({ url: resolveInput(sel, 'chatgpt'), identity: t.identity, after: t, temp: passing(t) }) });
     items.push({ type: 'separator' });
   }
   if (p.misspelledWord) {
@@ -3165,7 +3224,8 @@ function tabMenuItems(t) {
   const items = [
     { label: t.pinned ? 'Unpin' : 'Pin', click: () => { t.pinned = !t.pinned; if (t.pinned) { delete t.temp; delete t.tempAt; } pushState(); persist(); } },
     // The two tiers: a tab is kept until you close it, or it is just for now.
-    ...(isFolder(t.identity) ? [t.temp
+    ...(isFolder(t.identity) && t.agent ? [{ label: 'Keep this tab as mine', click: () => keepAiTab(t) }] : []),
+    ...(isFolder(t.identity) && !t.agent ? [t.temp
       ? { label: 'Keep this tab', click: () => setTemp(t, false) }
       : { label: 'Just for now', enabled: !(t.pinned && alwaysPinned(t.url)), click: () => { const r = setTemp(t, true); if (r.error) sendEvent('toast', r.error); } }] : []),
     { label: t.muted ? 'Unmute' : 'Mute', click: () => setMuted(t, !t.muted) },
@@ -3262,6 +3322,13 @@ function setSideReveal(on) {
 }
 
 function setSideHidden(on) { settings().sideHidden = !!on; sideReveal = false; store.save(); setOverlay(overlay); pushState(); }
+// The Mac's three window buttons sit level with whatever is beside them: the sidebar's own header,
+// or the tab strip when there is one.
+const lightsAt = () => ({ x: 16, y: topTabs() ? 12 : 18 });
+function placeLights() {
+  if (process.platform !== 'darwin' || !mainWin || mainWin.isDestroyed()) return;
+  try { mainWin.setWindowButtonPosition(lightsAt()); } catch {}
+}
 
 // ---------------------------------------------------------------- UI state
 let stateTimer = null;
@@ -3294,6 +3361,19 @@ function folderFaces(here) {
   return { ids, identities, info };
 }
 
+// Each logo goes to the sidebar once; after that a tab only names it.
+let icons = null;
+const sentIcons = new Set();
+function iconsFor(list) {
+  const out = {};
+  for (const t of list) {
+    const k = t.iconKey;
+    if (!k || !icons || sentIcons.has(k)) continue;
+    const d = icons.get(k);
+    if (d) { out[k] = d; sentIcons.add(k); }
+  }
+  return out;
+}
 function sendState() {
   const ui = liveContents(uiView);
   if (!ui) return;
@@ -3308,8 +3388,9 @@ function sendState() {
     pinned: false, group: 'other', space: t.space, muted: t.muted, volume: t.volume, host: t.host, private: t.private,
   }));
   lastState = {
+    icons: iconsFor(mine),
     tabs: [...mine.map((t) => ({
-      id: t.id, url: isStart(t.url) ? '' : t.url, title: t.title, name: t.name || null, favicon: t.favicon, identity: t.identity, pinned: t.pinned,
+      id: t.id, url: isStart(t.url) ? '' : t.url, title: t.title, name: t.name || null, favicon: t.favicon, iconKey: t.iconKey || null, identity: t.identity, pinned: t.pinned,
       siteName: tabName(t), siteLogo: siteLogo(t),
       group: groupOf(t), volume: t.volume, muted: t.muted, private: t.private, obsScene: t.obsScene, agent: t.agent,
       aiAllowed: t.aiAllowed, aiOk: agentCanAct(t), aiSite: handedOverSite(t),
@@ -3777,7 +3858,8 @@ function uiCommandRaw(cmd, a = {}) {
     case 'close': closeTab(a.id); break;
     case 'new-tab':
       if (a.identity === 'vanish' || (!a.identity && vanish.focused())) { vanish.add(a.url && !isStart(a.url) ? a.url : undefined); break; }
-      { const nt = openTab({ identity: a.identity, url: a.url, after: t && t.space === store.data.space ? t : undefined, focusUi: true, temp: !!a.temp });
+      { const temp = a.temp === undefined ? topTabs() : !!a.temp;
+        const nt = openTab({ identity: a.identity, url: a.url, after: !(temp && topTabs()) && t && t.space === store.data.space ? t : undefined, focusUi: true, temp });
         uiView.webContents.focus(); sendEvent('focus-omnibox'); holdOmnibox(nt); }
       break;
     case 'back': if (wc && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); break;
@@ -3810,7 +3892,14 @@ function uiCommandRaw(cmd, a = {}) {
       pushState(); persist(); break;
     }
     case 'tab-temp': { const r = setTemp(t, a.on === undefined ? !(t && t.temp) : !!a.on); if (r && r.error) sendEvent('toast', r.error); break; }
+    case 'ai-tab-keep': keepAiTab(t); break;
     case 'temp-clear': clearTemp({ folder: openFolder() }); break;
+    case 'ai-tabs-clear': {
+      if (isLocked(openFolder())) break;
+      const n = putAwayAiTabs({ folder: openFolder(), all: true });
+      sendEvent('toast', n ? `${n} tab${n === 1 ? '' : 's'} opened by AI went to Library \u2192 Archived.` : 'Those tabs are in use, so they stay.');
+      break;
+    }
     case 'move-tab': moveTab(a); break;
     case 'split': setSplit(a.mode); break;
     case 'split-add': addToSplit(a.id); break;
@@ -4226,7 +4315,7 @@ function reorder({ id, beforeId, group }) {
   if (beforeId) {
     const b = byId(beforeId);
     if (b) {
-      const list = sidebarOrder().filter((x) => groupOf(x) === groupOf(b) && x !== t);
+      const list = b.temp ? stripRow(b).filter((x) => x !== t) : sidebarOrder().filter((x) => !x.temp && groupOf(x) === groupOf(b) && x !== t);
       const i = list.indexOf(b);
       const prev = list[i - 1];
       t.order = prev ? (prev.order + b.order) / 2 : b.order - 1;
@@ -4276,7 +4365,7 @@ async function moveToFolder({ id, to, confirmed }) {
 
 function moveTab({ id, dir }) {
   const t = byId(id); if (!t || !dir) return;
-  const list = sidebarOrder().filter((x) => groupOf(x) === groupOf(t) && x.pinned === t.pinned);
+  const list = t.temp ? stripRow(t) : sidebarOrder().filter((x) => !x.temp && groupOf(x) === groupOf(t) && x.pinned === t.pinned);
   const i = list.indexOf(t);
   if (i < 0) return;
   const j = i + (dir < 0 ? -1 : 1);
@@ -4328,6 +4417,8 @@ function setSetting(key, value) {
   else if (key === 'archiveDays') s.archiveDays = Math.max(0, Math.round(Number(value) || 0));
   // 'quit' (never written to disk) or a number of hours. Saving at once means switching to
   // "when Cue closes" takes the "Just for now" tabs out of cue.json there and then.
+  else if (key === 'topTabs') { s.topTabs = !!value; if (mainWin) { placeLights(); buildMenu(); layout(); } }
+  else if (key === 'aiTabDays') s.aiTabDays = Math.max(0, Math.round(Number(value) || 0));
   else if (key === 'tempClear') { s.tempClear = [1, 4, 12, 24].includes(Number(value)) ? Number(value) : 'quit'; if (store) persist(); }
   else if (key === 'muteSites') {
     s.muteSites = String(value || '').split(/[\n,]/).map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '')).filter(Boolean);
@@ -4900,8 +4991,35 @@ function archiveOldTabs() {
     // went wrong unless you are told where everything went.
     if (went) sendEvent('toast', `${went} tab${went === 1 ? '' : 's'} you had not opened in ${days} day${days === 1 ? '' : 's'} went to Library \u2192 Archived.`);
   }
-  if (!tabs.some((t) => isFolder(t.identity)) && !isLocked(openFolder())) openTab({});
+  putAwayAiTabs();
+  if (!tabs.some((t) => isFolder(t.identity)) && !isLocked(openFolder())) openTab({ temp: topTabs() });
   pushState(); persist();
+}
+
+// Tabs the AI agents opened and left behind. They used to stay for ever, and on 22-Dec-2026 they
+// were most of the 110 tabs in the owner's sidebar. They sit in their own folded section now, and
+// one nobody has touched for settings().aiTabDays days goes to Library > Archived, one click from
+// coming back. `now` is a parameter so the test can move the clock.
+const aiTabIdle = (t) => t.agent && isFolder(t.identity) && !t.pinned && !t.name && t.id !== activeId && t.id !== programId && !cueIds.includes(t.id)
+  && !t.aiBusy && !t.awake && !t.playing && !t.audible && !t.dirty && !t.mini && t.host === 'main' && !store.data.split.ids.includes(t.id) && !isLocked(t.identity);
+// A tab an agent opened that you want: it joins your own tabs, and agents may still work in it.
+function keepAiTab(t) {
+  if (!t || !t.agent || !isFolder(t.identity)) return;
+  t.agent = false; t.aiAllowed = true; t.order = Date.now();
+  pushState(); persist();
+}
+function putAwayTab(t) {
+  if (!isStart(t.url) && /^(https?|file):/i.test(t.url)) store.data.archived.unshift({ id: Date.now() + Math.random(), url: t.url, title: t.title, identity: t.identity, space: t.space, archivedAt: Date.now() });
+  destroyView(t); tabs.splice(tabs.indexOf(t), 1);
+}
+function putAwayAiTabs({ now = Date.now(), folder, all = false } = {}) {
+  const days = settings().aiTabDays;
+  if (!all && !days) return 0;
+  const gone = tabs.filter((t) => aiTabIdle(t) && (!folder || t.identity === folder) && (all || Math.max(t.lastActive, t.aiAt || 0) < now - days * 86400000));
+  gone.forEach(putAwayTab);
+  store.data.archived.length = Math.min(store.data.archived.length, 500);
+  if (gone.length) { layout(); pushState(); persist(); }
+  return gone.length;
 }
 
 // ---------------------------------------------------------------- Cue's own pages
@@ -5413,7 +5531,7 @@ function wake(t) {
   const wc = liveContents(t?.view);
   if (!wc || t.host !== 'main') return Promise.resolve();
   const first = !t.awake;
-  t.awake = true;
+  t.awake = true; t.aiAt = Date.now();
   try { wc.setBackgroundThrottling(false); } catch {}
   clearTimeout(t.awakeTimer);
   t.awakeTimer = setTimeout(() => sleepAgain(t), AWAKE_MS);
@@ -5802,7 +5920,8 @@ function buildMenu() {
     {
       label: 'File', submenu: [
         { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: cmd('new-tab') },
-        { label: 'New Tab Just for Now', accelerator: 'CmdOrCtrl+Alt+T', click: cmd('new-tab', { temp: true }) },
+        ...(topTabs() ? [{ label: 'New Tab to Keep', accelerator: 'CmdOrCtrl+Alt+T', click: cmd('new-tab', { temp: false }) }]
+          : [{ label: 'New Tab Just for Now', accelerator: 'CmdOrCtrl+Alt+T', click: cmd('new-tab', { temp: true }) }]),
         { label: 'New Vanish Tab', accelerator: 'CmdOrCtrl+Shift+N', click: raw('new-tab', { identity: 'vanish' }) },
         { label: 'New Vanish Tab', accelerator: 'CmdOrCtrl+Alt+N', visible: false, acceleratorWorksWhenHidden: true, click: raw('new-tab', { identity: 'vanish' }) }, // for Macs where another app owns Cmd+Shift+N
         { label: 'New Tab As', submenu: ids.map((i) => ({ label: folderName(i), click: cmd('new-tab', { identity: i }) })) },
@@ -6059,7 +6178,7 @@ function createMain() {
   const b = onScreen(store.data.bounds);
   mainWin = new BaseWindow({
     ...b, minWidth: 760, minHeight: 480, title: 'Cue', backgroundColor: '#E3E6E9',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', trafficLightPosition: { x: 16, y: 18 },
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', trafficLightPosition: lightsAt(),
   });
   zoomControls = createZoomControls(mainWin, () => byId(activeId), zoomTab);
   uiView = new WebContentsView({ webPreferences: { preload: UI_PRELOAD, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
@@ -6073,6 +6192,7 @@ function createMain() {
   mainWin.contentView.addChildView(uiView);
   uiView.webContents.loadFile(UI_HTML);
   uiView.webContents.on('did-finish-load', () => {
+    sentIcons.clear();
     sendState();
     if (isLocked(openFolder())) askUnlock(openFolder()); // nothing open but locked folders
     // You were never asked and never waited, so this is the only time the
@@ -6104,7 +6224,7 @@ function createMain() {
   // "Just for now" tabs come back only when they are saved by the hours setting, and only until
   // their time is up. With "when Cue closes" they were never written, and a stray one is dropped.
   const tempCut = tempHours() ? Date.now() - tempHours() * 3600000 : Infinity;
-  for (const s of saved) if (isFolder(s.identity) && !(s.temp && (s.tempAt || 0) <= tempCut)) tabs.push(makeTab(s));
+  for (const s of saved) if (isFolder(s.identity) && !(s.temp && tempSince(s) <= tempCut)) tabs.push(makeTab(s));
   // Deliberately NOT merged at launch. Closing his tabs for him, unasked, is
   // the kind of help nobody wants: the rule in openTab stops new copies being
   // made, and the button in Settings tidies the old ones when he says so.
@@ -6508,7 +6628,14 @@ app.whenReady().then(async () => {
   if (!Array.isArray(store.data.recentDownloads)) store.data.recentDownloads = [];
   downloads.push(...store.data.recentDownloads);
   masterMuted = !!settings().masterMuted;
-  store.data.settings = { ...{ sideWidth: 248, sideHidden: false, aiWidth: 440, autoGroup: true, onePlayer: false, syncScroll: false, syncPlay: false, originalSound: false, safeShare: true, stageWidth: 1920, stageHeight: 1080, defaultIdentity: 'personal', agentPort: false, sleepMinutes: 15, archiveDays: 0, tempClear: 'quit', linksJustForNow: false, reuseHomepages: true, cacheCapMB: 1024, lowDiskGB: 5, tidyInstallers: true, githubUser: '', blockAds: true, warnDangerous: true, httpsFirst: true, hideRealIP: true, autoUpdate: true, adsAllowed: [], newTabPlace: 'next', videoSwitch: 'both', vanishOnePlayer: false, vanishNewTab: 'go', vanishNewTabPlace: 'next', vanishPauseOnBlur: false, vanishHideFromCapture: true, vanishFullScreen: false, showDownloads: true, quietSites: [], muteSites: [], openOn: 'last', homeApp: '', agentSites: { whatsapp: false, gmail: false }, alwaysPinned: [], everyday: [] }, ...store.data.settings };
+  // The top strip arrived in 0.8.0. An install from before it moves over once: new tabs go up top,
+  // and they last a day after they are last used instead of vanishing when Cue closes. Tabs that
+  // are already open stay kept, on the left. The strip itself says so, once.
+  if (!store.fresh && store.data.settings.topTabs === undefined) {
+    Object.assign(store.data.settings, { topTabs: true, linksJustForNow: true });
+    if (store.data.settings.tempClear === 'quit' || store.data.settings.tempClear == null) store.data.settings.tempClear = 24;
+  }
+  store.data.settings = { ...{ sideWidth: 248, sideHidden: false, aiWidth: 440, autoGroup: true, onePlayer: false, syncScroll: false, syncPlay: false, originalSound: false, safeShare: true, stageWidth: 1920, stageHeight: 1080, defaultIdentity: 'personal', agentPort: false, sleepMinutes: 15, archiveDays: 0, topTabs: true, tempClear: 24, linksJustForNow: true, aiTabDays: 3, reuseHomepages: true, cacheCapMB: 1024, lowDiskGB: 5, tidyInstallers: true, githubUser: '', blockAds: true, warnDangerous: true, httpsFirst: true, hideRealIP: true, autoUpdate: true, adsAllowed: [], newTabPlace: 'next', videoSwitch: 'both', vanishOnePlayer: false, vanishNewTab: 'go', vanishNewTabPlace: 'next', vanishPauseOnBlur: false, vanishHideFromCapture: true, vanishFullScreen: false, showDownloads: true, quietSites: [], muteSites: [], openOn: 'last', homeApp: '', agentSites: { whatsapp: false, gmail: false }, alwaysPinned: [], everyday: [] }, ...store.data.settings };
   if (!Array.isArray(store.data.settings.adsAllowed)) store.data.settings.adsAllowed = [];
   // Teacher (on air, OBS) and Business (bills) are one person's tools; a plain install starts
   // without them, and they are one switch away in Settings > What you see.
@@ -6585,6 +6712,7 @@ app.whenReady().then(async () => {
   if (store.data.settings.cacheCapMB === 1024) store.data.settings.cacheCapMB = CACHE_MB;
   extDir = path.join(app.getPath('userData'), 'extensions');
   lib = new Library(app.getPath('userData'));
+  icons = new Icons(app.getPath('userData'), { nativeImage });
   vanish = createVanish({
     drm: () => drmReady, pageMute,
     session: () => sessionFor('vanish'), preload: TAB_PRELOAD, uiPreload: path.join(ROOT, 'preload', 'vanish.js'),
@@ -6702,6 +6830,7 @@ app.whenReady().then(async () => {
     // Google sign-in and the Chrome carry (test/signin.js)
     chromeCarry: () => ({ canCarryFromChrome, chromeProfilesFor }),
     // Settings, Spaces and the two tiers of tabs (test/settings-tabs.js)
+    putAwayAiTabs, chromeTop: () => chromeTop(), icons: () => icons, settings, stripRow,
     spaceList, spaceCommand, setTemp, clearTemp, sweepTemp, tabMenuItems: (t) => tabMenuItems(t), openFromApp,
     // starting setups, the frozen owner's world and the first-run sheet (test/first-run.js, test/world.js)
     applyPreset, removePreset, presets, freezeLegacy, legacyFolders: () => structuredClone(LEGACY_FOLDERS), seedEveryday, buildMenu, wireSharing,

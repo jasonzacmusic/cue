@@ -29,6 +29,7 @@ const ICONS = {
   bills: ICON('<path d="M4 6.5a4 4 0 0 1 8 0c0 3.6 1.3 4.6 1.3 4.6H2.7S4 10.100 4 6.500zM6.700 13.300h2.600"/>'),
   settings: ICON('<path d="M3 4.500h6M12 4.500h1M3 11.500h1M7 11.500h6"/><circle cx="10.500" cy="4.500" r="1.500"/><circle cx="5.500" cy="11.500" r="1.500"/>'),
   hide: ICON('<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/>'),
+  keep: ICON('<path d="M3 3v10M13.500 8H6.500M9.200 5 6.200 8l3 3"/>'),
 };
 $('#copyshot').innerHTML = ICON('<rect x="1.5" y="4" width="13" height="10" rx="2"/><path d="m4.5 4 1-2h5l1 2"/><circle cx="8" cy="9" r="2.5"/>');
 $('#copyshot').onclick = () => send('copy-picture-menu');
@@ -119,7 +120,12 @@ function shortName(t) {
 // Where to look for a site's logo: the one the page gave us, then the places sites
 // usually keep one, on the site itself. Never a third party: asking Google's icon
 // service told Google every site the person opened.
+// Cue's main side fetches a logo through the tab's own folder and sends it here once (icons.js);
+// that picture is used before anything else is tried.
+const siteIcons = new Map();
 function iconSources(t) {
+  const kept = t.iconKey && siteIcons.get(t.iconKey);
+  if (kept) return [kept];
   const tries = [t.favicon];
   if (/^https?:/.test(t.url || '') && t.identity !== 'vanish') {
     try {
@@ -161,18 +167,38 @@ function offLogin(t) {
   return t.agent || t.identity !== S.folder;
 }
 
+// A colour of its own for each site, always the same one, for the few that have no logo at all.
+function hueOf(text) { let h = 0; for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function letterTile(t) {
+  const l = el('i', 'ltr'); const name = shortName(t) || hostOf(t.url) || '?';
+  l.textContent = (name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+  l.style.setProperty('--h', hueOf(hostOf(t.url) || name));
+  return l;
+}
+// A file on this computer has no logo to fetch: it is a page, a PDF, a picture or a sound.
+const DOC_KINDS = [[/\.pdf$/i, 'PDF', '#C0392B'], [/\.(png|jpe?g|gif|webp|svg|avif|heic)$/i, 'IMG', '#2E7D4F'], [/\.(mp3|wav|m4a|aac|flac|ogg|aiff?)$/i, '♪', '#1F6F8B'], [/\.(mp4|mov|m4v|webm|mkv)$/i, '▶', '#C2410C'], [/\.(txt|md|csv|json|log)$/i, 'TXT', '#5A646F']];
+function docTile(t) {
+  let file = ''; try { file = decodeURIComponent(new URL(t.url).pathname); } catch {}
+  const k = DOC_KINDS.find(([re]) => re.test(file));
+  const name = shortName(t) || '?';
+  const d = el('i', 'doc' + (k && k[1].length > 1 ? ' wide' : ''), k ? k[1] : esc((name.match(/[\p{L}\p{N}]/u) || [''])[0].toUpperCase()));
+  d.style.setProperty('--d', k ? k[2] : `hsl(${hueOf(name)} 42% 44%)`);
+  return d;
+}
+const isFile = (t) => /^file:/i.test(t.url || '') && !(t.iconKey && siteIcons.has(t.iconKey));
 function favEl(t) {
   const f = el('span', 'fav');
   const showRing = offLogin(t);
   // A site's own logo, drawn as the site drew it. The login it belongs to is a
   // small dot in the corner, not a ring around the icon: a ring on every row
   // turned the whole sidebar orange and hid the logos it was meant to mark.
-  const letter = () => { const l = el('i', 'ltr'); l.textContent = (shortName(t) || hostOf(t.url) || '?').slice(0, 1).toUpperCase(); f.prepend(l); };
+  const letter = () => f.prepend(letterTile(t));
   // A tab that has not woken up yet has no icon from its page, so Cue's own pages draw theirs
   // and a site is tried at the usual address, then through Google's icon service.
   const page = /^cue:\/\/(\w+)/.exec(t.url || '');
   const srcs = iconSources(t);
   if (page && ICONS[page[1]]) f.innerHTML = ICONS[page[1]];
+  else if (isFile(t)) f.append(docTile(t));
   else if (srcs.length) f.append(iconImg(srcs, letter));
   else letter();
   if (showRing) { const d = el('i', 'idot'); d.style.background = t.agent ? 'var(--agent)' : ringColor(t); f.append(d); }
@@ -229,13 +255,14 @@ function inlineEdit({ hide, value, place, save, cls = 'rename', max = 60 }) {
   inp.focus(); inp.select();
 }
 
+const topStrip = () => S.settings.topTabs !== false;
 let sidebarSignature = '';
 function sidebarChanged() {
   // Network counters, navigation progress and toolbar changes do not change a sidebar row.
   const tabs = S.tabs.map(({ blocked, loading, adsOk, canBack, canFwd, ...row }) => row);
   const key = JSON.stringify([tabs, S.activeId, S.folder, S.folderInfo, S.identities, S.labels, S.whose,
     S.folders, S.pickFolders, S.space, S.spaces, S.spaceList, S.groups, S.collapsed, S.split, S.live,
-    S.programId, S.settings.tempClear, S.settings.kits, S.aiCount, S.aiPaused, aiFilter, S.sideWidth]);
+    S.programId, S.settings.tempClear, S.settings.topTabs, S.settings.kits, S.aiCount, S.aiPaused, aiFilter, S.sideWidth]);
   if (sidebarSignature === key) return false;
   sidebarSignature = key;
   return true;
@@ -244,12 +271,15 @@ function sidebarChanged() {
 function render() {
   if (!S) return;
   document.body.dataset.live = S.live ? '1' : '';
+  document.body.classList.toggle('mac', IS_MAC);
+  document.body.classList.toggle('toptabs', topStrip());
   document.body.dataset.space = S.space;
   // The sidebar's colour is the Space's own tint (Settings > Spaces), never read off its name.
   document.body.dataset.tint = ((S.spaceList || []).find((x) => x.name === S.space) || {}).tint || 'rose';
   applySide();
   lastSpace = S.space;
   if (!editingName && !draggingSidebar && sidebarChanged()) { renderSpaces(); renderFolders(); renderAI(); renderPins(); renderGroups(); renderElsewhere(); if (VP.id != null) refreshVolPop(); }
+  renderTopStrip();
   renderUpdate();
   renderBar();
   renderContent();
@@ -644,6 +674,7 @@ function renderPins() {
     const page = /^cue:\/\/(\w+)/.exec(t.url || '');
     const srcs = iconSources(t);
     if (page && ICONS[page[1]]) p.innerHTML = ICONS[page[1]];
+    else if (isFile(t)) p.append(docTile(t));
     else if (srcs.length) p.append(iconImg(srcs, letter));
     else letter();
     if (offLogin(t)) { const d = el('span', 'dot'); d.style.setProperty('--ring', t.agent ? 'var(--agent)' : ringColor(t)); p.append(d); }
@@ -857,7 +888,10 @@ function renderGroups() {
   const next = [];
   const used = new Set();
   const splitIds = S.split.mode !== 'single' ? S.split.ids : [];
-  const recent = S.tabs.filter((t) => here(t) && !t.agent && !t.temp && !stripIds.has(t.id) && t.id !== S.activeId && /^https?:/.test(t.url))
+  const aiTabs = aiFilter ? [] : S.tabs.filter((t) => t.agent && inFolder(t) && !t.pinned && !stripIds.has(t.id));
+  const byAI = new Set(aiTabs.map((t) => t.id));
+  // With the strip on, the tabs you were just in are across the top, so this row has nothing to add.
+  const recent = topStrip() ? [] : S.tabs.filter((t) => here(t) && !t.agent && !t.temp && !stripIds.has(t.id) && t.id !== S.activeId && /^https?:/.test(t.url))
     .sort((a, b) => b.lastActive - a.lastActive).slice(0, 3);
   if (recent.length) {
     const nav = el('nav', 'recent-tabs');
@@ -872,7 +906,7 @@ function renderGroups() {
     next.push(nav);
   }
   for (const g of S.groups) {
-    const list = S.tabs.filter((t) => !t.pinned && !t.temp && !stripIds.has(t.id) && t.group === g.id && here(t));
+    const list = S.tabs.filter((t) => !t.pinned && !t.temp && !byAI.has(t.id) && !stripIds.has(t.id) && t.group === g.id && here(t));
     if (!list.length) continue;
     const groupKey = JSON.stringify([S.folder, S.space, S.live, list.some((t) => t.id === S.programId) && S.programId,
       list.some((t) => t.id === S.activeId) && S.activeId, g.name, S.collapsed[g.id], splitIds, S.identities,
@@ -907,20 +941,52 @@ function renderGroups() {
     head.ondragover = (e) => { e.preventDefault(); head.classList.add('drop'); };
     head.ondragleave = () => head.classList.remove('drop');
     // Dragging a pinned tab down onto a group takes it off the strip again.
-    head.ondrop = (e) => { e.preventDefault(); head.classList.remove('drop');
+    head.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); head.classList.remove('drop');
       const group = e.dataTransfer.getData('text/cue-group');
       if (group) { const r = head.getBoundingClientRect(); send('group-order', { folder: S.folder, group, target: g.id, after: e.clientY > r.top + r.height / 2 }); return; }
-      const id = Number(e.dataTransfer.getData('text/cue-tab')); if (!id) return; const d = S.tabs.find((x) => x.id === id); if (d && d.pinned) send('pin', { id, on: false }); if (d && d.temp) send('tab-temp', { id, on: false }); send('reorder', { id, group: g.id }); };
+      const id = Number(e.dataTransfer.getData('text/cue-tab')); if (!id) return; const d = S.tabs.find((x) => x.id === id); if (d && d.pinned) send('pin', { id, on: false }); if (d && d.temp) send('tab-temp', { id, on: false }); if (d && d.agent) send('ai-tab-keep', { id }); send('reorder', { id, group: g.id }); };
     wrap.append(head);
     const ul = el('div', 'tablist');
     for (const t of list) ul.append(tabRow(t, splitIds));
     wrap.append(ul);
     groupNodes.set(g.id, { key: groupKey, node: wrap }); next.push(wrap);
   }
-  next.push(tempSection(splitIds));
+  if (!topStrip()) next.push(tempSection(splitIds));
+  if (aiTabs.length) next.push(aiSection(aiTabs, splitIds));
+  if (topStrip() && !next.length && !S.folderLocked) next.push(el('div', 'note', 'Tabs you keep live here. Drag one down from the top, or press the arrow on it.'));
+  // Dropping a passing tab anywhere in the list keeps it.
+  box.ondragover = (e) => { e.preventDefault(); box.classList.add('drop'); };
+  box.ondragleave = (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop'); };
+  box.ondrop = (e) => {
+    e.preventDefault(); box.classList.remove('drop');
+    const id = Number(e.dataTransfer.getData('text/cue-tab')); const d = S.tabs.find((x) => x.id === id);
+    if (d && d.temp) send('tab-temp', { id, on: false });
+  };
   for (const id of groupNodes.keys()) if (!used.has(id)) groupNodes.delete(id);
   syncChildren(box, next);
   box.scrollTop = scroll;
+}
+
+// Tabs an AI agent opened, in every Space of this folder, folded into one line at the end of the
+// list. They used to be mixed in with the person's own and, never being closed, came to outnumber
+// them. The one in front of you, and any an agent is busy in, show even while it is folded.
+function aiSection(list, splitIds) {
+  const open = !!S.collapsed['ai-open'];
+  const sec = el('section', 'group aisec'); sec.dataset.section = 'ai';
+  const head = el('div', 'ghead', `<span class="caret">▾</span>Opened by AI<span class="n">${list.length}</span>`);
+  head.tabIndex = 0; head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', String(open));
+  const days = Number(S.settings.aiTabDays) || 0;
+  tip(head, open ? 'Fold these away' : `Show the ${list.length} tab${list.length === 1 ? '' : 's'} AI agents opened`, days ? `One left alone for ${days} days goes to Library > Archived` : 'They stay until you close them');
+  head.onclick = () => send('collapse', { group: 'ai-open' });
+  head.onkeydown = (e) => { if (e.target === head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); head.click(); } };
+  const clr = el('button', 'aiclear', 'Put away'); clr.type = 'button';
+  tip(clr, 'Put all of these away', 'They go to Library > Archived. Any in use stay.');
+  clr.onclick = (e) => { e.stopPropagation(); send('ai-tabs-clear'); };
+  head.append(clr); sec.append(head);
+  const ul = el('div', 'tablist');
+  for (const t of list) if (open || t.id === S.activeId || t.aiBusy) ul.append(tabRow(t, splitIds));
+  sec.append(ul);
+  return sec;
 }
 
 // The second tier: tabs that are just for now. Same folder and sign-ins as the tabs above, but
@@ -1105,11 +1171,108 @@ function tabRow(t, splitIds) {
     const id = Number(e.dataTransfer.getData('text/cue-tab')); if (!id || id === t.id) return;
     // Dropping between the two tiers moves the tab into that tier.
     const d = S.tabs.find((x) => x.id === id);
+    if (d && d.agent && !t.agent) send('ai-tab-keep', { id });
     if (d && !!d.temp !== !!t.temp) send('tab-temp', { id, on: !!t.temp });
     send('reorder', { id, beforeId: t.id });
   };
   return row;
 }
+
+// ---------------------------------------------------------------- the top strip
+// Tabs that are just for now, across the top. Everything you keep stays on the left. The strip is
+// redrawn only when something in it changed, and never while a tab is being dragged along it.
+let stripSig = ''; let stripDrag = false;
+const stripTabs = () => S.tabs.filter((t) => t.temp && !t.pinned && !t.away && !stripIds.has(t.id) && inSpace(t) && inFolder(t)).sort((a, b) => S.tabs.indexOf(a) - S.tabs.indexOf(b));
+function clearsWhen() {
+  const h = Number(S.settings.tempClear) || 0;
+  return !h ? 'when Cue closes' : h === 24 ? 'a day after you last use them' : `${h} hour${h === 1 ? '' : 's'} after you last use them`;
+}
+function stripTab(t) {
+  const n = el('div', 'ts' + (t.id === S.activeId ? ' active' : '') + (t.sleeping ? ' sleeping' : '') + (t.loading ? ' loading' : ''));
+  if (S.live && t.id === S.programId) n.classList.add('onair'); else if (S.live && t.id === S.activeId) n.classList.add('cued');
+  n.dataset.id = t.id; n.draggable = true; n.tabIndex = 0;
+  n.setAttribute('role', 'tab'); n.setAttribute('aria-selected', String(t.id === S.activeId));
+  n.append(favEl(t));
+  const title = el('span', 'title', esc(shortName(t))); n.append(title);
+  tip(n, t.title || shortName(t), t.muted ? 'Muted' : hostOf(t.url));
+  if (t.badge) n.append(el('span', 'badge', t.badge > 99 ? '99+' : String(t.badge)));
+  if (t.playing || t.audible || t.muted) {
+    const m = el('button', 'ts-btn', t.muted ? SPK.off : SPK.on); m.type = 'button'; m.style.display = 'grid';
+    tip(m, t.muted ? `Unmute ${shortName(t)}` : `Mute ${shortName(t)}`);
+    m.onclick = (e) => { e.stopPropagation(); send('mute', { id: t.id }); };
+    n.append(m);
+  }
+  const keep = el('button', 'ts-btn ts-keep', ICONS.keep); keep.type = 'button';
+  tip(keep, 'Keep this tab', 'It moves to the left and stays until you close it');
+  keep.onclick = (e) => { e.stopPropagation(); send('tab-temp', { id: t.id, on: false }); };
+  const x = el('button', 'ts-btn ts-close', '×'); x.type = 'button'; tip(x, 'Close tab', '⌘W');
+  x.onclick = (e) => { e.stopPropagation(); send('close', { id: t.id }); };
+  n.append(keep, x);
+  n.onclick = (e) => { if (e.metaKey || e.ctrlKey) send('split-add', { id: t.id }); else send('activate', { id: t.id }); };
+  n.onkeydown = (e) => {
+    if (e.target !== n) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send('activate', { id: t.id }); }
+    if (e.key === 'ArrowRight' && n.nextElementSibling) n.nextElementSibling.focus();
+    if (e.key === 'ArrowLeft' && n.previousElementSibling) n.previousElementSibling.focus();
+  };
+  n.onauxclick = (e) => { if (e.button === 1) send('close', { id: t.id }); };
+  n.oncontextmenu = (e) => { e.preventDefault(); send('tab-menu', { id: t.id }); };
+  n.ondragstart = (e) => { stripDrag = true; e.dataTransfer.setData('text/cue-tab', String(t.id)); n.classList.add('dragging'); };
+  n.ondragend = () => { stripDrag = false; n.classList.remove('dragging'); stripSig = ''; render(); };
+  const after = (e) => { const r = n.getBoundingClientRect(); return e.clientX > r.left + r.width / 2; };
+  n.ondragover = (e) => { e.preventDefault(); const a = after(e); n.classList.toggle('dropafter', a); n.classList.toggle('dropbefore', !a); };
+  n.ondragleave = () => n.classList.remove('dropbefore', 'dropafter');
+  n.ondrop = (e) => {
+    e.preventDefault(); e.stopPropagation(); n.classList.remove('dropbefore', 'dropafter'); $('#tabstrip').classList.remove('drop');
+    const id = Number(e.dataTransfer.getData('text/cue-tab')); if (!id || id === t.id) return;
+    const d = S.tabs.find((y) => y.id === id);
+    if (d && d.agent) send('ai-tab-keep', { id });
+    if (d && !d.temp) send('tab-temp', { id, on: true });
+    const next = after(e) ? n.nextElementSibling : n;
+    send('reorder', { id, beforeId: next ? Number(next.dataset.id) : undefined });
+  };
+  return n;
+}
+function renderTopStrip() {
+  const bar = $('#tabstrip'); const on = topStrip();
+  bar.hidden = !on;
+  if (!on || stripDrag) return;
+  const list = stripTabs();
+  const hint = !S.settings.topTabsHint && !S.folderLocked;
+  const sig = JSON.stringify([list.map(({ blocked, adsOk, canBack, canFwd, lastActive, ...t }) => t), S.activeId, S.live, S.programId, S.folderLocked, S.folder, S.identities, S.settings.tempClear, hint]);
+  if (sig === stripSig) return;
+  stripSig = sig;
+  const row = $('#ts-row'); const at = row.scrollLeft; const focused = document.activeElement?.closest?.('.ts')?.dataset.id;
+  row.replaceChildren(...list.map(stripTab));
+  row.classList.toggle('tight', list.length > 0 && row.clientWidth / list.length < 96);
+  row.scrollLeft = at;
+  const active = row.querySelector('.ts.active');
+  if (active && (active.offsetLeft < row.scrollLeft || active.offsetLeft + active.offsetWidth > row.scrollLeft + row.clientWidth)) active.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  if (focused) row.querySelector(`.ts[data-id="${focused}"]`)?.focus({ preventScroll: true });
+  const add = $('#ts-add'); add.disabled = !!S.folderLocked;
+  const clr = $('#ts-clear'); clr.hidden = list.length < 2;
+  tip(clr, `Close these ${list.length} tabs now`, `Left alone, they clear ${clearsWhen()}`);
+  const h = $('#ts-hint'); h.hidden = !hint;
+  if (hint) {
+    h.replaceChildren(el('span', '', `New tabs open here and clear ${esc(clearsWhen())}. Press the arrow on one to keep it on the left.`));
+    const ok = el('button', '', 'Got it'); ok.type = 'button'; ok.onclick = () => send('setting', { key: 'topTabsHint', value: true });
+    h.append(ok);
+  }
+}
+$('#ts-add').innerHTML = ICONS.plus;
+tip($('#ts-add'), 'New tab', '⌘T · just for now, until you keep it');
+$('#ts-add').onclick = () => send('new-tab', { temp: true });
+$('#ts-clear').onclick = () => send('temp-clear');
+$('#ts-row').addEventListener('wheel', (e) => { if (!e.deltaX && e.deltaY) { $('#ts-row').scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+$('#tabstrip').ondragover = (e) => { e.preventDefault(); $('#tabstrip').classList.add('drop'); };
+$('#tabstrip').ondragleave = (e) => { if (!$('#tabstrip').contains(e.relatedTarget)) $('#tabstrip').classList.remove('drop'); };
+$('#tabstrip').ondrop = (e) => {
+  e.preventDefault(); $('#tabstrip').classList.remove('drop');
+  const id = Number(e.dataTransfer.getData('text/cue-tab')); const d = S.tabs.find((y) => y.id === id); if (!d) return;
+  if (d.agent) send('ai-tab-keep', { id });
+  if (!d.temp) send('tab-temp', { id, on: true });
+  send('reorder', { id });
+};
 
 function renderBar() {
   const a = S.tabs.find((t) => t.id === S.activeId);
@@ -1197,7 +1360,7 @@ function openShieldPop() {
 
 function renderContent() {
   const fr = $('#frames'); fr.innerHTML = '';
-  const side = S.settings.sideHidden ? 8 : S.sideWidth; const bar = 52;
+  const side = S.settings.sideHidden ? 8 : S.sideWidth; const bar = 52 + (topStrip() ? 38 : 0);
   if (S.panes.length > 1) {
     for (const p of S.panes) {
       const f = el('div', 'frame' + (p.id === S.activeId ? ' active' : ''));
@@ -1994,7 +2157,8 @@ find.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- buttons
-$('#newtab').onclick = () => send('new-tab');
+// The + on the left opens a tab to keep; the + in the strip at the top opens one just for now.
+$('#newtab').onclick = () => send('new-tab', { temp: false });
 $('#omni-id').onclick = () => send('omni-account-menu');
 $('#back').onclick = () => send('back');
 $('#fwd').onclick = () => send('forward');
@@ -2164,6 +2328,7 @@ function settingsRooms(lockTarget) {
           toggle('onePlayer', s.onePlayer, 'Only one video plays at a time', 'Off is how other browsers behave. Turn it on and starting a video pauses the others. This is the main window only; Vanish has its own setting.'),
           toggle('originalSound', s.originalSound, 'Original sound for music', 'Turns off echo cancelling, noise cutting and automatic volume on your microphone in web calls. Reload the call page after changing it.'));
         heading(p, 'Tabs');
+        toggles(p, toggle('topTabs', s.topTabs !== false, 'Show passing tabs across the top', 'New tabs and links open in a strip across the top, just for now. Tabs you keep stay on the left. Off puts everything on the left, with a Just for now section under your tabs.'));
         toggles(p, toggle('reuseHomepages', s.reuseHomepages !== false, 'Reuse website homepages', 'Opening a homepage again switches to its tab in this folder. Individual videos, files and folders open separately.'));
         p.append(settingRow('New tabs open', choice('newTabPlace', s.newTabPlace || 'next', [['next', 'Next to the current tab'], ['start', 'At the beginning'], ['end', 'At the end']])));
         p.append(settingRow('Let unused tabs sleep after', amount(text('sleepMinutes', s.sleepMinutes, '15', 'number'), 'minutes'),
@@ -2181,7 +2346,7 @@ function settingsRooms(lockTarget) {
       } },
 
     { id: 'keep', name: 'Keeping tabs', line: 'Kept tabs stay until you close them; Just for now tabs do not.',
-      more: `Pinned apps and ordinary tabs are kept: they come back every time Cue opens, until you close them. Tabs in the "Just for now" section of the sidebar use the folder's usual sign-ins, but are cleared when Cue closes (or after the time below) and never come back. Open one with ${MAC_KEYS ? '⌥⌘T' : 'Ctrl+Alt+T'}, the + on that section, or right-click a tab and choose Just for now. Pinning a tab, or choosing Keep this tab, keeps it.`,
+      more: `Pinned apps and ordinary tabs are kept: they come back every time Cue opens, until you close them. Just for now tabs, across the top, use the folder's usual sign-ins and clear themselves after the time below. ${MAC_KEYS ? '⌘T' : 'Ctrl+T'} opens one; the + on the left opens a tab to keep. Press the arrow on a tab, drag it to the left, or pin it to keep it. Right-click a kept tab and choose Just for now to send it back up.`,
       build: (p) => {
         heading(p, 'Browsing history');
         toggles(p, toggle('history-record', S.recordHistory, 'Save browsing history in this folder', '', (on) => send('history-record', { on })));
@@ -2196,9 +2361,11 @@ function settingsRooms(lockTarget) {
         p.append(settingRow('Put away tabs I haven’t used for', choice('archiveDays', Number(s.archiveDays) || 0, [[0, 'Never'], [2, '2 days'], [7, '7 days'], [30, '30 days']]),
           'Put-away tabs wait in Library > Archived, one click from coming back. Pinned, named, playing and on-air tabs are never put away, and neither is the tab in front of you.'));
         heading(p, 'Just for now');
-        p.append(settingRow('Clear Just for now tabs', choice('tempClear', s.tempClear ?? 'quit', [['quit', 'When Cue closes'], ['1', 'After 1 hour'], ['4', 'After 4 hours'], ['12', 'After 12 hours'], ['24', 'After 24 hours']]),
-          'When Cue closes: they are never saved, so not even a crash brings them back. After some hours: they come back after a restart until their time is up. Either way they are thrown away, not archived.'));
-        toggles(p, toggle('linksJustForNow', s.linksJustForNow, 'Links from other apps start in Just for now', 'A link you click in Mail, a chat app or a document opens in the Just for now section instead of among your kept tabs.'));
+        p.append(settingRow('Clear Just for now tabs', choice('tempClear', s.tempClear ?? 'quit', [['quit', 'When Cue closes'], ['1', 'After 1 hour'], ['4', 'After 4 hours'], ['12', 'After 12 hours'], ['24', 'After a day']]),
+          'Counted from the last time you used the tab, so one you keep going back to stays. They come back after a restart until their time is up. When Cue closes: they are never saved at all. The pages stay in your History either way.'));
+        toggles(p, toggle('linksJustForNow', s.linksJustForNow, 'Links from other apps start in Just for now', 'A link you click in Mail, a chat app or a document opens just for now instead of among your kept tabs.'));
+        heading(p, 'Tabs opened by AI');
+        p.append(settingRow('Put them away after', choice('aiTabDays', Number(s.aiTabDays) || 0, [[0, 'Never'], [1, '1 day'], [3, '3 days'], [7, '7 days'], [30, '30 days']]), 'Tabs an AI agent opened sit in their own section at the end of the list. One that neither you nor an agent has used for this long goes to Library > Archived, one click from coming back.'));
       } },
 
     // Vanish has its own rules; nothing here changes the main window, and nothing there reaches in.
@@ -3185,6 +3352,7 @@ window.cue.onState((s) => {
   if (S?.live && !s.live && activityOpen && !downloadsRequested) { activityOpen = false; send('activity-open', { on: false }); }
   const refreshMusic = s.strip && (!S?.strip || S.activeId !== s.activeId);
   if (S && S.activeId !== s.activeId) metronome.setTrack(false);
+  for (const [k, v] of Object.entries(s.icons || {})) siteIcons.set(k, v);
   S = s; render();
   if (refreshMusic) { showMusic({}); music('status'); }
   if (!s.strip || !s.settings.kits.music) { metronome.stop(); setPracticeHover(''); }

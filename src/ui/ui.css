@@ -4,7 +4,7 @@
   --onair: #D3232B; --cued: #15874C; --agent: #5F40CF; --due: #A86F00; --accent: #2A64CC;
   --onair-wash: #F8E0E1; --cued-wash: #DCF1E5; --agent-wash: #E7E2FA;
   --shadow: rgba(19, 23, 28, .22);
-  --side-w: 248px; --bar-left: 248px; --content-left: 248px; --ai-w: 440px; --bar-h: 52px;
+  --side-w: 248px; --bar-left: 248px; --content-left: 248px; --ai-w: 440px; --bar-h: 52px; --tabs-h: 0px; --chrome-h: calc(var(--tabs-h) + var(--bar-h));
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -116,7 +116,7 @@ button { font: inherit; color: inherit; }
 
 
 /* ---------- toolbar ---------- */
-#bar { position: fixed; left: var(--bar-left); right: 0; top: 0; height: var(--bar-h); display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--side); border-bottom: 1px solid var(--line); z-index: 2; }
+#bar { position: fixed; left: var(--bar-left); right: 0; top: var(--tabs-h); height: var(--bar-h); display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--side); border-bottom: 1px solid var(--line); z-index: 2; }
 .nav { display: flex; gap: 1px; }
 .omni { flex: 1; min-width: 160px; position: relative; display: flex; align-items: center; height: 34px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 0 6px 0 10px; gap: 8px; }
 .omni:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -154,7 +154,7 @@ button { font: inherit; color: inherit; }
 .take:active { transform: translateY(1px); box-shadow: none; }
 
 /* ---------- content ---------- */
-#content { position: fixed; left: var(--content-left); top: var(--bar-h); right: 0; bottom: 0; background: var(--bg); }
+#content { position: fixed; left: var(--content-left); top: var(--chrome-h); right: 0; bottom: 0; background: var(--bg); }
 body.overlay #content { background: transparent; }
 #frames .frame { position: absolute; border-radius: 4px; box-shadow: 0 0 0 1px var(--line); }
 #frames .frame.active { box-shadow: 0 0 0 2px var(--accent); }
@@ -213,7 +213,7 @@ body.overlay #content { background: transparent; }
 .peekbar .btn { padding: 4px 8px; font-size: 11.5px; }
 .rec { border: 0; border-radius: 8px; padding: 6px 10px; background: var(--onair); color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .icon.on { background: var(--hover); color: var(--accent); }
-.strip { position: fixed; top: var(--bar-h); left: var(--bar-left); right: 0; height: 44px; background: var(--side); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px; padding: 0 12px; z-index: 1; font-size: 12px; overflow: hidden; }
+.strip { position: fixed; top: var(--chrome-h); left: var(--bar-left); right: 0; height: 44px; background: var(--side); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px; padding: 0 12px; z-index: 1; font-size: 12px; overflow: hidden; }
 .strip button { border: 1px solid var(--line); background: var(--raised); border-radius: 6px; padding: 4px 8px; cursor: pointer; min-width: 26px; }
 .strip button:hover { border-color: var(--muted); }
 .strip button.on { background: var(--cued-wash); border-color: var(--cued); color: var(--cued); }
@@ -221,7 +221,7 @@ body.overlay #content { background: transparent; }
 .st-label { color: var(--muted); margin-left: 10px; }
 .st-label:first-child { margin-left: 0; }
 .frame-controls { margin-left: auto; }
-.aihead { position: fixed; top: var(--bar-h); right: 0; width: var(--ai-w); height: 38px; background: var(--side); border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 5px; padding: 0 6px; z-index: 3; }
+.aihead { position: fixed; top: var(--chrome-h); right: 0; width: var(--ai-w); height: 38px; background: var(--side); border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 5px; padding: 0 6px; z-index: 3; }
 .aihead .aiswitch { border: 1px solid var(--line); background: var(--raised); color: var(--ink); border-radius: 6px; padding: 3px 6px; font-size: 12px; font-weight: 600; cursor: pointer; max-width: 126px; }
 .aihead .aiwho { color: var(--muted); font-size: 11px; margin-left: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
 .aihead .btn { padding: 4px 8px; font-size: 11.5px; white-space: nowrap; }
@@ -420,8 +420,12 @@ body.rail .pin img { width: 22px; height: 22px; }
 .tab.insplit::after { content: ""; position: absolute; left: 1px; bottom: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
 .fav { position: relative; width: 22px; height: 22px; display: grid; place-items: center; flex: none; }
 .fav img { width: 20px; height: 20px; border-radius: 5px; object-fit: contain; }
-.fav .ltr { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: var(--hover);
-  font: 700 10px/1 -apple-system, system-ui, sans-serif; font-style: normal; color: var(--muted); }
+.fav .ltr { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: hsl(var(--h, 210) 46% 44%);
+  font: 700 10.5px/1 -apple-system, system-ui, sans-serif; font-style: normal; color: #fff; }
+/* A file on this computer is drawn as a sheet of paper, coloured by what it is. */
+.doc { position: relative; display: grid; place-items: center; width: 17px; height: 20px; border-radius: 3px; background: var(--d, #2A64CC); color: #fff; font: 700 9px/1 -apple-system, system-ui, sans-serif; font-style: normal; clip-path: polygon(0 0, 68% 0, 100% 28%, 100% 100%, 0 100%); }
+.doc.wide { font-size: 6.5px; letter-spacing: 0; padding-top: 5px; }
+.pin .doc { width: 20px; height: 24px; }
 .fav svg { width: 17px; height: 17px; color: var(--tone); }
 /* Which account this tab belongs to: a dot in the corner. A ring around every
    icon turned the whole sidebar one colour and buried the logos it marked. */
@@ -452,7 +456,7 @@ body.rail .pin img { width: 22px; height: 22px; }
 .grip { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 4; }
 .grip::after, .aigrip::after { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background .12s; }
 .grip:hover::after, .grip.drag-on::after, .aigrip:hover::after, .aigrip.drag-on::after { background: var(--tone); }
-.aigrip { position: fixed; top: var(--bar-h); bottom: 0; right: var(--ai-w); width: 8px; cursor: col-resize; z-index: 4; }
+.aigrip { position: fixed; top: var(--chrome-h); bottom: 0; right: var(--ai-w); width: 8px; cursor: col-resize; z-index: 4; }
 .gutter { position: fixed; z-index: 4; border-radius: 4px; }
 .gutter.x { cursor: col-resize; } .gutter.y { cursor: row-resize; }
 /* The visible seam stays thin; the part you can actually grab reaches further,
@@ -467,7 +471,7 @@ body.rail .pin img { width: 22px; height: 22px; }
 body.sidehidden .edge { display: block; }
 body.sidehidden #side { transform: translateX(-100%); box-shadow: 8px 0 30px -12px var(--shadow); }
 body.sidehidden.peeking #side { transform: none; }
-body.sidehidden #bar { padding-left: 84px; }
+body.sidehidden:not(.toptabs) #bar { padding-left: 84px; }
 body.sidehidden .grip { display: none; }
 
 /* the icon rail */
@@ -869,3 +873,50 @@ body.rail .recent-tabs { display: none; }
 body.rail .tab-label { position: absolute; top: -1px; right: -2px; z-index: 2; }
 body.rail .tab-label .tab-processing .processing-label { display: none; }
 body.rail .tab-label .tab-processing::after { content: "FX"; }
+
+/* ---- The top strip: tabs that are just for now, side by side across the window, the way a browser
+   has always shown them. What you keep is on the left. */
+body.toptabs { --tabs-h: 38px; --chrome-h: calc(var(--tabs-h) + var(--bar-h)); }
+.tabstrip { position: fixed; left: var(--bar-left); right: 0; top: 0; height: var(--tabs-h); display: flex; align-items: flex-end; gap: 4px; padding: 0 8px 0 8px; background: color-mix(in srgb, var(--side) 78%, var(--line)); z-index: 2; }
+body.mac.sidehidden .tabstrip { padding-left: 84px; }
+body.mac.rail:not(.sidehidden) .tabstrip { padding-left: 24px; }
+.ts-row { display: flex; align-items: flex-end; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 32px; }
+.ts-row::-webkit-scrollbar { display: none; }
+.ts { -webkit-app-region: no-drag; position: relative; display: flex; align-items: center; gap: 7px; flex: 0 1 200px; min-width: 58px; height: 32px; padding: 0 6px 0 9px; border-radius: 9px 9px 0 0; cursor: default; color: var(--muted); }
+.ts + .ts::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 1px; background: color-mix(in srgb, var(--muted) 35%, transparent); }
+.ts:hover { background: color-mix(in srgb, var(--side) 60%, transparent); color: var(--ink); }
+.ts.active { background: var(--side); color: var(--ink); min-width: 132px; }
+.ts.active::before, .ts.active + .ts::before, .ts:hover::before, .ts:hover + .ts::before { background: transparent; }
+.ts.cued { box-shadow: inset 0 2px 0 var(--cued); } .ts.onair { box-shadow: inset 0 2px 0 var(--onair); }
+.ts .fav { width: 18px; height: 18px; } .ts .fav img, .ts .fav .ltr { width: 16px; height: 16px; border-radius: 4px; } .ts .fav .ltr { font-size: 9.5px; }
+.ts .doc { width: 14px; height: 17px; }
+.ts .title { flex: 1; min-width: 0; font-size: 12.5px; }
+.ts.sleeping .title { opacity: .72; }
+.ts.loading .fav { animation: tsload 1s ease-in-out infinite alternate; }
+@keyframes tsload { from { opacity: 1; } to { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .ts.loading .fav { animation: none; opacity: .6; } }
+.ts .badge { flex: none; }
+.ts-btn { flex: none; display: none; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; }
+.ts-btn svg { width: 13px; height: 13px; }
+.ts-btn:hover { background: var(--line); color: var(--ink); }
+.ts:hover .ts-btn, .ts.active .ts-btn, .ts-btn:focus-visible { display: grid; }
+.ts-row.tight .ts:not(.active):hover .ts-keep { display: none; }
+.ts.dropbefore { box-shadow: inset 2px 0 0 var(--accent); } .ts.dropafter { box-shadow: inset -2px 0 0 var(--accent); }
+.ts.dragging { opacity: .4; }
+.ts-add { flex: none; width: 28px; height: 28px; margin-bottom: 2px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; padding: 0; }
+.ts-add svg { width: 15px; height: 15px; }
+.ts-add:hover, .ts-clear:hover { background: var(--hover); color: var(--ink); }
+.ts-space { flex: 1 1 30px; align-self: stretch; min-width: 30px; }
+.ts-clear { flex: none; margin-bottom: 5px; border: 0; border-radius: 7px; padding: 5px 8px; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.ts-hint { align-self: center; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--ink); white-space: nowrap; }
+.ts-hint > span { overflow: hidden; text-overflow: ellipsis; }
+.ts-hint button { flex: none; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); padding: 3px 9px; font-size: 11.5px; cursor: pointer; }
+.tabstrip.drop { background: color-mix(in srgb, var(--accent) 16%, var(--side)); }
+.groups.drop { background: color-mix(in srgb, var(--tone) 6%, transparent); border-radius: 10px; }
+/* ---- Tabs the AI agents opened, folded away at the end of the list. */
+.aisec { margin: 4px 0 12px; }
+.aisec .ghead { color: var(--agent); }
+.aisec .aiclear { order: 3; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 6px; font: 600 11px/1 -apple-system, system-ui, sans-serif; padding: 4px 6px; }
+.aisec .aiclear:hover { background: var(--hover); color: var(--ink); }
+.aisec .ghead .n { order: 3; }
+body.rail .aisec .aiclear { display: none; }
