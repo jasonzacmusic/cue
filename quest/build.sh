@@ -15,7 +15,7 @@
 # CUE_AUDIT=1 makes Cue-quest-audit-unsigned.apk instead: see the audit block below.
 # CUE_FLAT=1 makes Cue-quest-flat-unsigned.apk, for an Android emulator.
 # CUE_TESTS=1 also tests Cue's own rules against the patched source (quest/test/run.sh) and runs
-# Wolvic's tests of what a saved tab says, and draws the tab bars to <work-dir>/out/cue-pictures.
+# Wolvic's tests of what a saved tab says, and draws the tab bars and the start page to <work-dir>/out/cue-pictures.
 set -euo pipefail
 
 CUE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -173,7 +173,8 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
   "$CUE/quest/test/run.sh" "$PWD"
   for attempt in 1 2 3 4; do
     if ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
-      --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest'; then break; fi
+      --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest' \
+      --tests '*CueStartPageTest'; then break; fi
     # The tests fetch an Android library from Maven as they start, and that sometimes fails. Only
     # then try again: a test that fails for any other reason ends the build here.
     [ "$attempt" -lt 4 ] || exit 1

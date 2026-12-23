@@ -1,0 +1,870 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cue <cue@localhost>
+Date: Wed, 23 Dec 2026 14:03:00 +0530
+Subject: [PATCH] Cue Quest 0.8.0: say whose app it is, and a start page that
+ fits its window
+
+---
+ .../ui/adapters/ExperiencesAdapter.java       |   4 +-
+ .../wolvic/ui/views/CueCirclesDeckView.java   | 123 +++++++++---
+ .../igalia/wolvic/ui/views/NewTabView.java    |  29 ++-
+ app/src/main/res/layout/new_tab.xml           |   5 +-
+ app/src/main/res/raw/error_pages.html         |   2 +-
+ app/src/main/res/values-da/strings.xml        |   2 +-
+ app/src/main/res/values-es-rES/strings.xml    |   2 +-
+ app/src/main/res/values-fr/strings.xml        |   2 +-
+ app/src/main/res/values-gl/strings.xml        |   2 +-
+ app/src/main/res/values-ja/strings.xml        |   8 +-
+ app/src/main/res/values-ko/strings.xml        |  10 +-
+ app/src/main/res/values-pt-rBR/strings.xml    |   2 +-
+ app/src/main/res/values-pt/strings.xml        |   2 +-
+ app/src/main/res/values-ru/strings.xml        |   2 +-
+ app/src/main/res/values-sv-rSE/strings.xml    |   2 +-
+ app/src/main/res/values-ta/strings.xml        |  14 +-
+ app/src/main/res/values-uk/strings.xml        |   2 +-
+ app/src/main/res/values-zh-rCN/strings.xml    |   6 +-
+ app/src/main/res/values-zh-rTW/strings.xml    |   4 +-
+ app/src/main/res/values/strings.xml           |   6 +-
+ .../igalia/wolvic/ui/CueStartPageTest.java    | 180 ++++++++++++++++++
+ 21 files changed, 348 insertions(+), 61 deletions(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/CueStartPageTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/ExperiencesAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/ExperiencesAdapter.java
+index cac680b..7748b1a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/ExperiencesAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/ExperiencesAdapter.java
+@@ -126,11 +126,11 @@ public class ExperiencesAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
+     }
+ 
+     // Header items span the whole width of the grid.
+-    public GridLayoutManager.SpanSizeLookup getSpanSizeLookup(final int totalSpanCount) {
++    public GridLayoutManager.SpanSizeLookup getSpanSizeLookup(final GridLayoutManager aGrid) {
+         return new GridLayoutManager.SpanSizeLookup() {
+             @Override
+             public int getSpanSize(int position) {
+-                return getItemViewType(position) == TYPE_HEADER ? totalSpanCount : 1;
++                return getItemViewType(position) == TYPE_HEADER ? aGrid.getSpanCount() : 1;
+             }
+         };
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+index 34dd4f6..5da2c02 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
+@@ -75,7 +75,21 @@ public class CueCirclesDeckView extends LinearLayout {
+         }
+     }
+ 
++    // The card is as wide as its window allows, up to this. It used to be 860 dp whatever the window
++    // was, and a window is 800 dp wide unless he resizes it, so both sides of the card were cut off.
++    private static final int CARD_MAX = 860;
++    private static final int CARD_PADDING = 24;
++    private static final int TILE_MAX = 134;
++    private static final int TILE_MIN = 104;
++    private static final int COLUMNS_MAX = 6;
++    // Narrower than this inside, the accounts and the buttons go under the title and the search box.
++    private static final int SIDE_BY_SIDE = 600;
++
+     private final AudioEngine mAudio;
++    private LinearLayout mCard, mHeader, mBrand, mAccounts, mSearchRow, mSearchButtons;
++    private TextView mWingToggle, mSearchBox;
++    private GridLayout mGrid;
++    private int mFittedTo = -1;
+     private boolean mDealToWing = false;
+ 
+     public CueCirclesDeckView(@NonNull Context context) {
+@@ -91,6 +105,60 @@ public class CueCirclesDeckView extends LinearLayout {
+         return Math.round(v * getResources().getDisplayMetrics().density);
+     }
+ 
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
++            fitTo(MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
++        }
++        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++    }
++
++    /** Lays the card out for the room there is, so that nothing is past the edge of the window. */
++    private void fitTo(int aRoom) {
++        int width = Math.max(0, Math.min(dp(CARD_MAX), aRoom));
++        if (mCard == null || width == mFittedTo) return;
++        mFittedTo = width;
++        mCard.setLayoutParams(new LayoutParams(width, LayoutParams.WRAP_CONTENT));
++
++        int inner = Math.max(0, width - 2 * dp(CARD_PADDING));
++        boolean wide = inner >= dp(SIDE_BY_SIDE);
++
++        mHeader.setOrientation(wide ? HORIZONTAL : VERTICAL);
++        mHeader.setGravity(wide ? Gravity.CENTER_VERTICAL : Gravity.START);
++        mBrand.setLayoutParams(wide ? new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
++                : new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++        below(mAccounts, wide ? 0 : 10);
++        below(mWingToggle, wide ? 0 : 8);
++
++        mSearchRow.setOrientation(wide ? HORIZONTAL : VERTICAL);
++        LayoutParams box = wide ? new LayoutParams(0, dp(48), 1f) : new LayoutParams(LayoutParams.MATCH_PARENT, dp(48));
++        box.rightMargin = wide ? dp(8) : 0;
++        mSearchBox.setLayoutParams(box);
++        below(mSearchButtons, wide ? 0 : 8);
++
++        int columns = Math.max(1, Math.min(COLUMNS_MAX, inner / dp(TILE_MIN)));
++        int tile = Math.min(dp(TILE_MAX), inner / columns);
++        for (int i = 0; i < mGrid.getChildCount(); i++) {
++            // New ones, because the grid writes each tile's old column into the ones it has, and then
++            // refuses to have fewer columns than that.
++            mGrid.getChildAt(i).setLayoutParams(tileParams(tile));
++        }
++        mGrid.setColumnCount(columns);
++    }
++
++    private GridLayout.LayoutParams tileParams(int aWidth) {
++        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
++        lp.width = aWidth;
++        lp.bottomMargin = dp(14);
++        return lp;
++    }
++
++    private void below(View aView, int aMargin) {
++        LayoutParams lp = (LayoutParams) aView.getLayoutParams();
++        lp.topMargin = dp(aMargin);
++        aView.setLayoutParams(lp);
++    }
++
+     private void feedback(View v) {
+         if (v != null) v.requestFocusFromTouch();
+         if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
+@@ -240,9 +308,8 @@ public class CueCirclesDeckView extends LinearLayout {
+ 
+         LinearLayout card = new LinearLayout(getContext());
+         card.setOrientation(VERTICAL);
+-        LayoutParams cardLp = new LayoutParams(dp(860), LayoutParams.WRAP_CONTENT);
+-        card.setLayoutParams(cardLp);
+-        card.setPadding(dp(24), dp(20), dp(24), dp(20));
++        card.setLayoutParams(new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++        card.setPadding(dp(CARD_PADDING), dp(20), dp(CARD_PADDING), dp(20));
+         card.setBackground(roundedBox(
+                 isVanish ? Color.parseColor("#F0191024") : Color.parseColor("#EC111827"),
+                 isVanish ? Color.parseColor("#66C084FC") : Color.parseColor("#2EFFFFFF"),
+@@ -275,11 +342,15 @@ public class CueCirclesDeckView extends LinearLayout {
+         brandCol.addView(subtitle);
+         header.addView(brandCol);
+ 
++        LinearLayout accounts = new LinearLayout(getContext());
++        accounts.setOrientation(HORIZONTAL);
++        accounts.setLayoutParams(new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+         if (!isVanish) {
+-            header.addView(makeAccountPill("Personal", null, Color.parseColor("#2563EB"), activeCtx, windows));
+-            header.addView(makeAccountPill("School", "cue-school", Color.parseColor("#C2410C"), activeCtx, windows));
+-            header.addView(makeAccountPill("Studio", "cue-studio", Color.parseColor("#059669"), activeCtx, windows));
++            accounts.addView(makeAccountPill("Personal", null, Color.parseColor("#2563EB"), activeCtx, windows));
++            accounts.addView(makeAccountPill("School", "cue-school", Color.parseColor("#C2410C"), activeCtx, windows));
++            accounts.addView(makeAccountPill("Studio", "cue-studio", Color.parseColor("#059669"), activeCtx, windows));
+         }
++        header.addView(accounts);
+ 
+         TextView wingToggle = makeActionChip(
+                 mDealToWing ? "◫ Target: Side Wing" : "▣ Target: This Window",
+@@ -296,7 +367,7 @@ public class CueCirclesDeckView extends LinearLayout {
+         LinearLayout searchRow = new LinearLayout(getContext());
+         searchRow.setOrientation(HORIZONTAL);
+         searchRow.setGravity(Gravity.CENTER_VERTICAL);
+-        LayoutParams srLp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(48));
++        LayoutParams srLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+         srLp.topMargin = dp(16);
+         searchRow.setLayoutParams(srLp);
+ 
+@@ -306,10 +377,9 @@ public class CueCirclesDeckView extends LinearLayout {
+         fakeInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+         fakeInput.setGravity(Gravity.CENTER_VERTICAL);
+         fakeInput.setPadding(dp(16), 0, dp(16), 0);
++        fakeInput.setSingleLine(true);
++        fakeInput.setEllipsize(TextUtils.TruncateAt.END);
+         fakeInput.setBackground(roundedBox(Color.parseColor("#1F2937"), Color.parseColor("#475569"), 1f, 14f));
+-        LayoutParams fiLp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
+-        fiLp.rightMargin = dp(8);
+-        fakeInput.setLayoutParams(fiLp);
+         fakeInput.setOnClickListener(v -> {
+             feedback(v);
+             if (activity != null && activity.getNavigationBar() != null) {
+@@ -318,6 +388,10 @@ public class CueCirclesDeckView extends LinearLayout {
+         });
+         searchRow.addView(fakeInput);
+ 
++        LinearLayout buttons = new LinearLayout(getContext());
++        buttons.setOrientation(HORIZONTAL);
++        buttons.setLayoutParams(new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
++
+         TextView pasteGo = makeBarButton("📋 Paste & Go", Color.parseColor("#1E3A8A"), Color.parseColor("#60A5FA"), v -> {
+             ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+             if (cm != null && cm.hasPrimaryClip()) {
+@@ -334,20 +408,21 @@ public class CueCirclesDeckView extends LinearLayout {
+                 activity.getNavigationBar().focusUrlInput("");
+             }
+         });
+-        searchRow.addView(pasteGo);
++        buttons.addView(pasteGo);
+ 
+         TextView voiceBtn = makeBarButton("🎤 Voice", Color.parseColor("#1F2937"), Color.parseColor("#475569"), v -> {
+             if (activity != null && activity.getNavigationBar() != null) {
+                 activity.getNavigationBar().onVoiceSearchClicked();
+             }
+         });
+-        searchRow.addView(voiceBtn);
++        buttons.addView(voiceBtn);
++        searchRow.addView(buttons);
+         card.addView(searchRow);
+ 
+-        // 3. Cue Circles Grid (6 columns)
++        // 3. Cue Circles Grid (up to 6 columns)
+         List<CircleItem> circles = loadCircles();
+         GridLayout grid = new GridLayout(getContext());
+-        grid.setColumnCount(6);
++        grid.setColumnCount(COLUMNS_MAX);
+         LayoutParams gridLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+         gridLp.topMargin = dp(18);
+         grid.setLayoutParams(gridLp);
+@@ -398,6 +473,16 @@ public class CueCirclesDeckView extends LinearLayout {
+         stripScroll.addView(strip);
+         card.addView(stripScroll);
+ 
++        mCard = card;
++        mHeader = header;
++        mBrand = brandCol;
++        mAccounts = accounts;
++        mWingToggle = wingToggle;
++        mSearchRow = searchRow;
++        mSearchBox = fakeInput;
++        mSearchButtons = buttons;
++        mGrid = grid;
++        mFittedTo = -1;
+         addView(card);
+     }
+ 
+@@ -457,10 +542,7 @@ public class CueCirclesDeckView extends LinearLayout {
+         LinearLayout cell = new LinearLayout(getContext());
+         cell.setOrientation(VERTICAL);
+         cell.setGravity(Gravity.CENTER_HORIZONTAL);
+-        GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
+-        glp.width = dp(134);
+-        glp.bottomMargin = dp(14);
+-        cell.setLayoutParams(glp);
++        cell.setLayoutParams(tileParams(dp(TILE_MAX)));
+         cell.setPadding(dp(4), dp(4), dp(4), dp(4));
+ 
+         FrameLayout orbWrap = new FrameLayout(getContext());
+@@ -540,10 +622,7 @@ public class CueCirclesDeckView extends LinearLayout {
+         LinearLayout cell = new LinearLayout(getContext());
+         cell.setOrientation(VERTICAL);
+         cell.setGravity(Gravity.CENTER_HORIZONTAL);
+-        GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
+-        glp.width = dp(134);
+-        glp.bottomMargin = dp(14);
+-        cell.setLayoutParams(glp);
++        cell.setLayoutParams(tileParams(dp(TILE_MAX)));
+         cell.setPadding(dp(4), dp(4), dp(4), dp(4));
+ 
+         TextView orb = new TextView(getContext());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
+index 6ba5ea1..073d43e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
+@@ -2,13 +2,16 @@ package com.igalia.wolvic.ui.views;
+ 
+ import android.annotation.SuppressLint;
+ import android.content.Context;
++import android.content.res.Resources;
+ import android.view.LayoutInflater;
+ import android.widget.FrameLayout;
+ 
+ import androidx.annotation.NonNull;
++import androidx.annotation.VisibleForTesting;
+ import androidx.databinding.DataBindingUtil;
+ import androidx.lifecycle.ViewModelProvider;
+ import androidx.recyclerview.widget.GridLayoutManager;
++import androidx.recyclerview.widget.RecyclerView;
+ 
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+@@ -22,6 +25,7 @@ import com.igalia.wolvic.ui.adapters.AnnouncementsAdapter;
+ import com.igalia.wolvic.ui.adapters.ExperiencesAdapter;
+ import com.igalia.wolvic.ui.adapters.TopSitesAdapterImpl;
+ import com.igalia.wolvic.ui.viewmodel.SettingsViewModel;
++import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ import com.igalia.wolvic.utils.Announcement;
+ import com.igalia.wolvic.utils.SystemUtils;
+ 
+@@ -95,13 +99,36 @@ public class NewTabView extends FrameLayout {
+         // The grid items have different sizes and span a different nr of cells.
+         mBinding.experiencesList.setHasFixedSize(false);
+         GridLayoutManager layoutManager = (GridLayoutManager) mBinding.experiencesList.getLayoutManager();
+-        layoutManager.setSpanSizeLookup(mExperiencesAdapter.getSpanSizeLookup(layoutManager.getSpanCount()));
++        layoutManager.setSpanSizeLookup(mExperiencesAdapter.getSpanSizeLookup(layoutManager));
+ 
+         mSettingsViewModel.getExperiences().observe((VRBrowserActivity) getContext(), experiences -> {
+             mExperiencesAdapter.updateExperiences(experiences);
+         });
+     }
+ 
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        if (mBinding != null && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
++            fitLists(mBinding.topSitesList, mBinding.experiencesList, MeasureSpec.getSize(widthMeasureSpec));
++        }
++        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++    }
++
++    /** Cue: as many sites and experiences in a row as the window has room for, up to 6 and 4. */
++    @VisibleForTesting
++    public static void fitLists(RecyclerView aTopSites, RecyclerView aExperiences, int aWidth) {
++        Resources res = aTopSites.getResources();
++        int site = res.getDimensionPixelSize(R.dimen.top_site_item_width) + 2 * WidgetPlacement.convertDpToPixel(aTopSites.getContext(), 8);
++        fitRow(aTopSites, (aWidth - aTopSites.getPaddingLeft() - aTopSites.getPaddingRight()) / site, 6);
++        fitRow(aExperiences, aWidth / res.getDimensionPixelSize(R.dimen.experience_item_width), 4);
++    }
++
++    private static void fitRow(RecyclerView aList, int aFits, int aMost) {
++        GridLayoutManager grid = (GridLayoutManager) aList.getLayoutManager();
++        int count = Math.max(1, Math.min(aMost, aFits));
++        if (grid != null && grid.getSpanCount() != count) grid.setSpanCount(count);
++    }
++
+     private final AnnouncementsAdapter.ClickListener mAnnouncementsClickListener = new AnnouncementsAdapter.ClickListener() {
+         @Override
+         public void onClicked(Announcement announcement) {
+diff --git a/app/src/main/res/layout/new_tab.xml b/app/src/main/res/layout/new_tab.xml
+index ec45070..6348db9 100644
+--- a/app/src/main/res/layout/new_tab.xml
++++ b/app/src/main/res/layout/new_tab.xml
+@@ -50,7 +50,7 @@
+             <!-- Announcements -->
+             <TextView
+                 android:id="@+id/announcements_header"
+-                android:layout_width="@dimen/announcement_item_header_width"
++                android:layout_width="0dp"
+                 android:layout_height="wrap_content"
+                 android:layout_marginTop="32dp"
+                 android:gravity="start|center_vertical"
+@@ -63,7 +63,8 @@
+                 android:visibility="@{settingsmodel.visibleAnnouncements.announcements.size() > 0 ? android.view.View.VISIBLE : android.view.View.GONE}"
+                 app:layout_constraintEnd_toEndOf="parent"
+                 app:layout_constraintStart_toStartOf="parent"
+-                app:layout_constraintTop_toBottomOf="@id/logo" />
++                app:layout_constraintTop_toBottomOf="@id/logo"
++                app:layout_constraintWidth_max="@dimen/announcement_item_header_width" />
+ 
+             <com.igalia.wolvic.ui.views.ExpandedRecyclerView
+                 android:id="@+id/announcements_list"
+diff --git a/app/src/main/res/raw/error_pages.html b/app/src/main/res/raw/error_pages.html
+index 2205c19..f909ffc 100644
+--- a/app/src/main/res/raw/error_pages.html
++++ b/app/src/main/res/raw/error_pages.html
+@@ -64,7 +64,7 @@
+                     <p id="badCertTechnicalInfo">
+                         <label>Someone could be trying to impersonate the site and you should not continue.</label>
+ 
+-                        <label>Websites prove their identity via certificates. Wolvic does not trust <b>%url%</b> because its certificate issuer is unknown, the certificate is self-signed, or the server is not sending the correct intermediate certificates.</label>
++                        <label>Websites prove their identity via certificates. Cue does not trust <b>%url%</b> because its certificate issuer is unknown, the certificate is self-signed, or the server is not sending the correct intermediate certificates.</label>
+                     </p>
+                     <div id="advancedPanelButtonContainer" class="button-container">
+                         <button id="advancedPanelReturnButton" onClick="window.history.back()" class="button">Go Back (Recommended)</button>
+diff --git a/app/src/main/res/values-da/strings.xml b/app/src/main/res/values-da/strings.xml
+index 5876a7a..29c121f 100644
+--- a/app/src/main/res/values-da/strings.xml
++++ b/app/src/main/res/values-da/strings.xml
+@@ -1716,7 +1716,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="controller_options_handtracking">Håndsporing</string>
+     <string name="search_engine_error_name_too_long">Navnet må højst være 50 tegn</string>
+     <string name="display_options_open_tabs_in_background">Åbn nye faner i baggrunden</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Ny fane</string>
+     <string name="url_new_tab_title">Ny fane</string>
+     <string name="custom_search_engines_manage">Brugerdefinerede søgemaskiner</string>
+diff --git a/app/src/main/res/values-es-rES/strings.xml b/app/src/main/res/values-es-rES/strings.xml
+index a5b841d..d682c58 100644
+--- a/app/src/main/res/values-es-rES/strings.xml
++++ b/app/src/main/res/values-es-rES/strings.xml
+@@ -1718,7 +1718,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="settings_language_ukrainian">Ucraniano</string>
+     <string name="disable_hand_tracking_dialog_body">El seguimiento de manos está desactivado temporalmente. Se reactivará automáticamente en el próximo inicio. Esta opción no es persistente para evitar problemas cuando los controladores no estén disponibles.</string>
+     <string name="display_options_open_tabs_in_background">Abrir nuevas pestañas en segundo plano</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Nueva pestaña</string>
+     <string name="developer_options_homepage_other">Otro</string>
+     <string name="new_tab">Nueva pestaña</string>
+diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
+index 9726a63..bf23fbb 100644
+--- a/app/src/main/res/values-fr/strings.xml
++++ b/app/src/main/res/values-fr/strings.xml
+@@ -1712,7 +1712,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="close_tab">Fermer l’onglet</string>
+     <string name="settings_language_ukrainian">Ukrainien</string>
+     <string name="display_options_open_tabs_in_background">Ouvrir les nouveaux onglets en arrière-plan</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Nouvel onglet</string>
+     <string name="developer_options_homepage_other">Autre</string>
+     <string name="url_new_tab_title">Nouvel onglet</string>
+diff --git a/app/src/main/res/values-gl/strings.xml b/app/src/main/res/values-gl/strings.xml
+index 1e8c5a7..ba4be5d 100644
+--- a/app/src/main/res/values-gl/strings.xml
++++ b/app/src/main/res/values-gl/strings.xml
+@@ -698,7 +698,7 @@
+     <string name="close_tab">Pechar pestana</string>
+     <string name="settings_language_ukrainian">Ucraíno</string>
+     <string name="display_options_open_tabs_in_background">Abrir novas pestanas en segundo plano</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Nova pestana</string>
+     <string name="developer_options_homepage_other">Outra</string>
+     <string name="url_new_tab_title">Nova pestana</string>
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index f52e4d0..dcad4f4 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -1627,11 +1627,11 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="settings_language_portuguese">ポルトガル語</string>
+     <string name="security_options_permission_fine_location_warning">Cueはおおよその位置情報のアクセスに限られています。この設定はシステム設定で変更できます。</string>
+     <string name="deprecated_version_dialog_title">サポート期間終了間近</string>
+-    <string name="deprecated_version_dialog_body">現在「App Lab」開発版のWolvicをご利用されています。2023年10月の終わりまでに廃止される予定です。
++    <string name="deprecated_version_dialog_body">現在「App Lab」開発版のCueをご利用されています。2023年10月の終わりまでに廃止される予定です。
+ \n
+-\nMeta Quest Storeから最新版のWolvicをインストールしてください。
++\nMeta Quest Storeから最新版のCueをインストールしてください。
+ \n
+-\n重要：Mozilla Syncを利用していない場合、最新版のWolvicにブックマークとタブは同期されません。</string>
++\n重要：Mozilla Syncを利用していない場合、最新版のCueにブックマークとタブは同期されません。</string>
+     <string name="voice_service_huawei_asr">Huawei Automatic Speech Recognition</string>
+     <string name="deprecated_version_dialog_info_button">詳細情報…</string>
+     <string name="deprecated_version_dialog_store_button">インストール…</string>
+@@ -1737,7 +1737,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="search_engine_error_name_required">名前は必須です</string>
+     <string name="search_engine_error_name_too_long">名前は 50 文字以内にしてください</string>
+     <string name="display_options_open_tabs_in_background">新しいタブをバックグラウンドで開く</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">新しいタブ</string>
+     <string name="developer_options_homepage_other">その他</string>
+     <string name="close_button">閉じる</string>
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index 56110c8..d60be57 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -1625,12 +1625,12 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="web_apps_dialog_install">설치</string>
+     <string name="hamburger_menu_toggle_passthrough">패스스루</string>
+     <string name="deprecated_version_dialog_title">지원이 곧 종료됨</string>
+-    <string name="security_options_permission_fine_location_warning">울빅은 당신의 대략적인 위치만 알 수 있습니다. 이는 시스템 설정에서 변경할 수 있습니다.</string>
+-    <string name="deprecated_version_dialog_body">이 울빅의 \"App Lab\" 버전은 2023년 10월 말에 삭제 될 예정입니다.
++    <string name="security_options_permission_fine_location_warning">Cue는 당신의 대략적인 위치만 알 수 있습니다. 이는 시스템 설정에서 변경할 수 있습니다.</string>
++    <string name="deprecated_version_dialog_body">이 Cue의 \"App Lab\" 버전은 2023년 10월 말에 삭제 될 예정입니다.
+ \n
+-\n메타 퀘스트 스토어에서 가장 최신 버전의 울빅을 설치하세요.
++\n메타 퀘스트 스토어에서 가장 최신 버전의 Cue를 설치하세요.
+ \n
+-\n중요: 동기화를 사용하지 않는한, 새로운 울빅 앱은 당신의 북마크와 탭을 갖고 있지 않습니다.</string>
++\n중요: 동기화를 사용하지 않는한, 새로운 Cue 앱은 당신의 북마크와 탭을 갖고 있지 않습니다.</string>
+     <string name="upload_list_empty">업로드 할 수 있는 파일이 없습니다</string>
+     <string name="deprecated_version_dialog_info_button">자세히 알아보기…</string>
+     <string name="deprecated_version_dialog_store_button">설치…</string>
+@@ -1728,7 +1728,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="display_options_open_tabs_in_background">새 탭을 백그라운드에서 열기</string>
+     <string name="settings_window_size">기본 윈도우 크기</string>
+     <string name="window_size_preset">%1$d×%2$d</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">새 탭</string>
+     <string name="developer_options_homepage_other">기타</string>
+     <string name="controller_options_handtracking">손 추적</string>
+diff --git a/app/src/main/res/values-pt-rBR/strings.xml b/app/src/main/res/values-pt-rBR/strings.xml
+index a4150ac..8e26deb 100644
+--- a/app/src/main/res/values-pt-rBR/strings.xml
++++ b/app/src/main/res/values-pt-rBR/strings.xml
+@@ -717,7 +717,7 @@
+     <string name="display_options_open_tabs_in_background">Abra novas abas em background</string>
+     <string name="settings_window_size">Tamanho padrão da janela</string>
+     <string name="window_size_preset">%1$d×%2$d</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Nova guia</string>
+     <string name="developer_options_homepage_other">Outros</string>
+     <string name="close_button">Fechar</string>
+diff --git a/app/src/main/res/values-pt/strings.xml b/app/src/main/res/values-pt/strings.xml
+index f03722d..571cea3 100644
+--- a/app/src/main/res/values-pt/strings.xml
++++ b/app/src/main/res/values-pt/strings.xml
+@@ -695,7 +695,7 @@
+     <string name="download_addon_install_blocked_permissions_body">Permita as permissões de armazenamento em Opções de privacidade para continuar.</string>
+     <string name="settings_language_ukrainian">Ucraniano</string>
+     <string name="display_options_open_tabs_in_background">Abrir novos separadores em segundo plano</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Novo separador</string>
+     <string name="developer_options_homepage_other">Outro</string>
+     <string name="new_tab">Novo separador</string>
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index b1e6651..87a8c38 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -1721,7 +1721,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="search_engine_error_url_host">URL должен иметь корректное имя сервера</string>
+     <string name="settings_language_ukrainian">Украинский</string>
+     <string name="display_options_open_tabs_in_background">Открывать новые вкладки на заднем плане</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Новая вкладка</string>
+     <string name="developer_options_homepage_other">Другое</string>
+     <string name="close_button">Закрыть</string>
+diff --git a/app/src/main/res/values-sv-rSE/strings.xml b/app/src/main/res/values-sv-rSE/strings.xml
+index 00f1b8c..8f6d0a1 100644
+--- a/app/src/main/res/values-sv-rSE/strings.xml
++++ b/app/src/main/res/values-sv-rSE/strings.xml
+@@ -1713,7 +1713,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="close_tab">Stäng flik</string>
+     <string name="settings_language_ukrainian">Ukrainska</string>
+     <string name="display_options_open_tabs_in_background">Öppna nya flikar i bakgrunden</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Ny flik</string>
+     <string name="developer_options_homepage_other">Andra</string>
+     <string name="url_new_tab_title">Ny flik</string>
+diff --git a/app/src/main/res/values-ta/strings.xml b/app/src/main/res/values-ta/strings.xml
+index 0ad53b4..5313c12 100644
+--- a/app/src/main/res/values-ta/strings.xml
++++ b/app/src/main/res/values-ta/strings.xml
+@@ -104,7 +104,7 @@
+     <string name="security_options_permission_camera">கேமரா</string>
+     <string name="security_options_permission_microphone">ஒலிவாங்கி</string>
+     <string name="security_options_permission_location">இடம்</string>
+-    <string name="security_options_permission_fine_location_warning">வோல்விக் உங்கள் தோராயமான இருப்பிடத்தை மட்டுமே பெற முடியும். கணினி அமைப்புகளில் இதை மாற்றலாம்.</string>
++    <string name="security_options_permission_fine_location_warning">Cue உங்கள் தோராயமான இருப்பிடத்தை மட்டுமே பெற முடியும். கணினி அமைப்புகளில் இதை மாற்றலாம்.</string>
+     <string name="security_options_permission_notifications">அறிவிப்புகள்</string>
+     <string name="security_options_permission_storage">சேமிப்பு</string>
+     <string name="security_options_permission_camera_and_microphone">கேமரா மற்றும் மைக்ரோஃபோன்</string>
+@@ -507,7 +507,7 @@
+     <string name="whats_new_button_sign_in">விடுபதிகை</string>
+     <string name="whats_new_button_start_browsing">உலாவலைத் தொடங்குங்கள்</string>
+     <string name="deprecated_version_dialog_title">உதவி விரைவில் முடிவடையும்</string>
+-    <string name="deprecated_version_dialog_body">வோல்விக்கின் இந்த \"பயன்பாட்டு ஆய்வகம்\" பதிப்பு அக்டோபர் 2023 இறுதிக்குள் அகற்றப்படும்.\n\n மேவு குவெச்ட் ச்டோரிலிருந்து வோல்விக் அண்மைக் கால பதிப்பை நிறுவவும்.\n\n முக்கியமானது: நீங்கள் ஒத்திசைவைப் பயன்படுத்தாவிட்டால், புதிய வோல்விக் பயன்பாட்டில் உங்கள் புக்மார்க்குகள் மற்றும் தாவல்கள் இருக்காது.</string>
++    <string name="deprecated_version_dialog_body">Cue-இன் இந்த \"பயன்பாட்டு ஆய்வகம்\" பதிப்பு அக்டோபர் 2023 இறுதிக்குள் அகற்றப்படும்.\n\n மேவு குவெச்ட் ச்டோரிலிருந்து Cue அண்மைக் கால பதிப்பை நிறுவவும்.\n\n முக்கியமானது: நீங்கள் ஒத்திசைவைப் பயன்படுத்தாவிட்டால், புதிய Cue பயன்பாட்டில் உங்கள் புக்மார்க்குகள் மற்றும் தாவல்கள் இருக்காது.</string>
+     <string name="deprecated_version_dialog_info_button">மேலும் அறிக…</string>
+     <string name="deprecated_version_dialog_store_button">நிறுவு…</string>
+     <string name="slow_script_dialog_title">மெதுவான ச்கிரிப்ட்</string>
+@@ -585,7 +585,7 @@
+     <string name="external_open_uri_error_no_activity_body">%1$s ஐ கையாள எந்த பயன்பாடும் கிடைக்கவில்லை</string>
+     <string name="external_open_uri_error_security_exception_body">பாதுகாப்பு எக்ச்செப்சன் %1$s க்கான நோக்கத்தைத் தொடங்கும்போது</string>
+     <string name="rCN_first_launch_title">பயனர் ஒப்பந்தம் மற்றும் தனியுரிமைக் கொள்கை அறிவிப்பு</string>
+-    <string name="rCN_first_launch_body">“வோல்விக்” க்கு வருக!\n\n “வோல்விக்” பதிவு செய்வதற்கும் பயன்படுத்துவதற்கும் நீங்கள் பயனர் ஒப்பந்தம் மற்றும் தனியுரிமைக் கொள்கையை ஒப்புக் கொள்ள வேண்டும், இல்லையெனில் நாங்கள் உங்களுக்கு சேவைகளை வழங்க முடியாது. தயவுசெய்து ஆவணங்களை கவனமாகப் படித்து, தொடர “ஒப்புக்கொள்” என்பதைக் சொடுக்கு செய்க. நீங்கள் “உடன்படவில்லை” என்பதைக் சொடுக்கு செய்தால், நீங்கள் தொடர்ந்து “வோல்விக்” ஐப் பயன்படுத்த முடியாது.\n\n முழுமையான பயனர் ஒப்பந்தம் மற்றும் தனியுரிமைக் கொள்கையை நீங்கள் படிக்கலாம்.</string>
++    <string name="rCN_first_launch_body">“Cue” க்கு வருக!\n\n “Cue” பதிவு செய்வதற்கும் பயன்படுத்துவதற்கும் நீங்கள் பயனர் ஒப்பந்தம் மற்றும் தனியுரிமைக் கொள்கையை ஒப்புக் கொள்ள வேண்டும், இல்லையெனில் நாங்கள் உங்களுக்கு சேவைகளை வழங்க முடியாது. தயவுசெய்து ஆவணங்களை கவனமாகப் படித்து, தொடர “ஒப்புக்கொள்” என்பதைக் சொடுக்கு செய்க. நீங்கள் “உடன்படவில்லை” என்பதைக் சொடுக்கு செய்தால், நீங்கள் தொடர்ந்து “Cue” ஐப் பயன்படுத்த முடியாது.\n\n முழுமையான பயனர் ஒப்பந்தம் மற்றும் தனியுரிமைக் கொள்கையை நீங்கள் படிக்கலாம்.</string>
+     <string name="rCN_first_launch_clickable_terms_text">பயனர் ஒப்பந்தம்</string>
+     <string name="rCN_first_launch_clickable_privacy_text">தனியுரிமைக் கொள்கை</string>
+     <string name="rCN_first_launch_agree">ஒப்புக்கொள்கிறேன்</string>
+@@ -596,9 +596,9 @@
+     <string name="hvr_connect_glass_message">இந்த பயன்பாட்டைப் பயன்படுத்த உங்கள் அவாய் வி.ஆர் கண்ணாடியை இணைக்கவும்</string>
+     <string name="hvr_enter_vr">Vr ஐ உள்ளிடவும்</string>
+     <string name="privacy_dialog_title">தனியுரிமை</string>
+-    <string name="privacy_dialog_message">உங்கள் தனியுரிமை எங்களுக்கு முக்கியமானது. உலாவியை இயக்க, தயவுசெய்து எங்கள் பணி விதிமுறைகள் மற்றும் தனியுரிமைக் கொள்கையை ஏற்றுக்கொள்ளுங்கள். வோல்விக் பயன்படுத்தியதற்கு நன்றி!</string>
++    <string name="privacy_dialog_message">உங்கள் தனியுரிமை எங்களுக்கு முக்கியமானது. உலாவியை இயக்க, தயவுசெய்து எங்கள் பணி விதிமுறைகள் மற்றும் தனியுரிமைக் கொள்கையை ஏற்றுக்கொள்ளுங்கள். Cue பயன்படுத்தியதற்கு நன்றி!</string>
+     <string name="privacy_dialog_agree">ஒப்புக்கொள்கிறேன்</string>
+-    <string name="privacy_dialog_disagree">வோல்விக் மூடு</string>
++    <string name="privacy_dialog_disagree">Cue மூடு</string>
+     <string name="voice_service_huawei_asr">அவாய் தானியங்கி பேச்சு ஏற்பு</string>
+     <string name="permissions_dialog_remember_choice">இந்த முடிவை நினைவில் கொள்க</string>
+     <string name="keyboardview_keycode_delete">அழி</string>
+@@ -606,8 +606,8 @@
+     <string name="keyboardview_keycode_shift">உயர்த்து</string>
+     <string name="keyboardview_keycode_enter">உள்ளிடவும்</string>
+     <string name="tray_wifi_unavailable_ssid">SSID கிடைக்கவில்லை</string>
+-    <string name="phone_ui_set3dmode_alert_dialog_description">3D பயன்முறைக்கு மாறுவதில் தோல்வி. கண்ணாடிகளை அவிழ்த்து அவற்றை மீண்டும் சொருகவும், வோல்விக் மறுதொடக்கம் செய்யவும் முயற்சிக்கவும்.</string>
+-    <string name="phone_ui_usb_alert_dialog_description">யூ.எச்.பி அனுமதிகளைப் பெறுவதில் தோல்வி. கண்ணாடிகளை அவிழ்த்து அவற்றை மீண்டும் சொருகவும், வோல்விக் மறுதொடக்கம் செய்யவும் முயற்சிக்கவும்.</string>
++    <string name="phone_ui_set3dmode_alert_dialog_description">3D பயன்முறைக்கு மாறுவதில் தோல்வி. கண்ணாடிகளை அவிழ்த்து அவற்றை மீண்டும் சொருகவும், Cue மறுதொடக்கம் செய்யவும் முயற்சிக்கவும்.</string>
++    <string name="phone_ui_usb_alert_dialog_description">யூ.எச்.பி அனுமதிகளைப் பெறுவதில் தோல்வி. கண்ணாடிகளை அவிழ்த்து அவற்றை மீண்டும் சொருகவும், Cue மறுதொடக்கம் செய்யவும் முயற்சிக்கவும்.</string>
+     <string name="vision_glass_realign_dialog_explanation">கட்டுப்படுத்தியை அமைக்க, தயவுசெய்து உங்கள் தொலைபேசியை நேராக முன்னால் சுட்டிக்காட்டி பொத்தானைத் தட்டவும்.</string>
+     <string name="eye_tracking_permission_message">வலையை உலாவுவதற்கான கண் கண்காணிப்பை செயல்படுத்துவது குறிப்பிடத்தக்க தனியுரிமை அபாயங்களை ஏற்படுத்துகிறது. இந்த தொழில்நுட்பம் ஒரு வலைப்பக்கத்தின் குறிப்பிட்ட பகுதிகளை ஒரு பயனர் எங்கு, எவ்வளவு காலம் பார்க்கிறார் என்பதைப் பிடிக்கிறது, அவற்றின் ஆர்வங்கள் மற்றும் உணர்ச்சிபூர்வமான எதிர்வினைகள் பற்றிய நெருக்கமான விவரங்களை வெளிப்படுத்துகிறது. விளம்பரதாரர்கள் மற்றும் மூன்றாம் தரப்பினர் இந்தத் தரவை ஊடுருவும் சந்தைப்படுத்தல் மற்றும் விவரக்குறிப்புக்காக சுரண்டலாம். மேலும், கண் இயக்க முறைகள் மருத்துவ நிலைமைகள், அறிவாற்றல் நிலைகள் அல்லது தனிப்பட்ட பழக்கம் போன்ற முக்கியமான தகவல்களை ஊகிக்கக்கூடும். எனவே, வலைப்பக்கங்களுக்கு கண் கண்காணிப்பு தகவல்களை அணுகுவதற்கு முன் தனியுரிமை தாக்கங்களைக் கருத்தில் கொள்வது முதன்மை.</string>
+     <string name="move_tooltip">நகர்த்தவும்</string>
+diff --git a/app/src/main/res/values-uk/strings.xml b/app/src/main/res/values-uk/strings.xml
+index efe36e5..586f796 100644
+--- a/app/src/main/res/values-uk/strings.xml
++++ b/app/src/main/res/values-uk/strings.xml
+@@ -700,7 +700,7 @@
+     <string name="download_addon_install_blocked_permissions_body">Для продовження увімкніть дозволи на зберігання в Параметрах конфіденційності.</string>
+     <string name="settings_language_ukrainian">Українська</string>
+     <string name="display_options_open_tabs_in_background">Відкривати нові вкладки у фоновому режимі</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">Нова вкладка</string>
+     <string name="developer_options_homepage_other">Інша</string>
+     <string name="url_new_tab_title">Нова вкладка</string>
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 40664ec..464e76c 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -1647,7 +1647,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="hvr_enter_vr">进入VR</string>
+     <!-- This strings are displayed in the privacy dialog on first launch. -->
+     <string name="privacy_dialog_title">隐私</string>
+-    <string name="privacy_dialog_message">您的隐私很重要。在运行浏览器前，请先同意我们的用户协议与隐私政策。感谢使用Wolvic！</string>
++    <string name="privacy_dialog_message">您的隐私很重要。在运行浏览器前，请先同意我们的用户协议与隐私政策。感谢使用Cue！</string>
+     <string name="privacy_dialog_agree">同意</string>
+     <string name="privacy_dialog_disagree">不同意</string>
+     <!-- These strings are the content of the Terms of Service. -->
+@@ -1698,7 +1698,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="hamburger_menu_toggle_passthrough">通过</string>
+     <string name="deprecated_version_dialog_body">Cue 的“App Lab”版本将于2023年10月底删除。
+ \n
+-\n请安装 Meta Quest 商店的Wolvic最新版本。
++\n请安装 Meta Quest 商店的Cue最新版本。
+ \n
+ \n重要提示：除非您用同步，新版 Cue应用不会有你的书签和标签页。</string>
+     <string name="deprecated_version_dialog_title">支持即将结束</string>
+@@ -1766,7 +1766,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="display_options_open_tabs_in_background">在后台打开新标签页</string>
+     <string name="settings_window_size">默认窗口大小</string>
+     <string name="window_size_preset">%1$d×%2$d</string>
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+     <string name="developer_options_homepage_new_tab">新标签</string>
+     <string name="developer_options_homepage_other">其他</string>
+     <string name="controller_options_handtracking">手势追踪</string>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index ff6e697..cd0cad1 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -2206,7 +2206,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+     <string name="web_apps_dialog_cancel">取消</string>
+     <string name="web_apps_saved_notification">新增了網頁應用程式！</string>
+     <string name="download_addon_install">安裝插件</string>
+-    <string name="privacy_dialog_disagree">關閉Wolvic</string>
++    <string name="privacy_dialog_disagree">關閉Cue</string>
+     <string name="voice_service_vosk">Vosk（離線）</string>
+     <string name="web_apps_dialog_title_parameter">安裝 %1$s</string>
+     <string name="deprecated_version_dialog_info_button">了解更多…</string>
+@@ -2267,7 +2267,7 @@ the Select` button. When clicked it closes all the previously selected tabs -->
+ \n註冊和使用「Cue」需要您同意《使用者協議》和《隱私權政策》，否則我們無法為您提供服務。請仔細閱讀文件並點擊「同意」繼續。如果您點擊“不同意”，您將無法繼續使用“Cue”。
+ \n
+ \n您可以閱讀完整的使用者協議和隱私權政策。</string>
+-    <string name="privacy_dialog_message">你的隱私對我們很重要。為了運行瀏覽器，請接受我們的服務條款和隱私權政策。感謝您使用Wolvic！</string>
++    <string name="privacy_dialog_message">你的隱私對我們很重要。為了運行瀏覽器，請接受我們的服務條款和隱私權政策。感謝您使用Cue！</string>
+     <string name="voice_service_huawei_asr">華為自動語音識別</string>
+     <string name="tray_status_phone">電話: %1$s</string>
+     <string name="permission_microphone_rationale">進行語音搜尋和文字輸入需要使用麥克風的權限。</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index c0ebf79..5f60645 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -722,7 +722,7 @@
+     <string name="window_size_preset">%1$d×%2$d</string>
+ 
+     <!-- This string is used to label the homepage radio button that sets the homepage to be Cue homepage. -->
+-    <string name="developer_options_homepage_wolvic">wolvic.com</string>
++    <string name="developer_options_homepage_wolvic">google.com</string>
+ 
+     <!-- This string is used to label the homepage radio button that sets the homepage to be the New Tab page. -->
+     <string name="developer_options_homepage_new_tab">New Tab</string>
+@@ -2699,13 +2699,13 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+ 
+     <string name="privacy_policy_title">Cue for Quest privacy</string>
+     <string name="privacy_policy_subtitle_1">Who makes Cue</string>
+-    <string name="privacy_policy_section_1">Cue for Quest is made by Nathaniel School of Music from Cue, the open-source browser by Igalia, under the Mozilla Public License 2.0. Cue has no Cue account, no advertising and no analytics, and it does not send your browsing to Nathaniel School of Music or to Igalia.</string>
++    <string name="privacy_policy_section_1">Cue for Quest is made by Nathaniel School of Music. It is built on Wolvic by Igalia, an open-source browser under the Mozilla Public License 2.0. Cue has no Cue account, no advertising and no analytics, and it does not send your browsing to Nathaniel School of Music or to Igalia.</string>
+     <string name="privacy_policy_subtitle_2">What leaves the headset</string>
+     <string name="privacy_policy_section_2">\n\t\u2022 The websites you open, and anything you type into them.\n\t\u2022 Searches go straight to Google.\n\t\u2022 Search suggestions go to Google while you type, in normal tabs only.\n\t\u2022 The list of VR experiences comes from igalia.github.io and heyvr.io, without cookies.\n\t\u2022 Voice typing sends your voice to the speech service named in Settings. It is off in Vanish.\n\t\u2022 Add-ons come from addons.mozilla.org when you browse them.\n\t\u2022 Bookmarks and history sync only if you sign in to a Mozilla account yourself.</string>
+     <string name="privacy_policy_subtitle_3">Vanish</string>
+     <string name="privacy_policy_section_3">Vanish keeps its pages, cookies, site storage and cache in memory. Closing the last Vanish tab ends the session and Cue forgets it. A crash or restart never brings it back. Cue does not record Vanish in history, suggestions, thumbnails, closed tabs or logs. Websites, your network, your VPN provider, Google when you search, and Meta\'s headset software can still see what they normally see. Vanish is privacy on this headset, not anonymity. Files you choose to download stay until you delete them.</string>
+     <string name="terms_service_title">Cue for Quest licence</string>
+-    <string name="terms_service_section_1">Cue for Quest is free and open-source software. Its source is at github.com/jasonzacmusic/cue, and it is built from Cue by Igalia under the Mozilla Public License 2.0, which lets you use, copy, change and share it. Cue is a trademark of Igalia. Cue is not made or endorsed by Igalia, Mozilla or Meta.</string>
++    <string name="terms_service_section_1">Cue for Quest is made by Nathaniel School of Music. It is free and open-source software, and its source is at github.com/jasonzacmusic/cue. It is built on Wolvic by Igalia, under the Mozilla Public License 2.0 (MPL-2.0), which lets you use, copy, change and share it. The licence is at mozilla.org/MPL/2.0. Wolvic is a trademark of Igalia. Cue is not made or endorsed by Igalia, Mozilla or Meta.</string>
+     <string name="terms_service_subtitle_2">Web services</string>
+     <string name="terms_service_section_2">Cue uses Google for search, and Mozilla and Igalia services only for the features named in Cue\'s privacy page. These services are provided as they are, without warranty.</string>
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueStartPageTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueStartPageTest.java
+new file mode 100644
+index 0000000..2466ed4
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/CueStartPageTest.java
+@@ -0,0 +1,180 @@
++package com.igalia.wolvic.ui;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.text.Layout;
++import android.view.ContextThemeWrapper;
++import android.view.LayoutInflater;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++import android.widget.HorizontalScrollView;
++import android.widget.TextView;
++
++import androidx.annotation.NonNull;
++import androidx.recyclerview.widget.RecyclerView;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.TestApplication;
++import com.igalia.wolvic.browser.SettingsStore;
++import com.igalia.wolvic.ui.views.CueCirclesDeckView;
++import com.igalia.wolvic.ui.views.NewTabView;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++import org.robolectric.annotation.GraphicsMode;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Cue: the New Tab page fits every width a window can have, and is drawn to app/build/cue-pictures.
++ * A window's native pages are laid out at its width in dp times the display's density, which is also
++ * what the page's own dp are multiplied by, so what fits does not depend on the density. It is
++ * checked at three densities all the same.
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = TestApplication.class, qualifiers = "xhdpi")
++@GraphicsMode(GraphicsMode.Mode.NATIVE)
++public class CueStartPageTest {
++
++    // Smallest a window can be dragged to, half scale, 0.7 scale, the presets, one straight ahead,
++    // cinema, and the largest. Down and up again, because the page stays while its window changes.
++    private static final int[] WINDOWS = {SettingsStore.WINDOW_WIDTH_DEFAULT, 400, 566, 669, 750, 810, 825, 900, 930,
++            SettingsStore.MAX_WINDOW_WIDTH_DEFAULT, 400, SettingsStore.WINDOW_WIDTH_DEFAULT};
++
++    private final Context mContext = new ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.FxR_Dark);
++
++    private int dp(float aDp) {
++        return Math.round(aDp * mContext.getResources().getDisplayMetrics().density);
++    }
++
++    private void fill(RecyclerView aList, int aItem, int aCount) {
++        aList.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
++            @NonNull
++            @Override
++            public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
++                return new RecyclerView.ViewHolder(LayoutInflater.from(mContext).inflate(aItem, parent, false)) {};
++            }
++
++            @Override
++            public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
++            }
++
++            @Override
++            public int getItemCount() {
++                return aCount;
++            }
++        });
++    }
++
++    private View page() {
++        View page = LayoutInflater.from(mContext).inflate(R.layout.new_tab, new FrameLayout(mContext), false);
++        ((FrameLayout) page.findViewById(R.id.cue_circles_container)).addView(new CueCirclesDeckView(mContext));
++        fill(page.findViewById(R.id.top_sites_list), R.layout.top_sites_item, 12);
++        fill(page.findViewById(R.id.experiences_list), R.layout.experience_item, 8);
++        page.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
++        return page;
++    }
++
++    private void lay(View aPage, int aWidth, int aHeight) {
++        aPage.measure(View.MeasureSpec.makeMeasureSpec(aWidth, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(aHeight, View.MeasureSpec.EXACTLY));
++        aPage.layout(0, 0, aWidth, aHeight);
++    }
++
++    /** What is cut off at the left or the right: past the window, or past the part of its parent that is drawn. */
++    private static List<String> cutOff(View aView, int aLeft, int aWindow, List<String> aFound) {
++        if (aView.getVisibility() != View.VISIBLE || aView.getWidth() == 0) return aFound;
++        if (aLeft < 0 || aLeft + aView.getWidth() > aWindow) {
++            aFound.add(aView.getClass().getSimpleName() + " " + aLeft + ".." + (aLeft + aView.getWidth()) + " of " + aWindow);
++        }
++        if (aView instanceof TextView && ((TextView) aView).getLayout() != null) {
++            Layout text = ((TextView) aView).getLayout();
++            CharSequence words = ((TextView) aView).getText();
++            for (int i = 0; i < text.getLineCount(); i++) {
++                if (text.getEllipsisCount(i) > 0 && !words.toString().contains("Type a link")) aFound.add("shortened: " + words);
++            }
++            if (text.getHeight() > aView.getHeight()) aFound.add("words taller than their box: " + words);
++        }
++        // The row of quick links is meant to be slid sideways.
++        if (!(aView instanceof ViewGroup) || aView instanceof HorizontalScrollView) return aFound;
++        ViewGroup group = (ViewGroup) aView;
++        for (int i = 0; i < group.getChildCount(); i++) {
++            View child = group.getChildAt(i);
++            if (child.getVisibility() == View.VISIBLE && child.getWidth() > 0
++                    && (child.getLeft() < group.getPaddingLeft() || child.getRight() > group.getWidth() - group.getPaddingRight())) {
++                aFound.add(child.getClass().getSimpleName() + " " + child.getLeft() + ".." + child.getRight()
++                        + " in a " + group.getClass().getSimpleName() + " of " + group.getWidth());
++            }
++            cutOff(child, aLeft + child.getLeft(), aWindow, aFound);
++        }
++        return aFound;
++    }
++
++    private void fitsEveryWindow() {
++        View page = page();
++        for (int width : WINDOWS) {
++            NewTabView.fitLists(page.findViewById(R.id.top_sites_list), page.findViewById(R.id.experiences_list), dp(width));
++            lay(page, dp(width), dp(1400));
++            assertEquals("a window " + width + " dp wide", new ArrayList<String>(), cutOff(page, 0, dp(width), new ArrayList<>()));
++        }
++    }
++
++    @Test
++    @Config(qualifiers = "mdpi")
++    public void fitsAtDensity1() {
++        fitsEveryWindow();
++    }
++
++    @Test
++    @Config(qualifiers = "hdpi")
++    public void fitsAtDensity1AndAHalf() {
++        fitsEveryWindow();
++    }
++
++    @Test
++    public void fitsAtDensity2() {
++        fitsEveryWindow();
++    }
++
++    /** The check itself finds the fault 0.7.0 had: a card 860 dp wide in the middle of a window of 800. */
++    @Test
++    public void theCheckFindsTheOldCard() {
++        CueCirclesDeckView deck = new CueCirclesDeckView(mContext);
++        android.widget.LinearLayout old = new android.widget.LinearLayout(mContext);
++        old.setOrientation(android.widget.LinearLayout.VERTICAL);
++        old.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
++        old.setPadding(deck.getPaddingLeft(), 0, deck.getPaddingRight(), 0);
++        old.addView(new View(mContext), new android.widget.LinearLayout.LayoutParams(dp(860), dp(100)));
++        lay(old, dp(SettingsStore.WINDOW_WIDTH_DEFAULT), dp(200));
++        assertEquals(dp(-30), old.getChildAt(0).getLeft());
++        assertFalse(cutOff(old, 0, dp(SettingsStore.WINDOW_WIDTH_DEFAULT), new ArrayList<>()).isEmpty());
++    }
++
++    @Test
++    public void drawn() throws Exception {
++        File folder = new File("build/cue-pictures");
++        assertTrue(folder.isDirectory() || folder.mkdirs());
++        for (int width : new int[]{SettingsStore.WINDOW_WIDTH_DEFAULT, 566, 400, SettingsStore.MAX_WINDOW_WIDTH_DEFAULT}) {
++            View page = page();
++            NewTabView.fitLists(page.findViewById(R.id.top_sites_list), page.findViewById(R.id.experiences_list), dp(width));
++            lay(page, dp(width), dp(900));
++            Bitmap picture = Bitmap.createBitmap(dp(width), dp(900), Bitmap.Config.ARGB_8888);
++            page.draw(new Canvas(picture));
++            try (FileOutputStream out = new FileOutputStream(new File(folder, "start-page-" + width + ".png"))) {
++                assertTrue(picture.compress(Bitmap.CompressFormat.PNG, 100, out));
++            }
++        }
++    }
++}
+-- 
+2.50.1 (Apple Git-155)
+

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests of Cue's own rules on a computer, against the app's real source (Wolvic with Cue's patches).
 #   quest/test/run.sh <folder with the patched Wolvic source>
-# Needs a JDK (JAVA_HOME, or java on the path) and clang++. No Android, no headset.
+# Needs a JDK (JAVA_HOME, or java on the path), clang++ and python3. No Android, no headset.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 app="$(cd "$1" && pwd)/app/src"
@@ -9,6 +9,7 @@ java="$app/common/shared/com/igalia/wolvic"
 bin="${JAVA_HOME:+$JAVA_HOME/bin/}"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
+python3 "$here/wording.py" "$app/../.."
 clang++ -std=c++17 -Wall -Werror -I "$app/main/cpp" "$here/cue_press_test.cpp" -o "$out/press"
 "$out/press"
 "${bin}javac" -d "$out/java" -sourcepath "$here/stubs" \
