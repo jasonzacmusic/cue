@@ -7,7 +7,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  app/build.gradle                              |    2 +-
  .../com/igalia/wolvic/FinalizerRunnable.java  |   14 +-
  .../com/igalia/wolvic/VRBrowserActivity.java  |  674 ++++++++++-
- .../wolvic/browser/CueCinemaPlayer.java       |  166 ++-
+ .../wolvic/browser/CueCinemaPlayer.java       |  173 ++-
  .../wolvic/browser/extensions/CueShield.kt    |   19 +-
  .../wolvic/ui/viewmodel/WindowViewModel.java  |    2 +-
  .../wolvic/ui/views/CueCinemaBarView.java     |  537 +++++++++
@@ -40,7 +40,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
  .../igalia/wolvic/ui/CueVrLibraryTest.java    |  815 +++++++++++++
- 36 files changed, 5644 insertions(+), 90 deletions(-)
+ 36 files changed, 5649 insertions(+), 92 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
@@ -967,7 +967,7 @@ index fdc6193..ecdde5f 100644
      @Override
      public void showVRVideo(final int aWindowHandle, final @VideoProjectionMenuWidget.VideoProjectionFlags int aVideoProjection) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
-index 0d46e5c..dc0579b 100644
+index 0d46e5c..e91dafb 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
 +++ b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
 @@ -10,21 +10,26 @@ import android.view.Surface;
@@ -1118,7 +1118,7 @@ index 0d46e5c..dc0579b 100644
          } else {
              player.setMediaItem(media.build(), position);
          }
-@@ -135,9 +190,96 @@ public final class CueCinemaPlayer {
+@@ -135,18 +190,108 @@ public final class CueCinemaPlayer {
          player.play();
      }
  
@@ -1217,6 +1217,20 @@ index 0d46e5c..dc0579b 100644
      }
  
      public void close() {
+         if (closed) return;
+         closed = true;
+-        client.dispatcher().cancelAll();
++        // Closing a secure connection writes a goodbye to it, and Android ends an app that uses the network on this thread.
++        java.util.concurrent.ExecutorService away = java.util.concurrent.Executors.newSingleThreadExecutor();
++        away.execute(() -> client.dispatcher().cancelAll());
+         player.clearVideoSurface(surface);
+         player.release();
+-        client.connectionPool().evictAll();
++        away.execute(() -> client.connectionPool().evictAll());
++        away.shutdown();
+         surface.release();
+     }
+ }
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
 index 98c5438..9d444bc 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt

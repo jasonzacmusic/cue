@@ -28,7 +28,7 @@ const args = process.argv.slice(2);
 const option = (name, or) => { const i = args.indexOf(`--${name}`); if (i < 0) return or; const [, value] = args.splice(i, 2); return value; };
 const flag = (name) => { const i = args.indexOf(`--${name}`); if (i >= 0) args.splice(i, 1); return i >= 0; };
 const PACKAGE = option('package', 'com.nathanielschool.cue.quest.audit');
-const FILM = option('film', 'https://raw.githubusercontent.com/jasonzacmusic/cue/claude/cue-quest-vr-library/quest/test/media/Cue_gate_180_LR.mp4');
+const FILM = option('film', 'https://cdn.jsdelivr.net/gh/jasonzacmusic/cue@c6175e596fcddb903e8acbecb65fdd8b5fd4fc46/quest/test/media/Cue_gate_180_LR.mp4');
 const EMULATOR = flag('emulator');
 const PORT = 8098;
 const ADB = process.env.ADB || path.join(process.env.ANDROID_HOME || path.join(os.homedir(), 'Library/Android/sdk'), 'platform-tools/adb');
