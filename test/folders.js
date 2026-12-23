@@ -64,7 +64,7 @@ module.exports = async (c) => {
   check('folder: a new tab is born in the folder you have open', born.identity === 'school', born.identity);
 
   // ---- the sidebar shows that folder's tabs, and only those
-  const rows = () => js(`[...document.querySelectorAll('#groups .tab')].length`);
+  const rows = () => js(`[...document.querySelectorAll('#groups .tab, #ts-row .ts')].length`); // passing tabs sit in the strip
   const schoolTabs = c.tabs.filter((t) => t.identity === 'school' && t.space === c.store.data.space).length;
   const inSchool = await rows();
   check('folder: the sidebar shows the tabs in it, and only those', inSchool === schoolTabs && schoolTabs > 1, { shown: inSchool, inFolder: schoolTabs, allTabs: c.tabs.length });

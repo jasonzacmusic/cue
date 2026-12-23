@@ -21,7 +21,7 @@ function where(url, savedUrl) {
   if (!/^https?:$/.test(u.protocol)) return { level: 'wait', host: '', text: 'Opening the payment page' };
   const host = bare(u.hostname); const saved = hostOf(savedUrl);
   if (u.protocol === 'http:' && !LOCAL.test(host)) return { level: 'stop', host, text: `${host} is not encrypted. Do not type a card number here.` };
-  if (under(host, saved) || under(saved, host)) return { level: 'ok', host, text: `${host}, the site you saved. Encrypted.` };
+  if (under(host, saved) || under(saved, host)) return { level: 'ok', host, text: `${host}, the site you saved.${u.protocol === 'https:' ? ' Encrypted.' : ''}` };
   const company = Object.keys(PAYMENT_COMPANIES).find((h) => under(host, h));
   if (company) return { level: 'ok', host, text: `${host}, run by ${PAYMENT_COMPANIES[company]}. Encrypted.` };
   return { level: 'check', host, text: `You are on ${host} now, not ${saved}. Check that you expected this before you pay.` };

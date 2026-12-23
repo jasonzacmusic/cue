@@ -56,7 +56,8 @@ async function startAgentPort({ port, tokenFile, api }) {
   fs.chmodSync(tokenFile, 0o600); // the mode above only applies when the file is new
 
   const scopedTokens = new Map();
-  const SCOPED_TOOLS = new Set(['read', 'snapshot', 'screenshot', 'click', 'type', 'press', 'scroll', 'wait', 'navigate', 'back', 'problems']);
+  const SCOPED_TOOLS = new Set(['read', 'snapshot', 'screenshot', 'click', 'type', 'press', 'scroll', 'wait', 'navigate', 'back', 'problems', 'batch']);
+  const BATCHABLE = new Set(['open', 'navigate', 'back', 'read', 'snapshot', 'click', 'type', 'press', 'scroll', 'wait', 'eval']);
   const issueScopedToken = (tabId, { agentName = 'Tab Agent', ttlMs = 300000, onTool = null } = {}) => {
     const tok = crypto.randomBytes(24).toString('hex');
     const exp = Date.now() + ttlMs;
@@ -81,32 +82,112 @@ async function startAgentPort({ port, tokenFile, api }) {
   };
   // The same checks, then the tab is woken for the agent (wake() in main.js): drawn at its real
   // size outside the window's visible area, so a background page reads as it would on screen.
-  const needAwake = async (t, act, scope = null) => { const wc = need(t, act, scope); if (api.wake) await api.wake(t); return wc; };
+  const needAwake = async (t, act, scope = null) => { const wc = need(t, act, scope); track(wc); if (api.wake) await api.wake(t); return wc; };
+
+  // ---- knowing when a page is ready
+  // An agent used to wait for the whole page, adverts and trackers included. The words and the
+  // buttons are there long before that. So Cue follows each page's own events, and a page counts
+  // as ready when it has loaded, or when its document is built, has something on it, and has
+  // stopped changing. A page with little on it yet still waits for the load.
+  const pages = new WeakMap();
+  const track = (wc) => {
+    let st = pages.get(wc);
+    if (st) return st;
+    st = { pending: false, dom: false, still: false };
+    pages.set(wc, st);
+    wc.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument) { st.pending = false; st.dom = false; st.still = false; st.touched = false; } });
+    wc.on('dom-ready', () => { st.dom = true; });
+    return st;
+  };
+  // webContents.executeJavaScript waits for the full load by itself. A frame's own does not.
+  const run = (wc, code) => (wc.isLoadingMainFrame() && pages.get(wc)?.dom
+    ? Promise.race([wc.mainFrame.executeJavaScript(code, true), sleep(5000).then(() => { throw new Error('The page is still loading. Try again in a moment.'); })])
+    : wc.executeJavaScript(code, true));
+  const STILL = `new Promise((ok) => {
+    const b = document.body; if (!b) return ok(false);
+    let t; const enough = () => b.innerText.length > 200 || document.querySelectorAll('a[href],button,input').length > 4;
+    const end = (v) => { w.disconnect(); clearTimeout(t); clearTimeout(cap); ok(v); };
+    const again = () => { clearTimeout(t); t = setTimeout(() => end(enough()), 120); };
+    const w = new MutationObserver(again); w.observe(b, { subtree: true, childList: true, characterData: true });
+    const cap = setTimeout(() => end(enough()), 900); again();
+  })`;
+  const ready = async (wc, ms = 15000) => {
+    const st = track(wc); const end = Date.now() + ms;
+    while (Date.now() < end && !wc.isDestroyed()) {
+      if (!st.pending && !wc.isLoading()) return;
+      if (st.dom && !st.pending) {
+        if (st.still) return;
+        st.still = await Promise.race([wc.mainFrame.executeJavaScript(STILL).catch(() => false), sleep(1500).then(() => false)]);
+        if (st.still) return;
+      }
+      await sleep(25);
+    }
+  };
   const waitLoad = async (wc, ms = 15000) => {
     const end = Date.now() + ms;
-    while (wc.isLoading() && Date.now() < end) await sleep(100);
+    while (wc.isLoading() && Date.now() < end) await sleep(25);
+  };
+  // Before the first touch of a page that is still arriving, give its scripts a moment to be listening.
+  const listening = async (wc) => {
+    if (!wc.isLoading()) return;
+    await ready(wc); const st = track(wc);
+    if (!st.touched) { st.touched = true; await waitLoad(wc, 400); }
+  };
+  const go = async (wc, url) => {
+    const st = track(wc); st.pending = true; st.dom = false; st.still = false;
+    wc.loadURL(url).catch(() => {}).finally(() => { st.pending = false; });
+    await ready(wc);
+  };
+  // Do something, then wait for the page to answer: a change, a new page, or a third of a second.
+  const andSettle = async (wc, act) => {
+    const loading = wc.isLoadingMainFrame();
+    const observe = (code) => wc.executeJavaScriptInIsolatedWorld(1003, [{ code }]);
+    if (!loading) await observe(`(() => {
+      globalThis.settled = new Promise(resolve => {
+        const done = () => { watcher.disconnect(); clearTimeout(timer); resolve(true); };
+        const watcher = new MutationObserver(done);
+        watcher.observe(document.body || document.documentElement, {subtree:true,childList:true,characterData:true});
+        const timer = setTimeout(done, 300);
+      });
+    })()`);
+    await act();
+    let moved; const nav = new Promise((ok) => { moved = (e) => { if (e.isMainFrame) ok(); }; wc.on('did-start-navigation', moved); });
+    await Promise.race([nav, loading ? sleep(300) : observe('globalThis.settled').catch(() => {}), sleep(300)]);
+    if (!wc.isDestroyed()) { wc.removeListener('did-start-navigation', moved); await ready(wc, 8000); }
+  };
+  const page = (wc) => ({ url: wc.getURL(), title: wc.getTitle(), ...(wc.isLoading() ? { stillLoading: true } : {}) });
+  // Only the lines around a word, so a long page does not have to be read whole.
+  const around = (text, word) => {
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean); const want = String(word).toLowerCase(); const keep = new Set(); let hits = 0;
+    lines.forEach((l, i) => { if (l.toLowerCase().includes(want) && ++hits <= 20) for (let j = i - 2; j <= i + 2; j++) if (lines[j]) keep.add(j); });
+    let last = -1; const out = [];
+    for (const i of [...keep].sort((x, y) => x - y)) { if (last >= 0 && i > last + 1) out.push('…'); out.push(lines[i]); last = i; }
+    return out.join('\n');
   };
 
   const tools = {
     identities: async () => api.identities(),
     tabs: async () => api.list(),
     open: async (a) => {
-      const t = api.open(a);
-      await waitLoad(t.view.webContents);
-      return { id: t.id, title: t.view.webContents.getTitle(), url: t.view.webContents.getURL(), identity: t.identity };
+      const t = api.open(a); const wc = t.view.webContents;
+      const st = track(wc); if (wc.isLoading()) { st.dom = false; st.still = false; }
+      await ready(wc);
+      return { id: t.id, ...page(wc), identity: t.identity };
     },
-    navigate: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); await wc.loadURL(api.safeUrl(a.url)).catch(() => {}); await waitLoad(wc); return { url: wc.getURL(), title: wc.getTitle() }; },
-    back: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); await waitLoad(wc); return { url: wc.getURL() }; },
+    navigate: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); await go(wc, api.safeUrl(a.url)); return page(wc); },
+    back: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); if (wc.navigationHistory.canGoBack()) await andSettle(wc, () => wc.navigationHistory.goBack()); return { url: wc.getURL() }; },
     close: async (a) => { const t = api.get(a.id); need(t, true); api.close(t); return { closed: a.id }; },
     read: async (a, sc) => {
-      const t = api.get(a.id); const wc = await needAwake(t, false, sc); await waitLoad(wc);
-      const text = await wc.executeJavaScript('document.body ? document.body.innerText : ""', true);
+      const t = api.get(a.id); const wc = await needAwake(t, false, sc); await ready(wc);
+      let text = await run(wc, 'document.body ? document.body.innerText : ""');
+      if (a.find) text = around(text, a.find);
       const max = Math.min(Number(a.maxChars) || 20000, 200000);
-      return { id: t.id, title: wc.getTitle(), url: wc.getURL(), text: text.slice(0, max), truncated: text.length > max };
+      return { id: t.id, ...page(wc), text: text.slice(0, max), truncated: text.length > max };
     },
     snapshot: async (a, sc) => {
-      const t = api.get(a.id); const wc = await needAwake(t, false, sc); await waitLoad(wc);
-      const out = { url: wc.getURL(), title: wc.getTitle(), elements: await wc.executeJavaScript(SNAPSHOT_JS, true) };
+      const t = api.get(a.id); const wc = await needAwake(t, false, sc); await ready(wc);
+      const out = { ...page(wc), elements: await run(wc, SNAPSHOT_JS) };
+      if (a.find) { const want = String(a.find).toLowerCase(); out.elements = out.elements.filter((e) => `${e.label} ${e.type}`.toLowerCase().includes(want)); }
       // Where files can go (hidden boxes, iframes and shadow roots included), for cue_attach.
       if (!sc) try {
         const f = api.fileTargets ? await api.fileTargets(t) : null;
@@ -114,71 +195,90 @@ async function startAgentPort({ port, tokenFile, api }) {
       } catch {}
       return out;
     },
-    screenshot: async (a, sc) => { const t = api.get(a.id); need(t, false, sc); const img = await api.capture(t); if (!img) throw new Error('Could not take a picture of that tab yet. Try again in a moment.'); const out = a.width ? img.resize({ width: Number(a.width) }) : img; return { mime: 'image/png', base64: out.toPNG().toString('base64') }; },
+    screenshot: async (a, sc) => {
+      const t = api.get(a.id); const wc = await needAwake(t, false, sc); await ready(wc);
+      const shot = await api.shoot(t, { width: Number(a.width) || 1024, png: a.png === true });
+      if (!shot) throw new Error('Could not take a picture of that tab yet. Try again in a moment.');
+      return shot;
+    },
     click: async (a, sc) => {
       const t = api.get(a.id); const wc = await needAwake(t, true, sc);
-      const p = await wc.executeJavaScript(findJS({ ref: a.ref, selector: a.selector, text: a.text }), true);
+      await listening(wc);
+      const p = await run(wc, findJS({ ref: a.ref, selector: a.selector, text: a.text }));
       if (!p) throw new Error('Could not find that element. Call snapshot first and click by ref.');
-      // The target has already been scrolled into view. Wait for observable
-      // page work after input instead of sleeping unconditionally before it.
-      // Keep the existing grace period for asynchronous or unchanged pages.
-      const observe = code => wc.executeJavaScriptInIsolatedWorld(1003, [{code}]);
-      await observe(`(() => {
-        globalThis.settled = new Promise(resolve => {
-          const done = () => { watcher.disconnect(); clearTimeout(timer); resolve(true); };
-          const watcher = new MutationObserver(done);
-          watcher.observe(document.body || document.documentElement, {subtree:true,childList:true,characterData:true});
-          const timer = setTimeout(done, 300);
-        });
-      })()`);
       if (need(t,true,sc)!==wc) throw Error('Page changed. Take a new snapshot.');
-      wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
-      wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
-      wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
-      await Promise.race([observe('globalThis.settled').catch(()=>{}),sleep(300)]);
-      await waitLoad(wc, 8000);
+      await andSettle(wc, () => {
+        wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
+        wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+        wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+      });
       return { clicked: p.tag, url: wc.getURL() };
     },
     type: async (a, sc) => {
       const t = api.get(a.id); const wc = await needAwake(t, true, sc);
+      await listening(wc);
       const label = a.label ?? a.text; // the field's label, under either name
       if (a.ref || a.selector || label) {
-        const p = await wc.executeJavaScript(findJS({ ref: a.ref, selector: a.selector, text: label, focus: true }), true);
+        const p = await run(wc, findJS({ ref: a.ref, selector: a.selector, text: label, focus: true }));
         if (!p) throw new Error('Could not find that field.');
         wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
         wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
         // Round trip through the renderer to finish dispatching the focus events.
-        if (!await wc.executeJavaScript('document.hasFocus() || document.activeElement !== document.body')) await sleep(80);
+        if (!await run(wc, 'document.hasFocus() || document.activeElement !== document.body')) await sleep(80);
         if (need(t,true,sc)!==wc) throw Error('Page changed. Take a new snapshot.');
       }
-      if (a.clear) { await wc.executeJavaScript('document.execCommand("selectAll")', true); }
+      if (a.clear) { await run(wc, 'document.execCommand("selectAll")'); }
       await wc.insertText(String(a.value ?? a.textToType ?? ''));
-      if (a.submit) { wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); wc.sendInputEvent({ type: 'char', keyCode: '\r' }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' }); await sleep(300); await waitLoad(wc); }
+      if (a.submit) {
+        await andSettle(wc, () => { wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); wc.sendInputEvent({ type: 'char', keyCode: '\r' }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' }); });
+        await sleep(60); await ready(wc, 8000); // a page may tidy itself up just before it leaves
+      }
       return { typed: true, url: wc.getURL() };
     },
-    press: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); wc.sendInputEvent({ type: 'keyDown', keyCode: a.key }); wc.sendInputEvent({ type: 'keyUp', keyCode: a.key }); await sleep(150); return { pressed: a.key }; },
+    press: async (a, sc) => { const t = api.get(a.id); const wc = await needAwake(t, true, sc); await andSettle(wc, () => { wc.sendInputEvent({ type: 'keyDown', keyCode: a.key }); wc.sendInputEvent({ type: 'keyUp', keyCode: a.key }); }); return { pressed: a.key }; },
     scroll: async (a, sc) => { const t = api.get(a.id);
       // The person's own WhatsApp list stays where they left it (21-Dec-2026).
       if (t && /^https:\/\/web\.whatsapp\.com\//i.test(String(t.url || ''))) throw Error('Cue never scrolls WhatsApp: it is the tab the person is reading. Use cue_whatsapp, which reads chats without moving the list.');
-      const wc = await needAwake(t, false, sc); await wc.executeJavaScript(`window.scrollBy(0, ${Number(a.dy) || 600})`, true); return { ok: true }; },
+      const wc = await needAwake(t, false, sc); await run(wc, `window.scrollBy(0, ${Number(a.dy) || 600})`); return { ok: true }; },
     // Say so when the script is missing. String(undefined) is the word "undefined", which evaluates
     // to nothing and comes back as a perfectly innocent null - three calls in a row looked like the
     // page was empty when the real answer was that the caller had named the argument something else.
     eval: async (a) => {
       const t = api.get(a.id); const wc = await needAwake(t, true);
       if (typeof a.script !== 'string' || !a.script.trim()) return { error: 'eval needs "script": the JavaScript to run, as a string.' };
-      const r = await wc.executeJavaScript(a.script, true);
+      await ready(wc); const r = await run(wc, a.script);
       return { result: r === undefined ? null : r };
     },
     wait: async (a, sc) => {
       const t = api.get(a.id); const wc = await needAwake(t, false, sc); const end = Date.now() + Math.min(Number(a.ms) || 5000, 30000);
       while (Date.now() < end) {
-        if (a.selector) { if (await wc.executeJavaScript(`!!document.querySelector(${JSON.stringify(a.selector)})`, true)) return { found: true }; }
-        else if (a.text) { if (await wc.executeJavaScript(`document.body && document.body.innerText.includes(${JSON.stringify(a.text)})`, true)) return { found: true }; }
+        if (a.selector) { if (await run(wc, `!!document.querySelector(${JSON.stringify(a.selector)})`).catch(() => false)) return { found: true }; }
+        else if (a.text) { if (await run(wc, `!!document.body && document.body.innerText.includes(${JSON.stringify(a.text)})`).catch(() => false)) return { found: true }; }
         else if (!wc.isLoading()) return { loaded: true };
-        await sleep(200);
+        await sleep(50);
       }
       return { found: false };
+    },
+    // Several steps in one call. An AI spends seconds deciding each call, so a form that took six
+    // calls takes one. Every step passes the same checks, and is logged, as if it came alone; the
+    // first one that fails stops the rest and says which it was.
+    batch: async (a, sc, log) => {
+      const steps = Array.isArray(a.steps) ? a.steps : [];
+      if (!steps.length || steps.length > 25) throw new Error('batch needs steps: a list of 1 to 25, such as [{"do":"open","url":"…"},{"do":"type","label":"Email","value":"…"},{"do":"read"}].');
+      let id = a.id; const done = [];
+      for (const [i, step] of steps.entries()) {
+        const { do: name, ...args } = step || {};
+        if (!BATCHABLE.has(name) || (sc && !SCOPED_TOOLS.has(name))) throw new Error(`Step ${i + 1}: "${name}" cannot be used in a batch. Use ${[...BATCHABLE].join(', ')}.`);
+        if (sc && args.id !== undefined && Number(args.id) !== sc.tabId) throw new Error(`Step ${i + 1}: this tab agent is locked to its assigned tab only.`);
+        if (args.id === undefined) args.id = id;
+        try {
+          const out = await tools[name](args, sc);
+          if (out && out.error) throw new Error(out.error);
+          if (name === 'open') id = out.id;
+          log(name, args, true); done.push({ do: name, ...out });
+        } catch (e) { log(name, args, false, e.message); return { done, stoppedAt: i + 1, error: `Step ${i + 1} (${name}) failed: ${e.message}` }; }
+      }
+      return { done };
     },
     problems: async (a, sc) => { const t = api.get(a.id); need(t, false, sc); return { url: t.url, problems: api.problems(t) }; },
     fullpage: async (a) => { const t = api.get(a.id); await needAwake(t, false); return api.fullPage(t); },
@@ -259,7 +359,8 @@ async function startAgentPort({ port, tokenFile, api }) {
       const tab = args.id ?? (typeof args.tab === 'number' || /^\d+$/.test(String(args.tab ?? '')) ? args.tab : undefined);
       try {
         if (scope && scope.onTool) scope.onTool({ tool: m[1], args });
-        const out = await tools[m[1]](args, scope);
+        const step = (tool, b, ok, error) => { if (scope && scope.onTool) scope.onTool({ tool, args: b }); api.log({ agent, tool, tab: b.id, url: b.url, ok, ...(error ? { error } : {}) }); };
+        const out = await tools[m[1]](args, scope, step);
         api.log({ agent, tool: m[1], tab, url: args.url, ...files, ok: true });
         send(200, out);
       } catch (e) {

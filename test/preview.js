@@ -103,6 +103,8 @@ module.exports = async (c) => {
       await click(how);
       const beside = await until(() => { const sp = c.getState().split; return sp.mode === 'cols2' && sp.ids[0] === chat.id && sp.ids.length === 2 && c.byId(sp.ids[1]); });
       check(`a PDF opened in a new tab sits beside the chat, not over it (${how})`, beside && chat.view.getVisible() && beside.view.getVisible() && beside.temp, { split: c.getState().split, tabs: c.tabs.map((t) => t.url) });
+      const folded = beside && await until(async () => { const f = beside.view.webContents.mainFrame.framesInSubtree.find((x) => x.url.startsWith('chrome-extension://mhjf')); return f && f.executeJavaScript(`document.querySelector('pdf-viewer').shadowRoot.querySelector('#sidenav-container').hasAttribute('closed')`) && (await sleep(900), f.executeJavaScript(`document.querySelector('pdf-viewer').shadowRoot.querySelector('#sidenav-container').hasAttribute('closed')`)); }, 7000);
+      check(`with the page itself filling its half, not a list of pages (${how})`, folded);
       if (how === 'inline') { await sleep(1200); await pic('4-pdf-tab-beside'); }
       if (beside) c.closeTab(beside.id); await sleep(300);
       check('closing it gives the chat the whole page back', c.getState().split.mode === 'single' && c.getState().activeId === chat.id && c.tabs.length === before, { s: c.getState().split, a: c.byId(c.getState().activeId)?.url });

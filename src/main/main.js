@@ -728,7 +728,7 @@ function sessionFor(identity) {
     // A link that opens a new tab only to hand over a file leaves that tab empty and in front of
     // you, and the page you were on (a chat, usually) out of sight. The empty tab goes away again.
     if (asked && !forAgent && asked.openedBy && !asked.landed && !asked.pinned && byId(asked.openedBy)) {
-      const back = asked.openedBy; d.fromTab = back;
+      const back = asked.openedBy; d.fromTab = back; d.leaving = asked.id;
       setTimeout(() => { if (!byId(asked.id)) return; const front = activeId === asked.id; closeTab(asked.id); if (front && byId(back)) activate(back); }, 0);
     }
     const shown = !forAgent && !live;
@@ -758,7 +758,7 @@ function sessionFor(identity) {
       if (state === 'completed' && folder && !folder.historyOff) {
         const saved = store.data.recentDownloads;
         const older = saved.filter((row) => row.folder === identity).slice(0, RECENT_DOWNLOAD_LIMIT - 1);
-        store.data.recentDownloads = [{ ...d, stop: undefined, fromTab: undefined }, ...older, ...saved.filter((row) => row.folder !== identity)];
+        store.data.recentDownloads = [{ ...d, stop: undefined, fromTab: undefined, leaving: undefined }, ...older, ...saved.filter((row) => row.folder !== identity)];
         store.save();
       }
       if (shown) { shelfRest(); layout(); }
@@ -2171,6 +2171,27 @@ async function besideOpener(t, wc) {
   delete sp.fr; sp.mode = 'cols2'; sp.ids = [from.id, t.id];
   ensureView(from);
   layout(); pushState(); persist();
+  foldPageList(wc);
+}
+// Chromium's PDF viewer keeps a column of little pages on the left. In half a window it leaves no
+// room for the page itself, so it is folded away with the viewer's own button.
+async function foldPageList(wc) {
+  // The viewer opens the column again once the file is in, so it counts only when it stays folded.
+  let steady = 0;
+  for (let i = 0; i < 40 && steady < 4 && !wc.isDestroyed(); i++) {
+    const f = wc.mainFrame.framesInSubtree.find((x) => /^chrome-extension:\/\/mhjfbmdgcfjbbpaeojofohoefgiehjai\//.test(x.url));
+    const r = f && await f.executeJavaScript(`(() => {
+      const v = document.querySelector('pdf-viewer')?.shadowRoot; const bar = v?.querySelector('viewer-toolbar')?.shadowRoot; const nav = v?.querySelector('#sidenav-container');
+      const b = bar?.querySelector('#sidenavToggle'); if (!b || !nav || b.disabled) return '';
+      if (innerWidth > 760 || nav.hasAttribute('closed')) return 'folded';
+      b.click(); return 'pressed';
+    })()`).catch(() => '');
+    steady = r === 'folded' ? steady + 1 : 0;
+    await wait(r === 'pressed' ? 400 : 150);
+    // The page keeps the size it had beside the column. The fit button goes to the whole page and
+    // then to the full width.
+    if (steady === 4) for (let n = 0; n < 2; n++) { await f.executeJavaScript(`document.querySelector('pdf-viewer').shadowRoot.querySelector('viewer-toolbar').shadowRoot.querySelector('#fit').click()`).catch(() => {}); await wait(120); }
+  }
 }
 
 // Fetch and keep this page's logo, through its own folder's session (icons.js).
@@ -2631,6 +2652,8 @@ function closePreview() {
 // Only a file asked for from the page in front of you opens by itself: never one an agent fetched,
 // one from another account, or anything during a class.
 function previewOnArrival(d, fromWc) {
+  // A small file can arrive before the empty tab it came through has gone (will-download).
+  if (d.leaving && byId(d.leaving)) { const id = d.leaving; d.leaving = null; setTimeout(() => { if (!byId(id)) previewOnArrival(d, fromWc); }, 50); return; }
   const t = byId(activeId);
   if (settings().previewPdf === false || live || overlay || peek || vanish?.focused() || isLocked(d.folder) || d.folder !== openFolder()) return;
   if (!t || t.fullscreen || previewKind(d.file) !== 'pdf') return;
@@ -5710,7 +5733,7 @@ function offStage() {
   const width = Math.max(800, r.width), height = Math.max(600, r.height);
   return { x: -(width + 400), y: r.y, width, height };
 }
-function wake(t) {
+function wake(t, quick = false) {
   const wc = liveContents(t?.view);
   if (!wc || t.host !== 'main') return Promise.resolve();
   const first = !t.awake;
@@ -5728,11 +5751,16 @@ function wake(t) {
   // Chromium sizes a view by the part of it inside the window, which off stage is nothing, so the
   // page is told its size outright with Chromium's own view-size override.
   const size = { width: r.width, height: r.height };
-  return new Promise((ok) => setTimeout(ok, first ? 250 : 60)).then(() => wc.executeJavaScript('innerWidth', true)).then(async (w) => {
+  // Two frames drawn is the proof that it is awake; the clock is only for a page that draws none.
+  // A frame's own executeJavaScript answers while the page is still loading, webContents' does not.
+  const ask = (code) => Promise.race([wc.mainFrame.executeJavaScript(code, true), new Promise((ok) => setTimeout(ok, 1500, 1))]);
+  const drawn = quick ? ask('new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))').catch(() => {}) : null;
+  const clock = new Promise((ok) => setTimeout(ok, first ? 250 : 60));
+  return (drawn ? Promise.race([drawn, clock]) : clock).then(() => (quick ? ask('innerWidth') : wc.executeJavaScript('innerWidth', true))).then(async (w) => {
     if (w || liveContents(t.view) !== wc || !t.awake) return;
     try { if (t.sized) wc.disableDeviceEmulation(); } catch {}
     try { wc.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: size, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, viewSize: size, scale: 1 }); t.sized = true; } catch {}
-    for (let i = 0; i < 20; i++) { await new Promise((ok) => setTimeout(ok, 50)); if (await wc.executeJavaScript('innerWidth', true).catch(() => 1)) break; }
+    for (let i = 0; i < 20; i++) { await new Promise((ok) => setTimeout(ok, quick ? 16 : 50)); if (await (quick ? ask('innerWidth') : wc.executeJavaScript('innerWidth', true)).catch(() => 1)) break; }
   }).catch(() => {});
 }
 // The size override comes off the moment the tab is on screen or asleep again.
@@ -5911,6 +5939,29 @@ const agentApi = {
   // out by itself a minute later.
   ensure: (t) => { t.aiBusy = Date.now(); clearTimeout(t.aiTimer); t.aiTimer = setTimeout(() => { t.aiBusy = 0; pushState(); }, 60000); pushState(); return ensureView(t); },
   capture: (t) => captureTab(t),
+  // A picture for an agent: the page as it stands, scaled down and compressed. A
+  // full-size PNG was several megabytes for the same view.
+  shoot: async (t, { width, png }) => {
+    const wc = liveContents(t.view); if (!wc) return null;
+    const mime = png ? 'image/png' : 'image/jpeg';
+    // Chromium has no picture of a view that is outside the window. So it goes underneath Cue's own
+    // window for that instant, covered by the sidebar and page in front, and back out again.
+    const away = t.awake && t.host === 'main' && !panes.some((p) => p.id === t.id) && mainWin && !mainWin.isDestroyed();
+    try {
+      if (away) { const o = offStage(); mainWin.contentView.addChildView(t.view, 0); t.view.setBounds({ ...o, x: sideSpace() }); }
+      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+      const v = await Promise.race([wc.mainFrame.executeJavaScript('({ w: innerWidth, h: innerHeight, x: scrollX, y: scrollY, d: devicePixelRatio })'), wait(1500)]);
+      const r = v && v.w && await Promise.race([wc.debugger.sendCommand('Page.captureScreenshot', {
+        format: png ? 'png' : 'jpeg', ...(png ? {} : { quality: 72 }), clip: { x: v.x, y: v.y, width: v.w, height: v.h, scale: Math.min(1, width / (v.w * (v.d || 1))) },
+      }), wait(3000)]);
+      if (r && r.data) return { mime, base64: r.data };
+    } catch {} finally {
+      if (away && liveContents(t.view) === wc && !panes.some((p) => p.id === t.id)) t.view.setBounds(offStage());
+    }
+    const img = await captureTab(t); if (!img) return null;
+    const out = img.resize({ width: Math.min(width, img.getSize().width) });
+    return { mime, base64: (png ? out.toPNG() : out.toJPEG(72)).toString('base64') };
+  },
   close: (t) => closeTab(t.id),
   fullPage: (t) => capture.fullPage(t.view.webContents, t.title),
   problems: (t) => t.log,
@@ -5936,7 +5987,7 @@ const agentApi = {
     if ((settings().agentSites || {}).gmail === false) throw new Error('Gmail is switched off for agents in Cue Settings.');
     return gmail(a);
   },
-  wake: (t) => wake(t),
+  wake: (t) => wake(t, true),
   // Files (cue_attach, cue_download). The door checks the tab first; these do the work.
   vetFiles: (list) => agentFiles(list),
   attachFiles: (t, files, opts) => attacher.attach(t.view.webContents, files, opts),

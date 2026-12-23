@@ -18,7 +18,7 @@ function conn() {
 }
 
 const SCOPED_TAB_ID = process.env.CUE_SCOPED_TAB_ID ? Number(process.env.CUE_SCOPED_TAB_ID) : null;
-const SCOPED_NAMES = new Set(['read', 'snapshot', 'screenshot', 'click', 'type', 'press', 'scroll', 'wait', 'navigate', 'back']);
+const SCOPED_NAMES = new Set(['read', 'snapshot', 'screenshot', 'click', 'type', 'press', 'scroll', 'wait', 'navigate', 'back', 'batch']);
 
 const id = { type: 'number', description: SCOPED_TAB_ID ? `Tab id (defaults to ${SCOPED_TAB_ID})` : 'Tab id from cue_tabs' };
 const ALL_TOOLS = [
@@ -27,9 +27,11 @@ const ALL_TOOLS = [
   ['open', 'Open a page in your own AI lane. Cue keeps ONE tab per site for you: calling this again for the same site reuses that tab and navigates it, so WhatsApp, the Learning Portal and YouTube each stay a single tab however many times you visit them. Do not try to manage tabs yourself, and only pass newTab:true when you genuinely need two pages of the same site side by side. identity: a folder name or id from cue_identities, to work inside that folder\'s existing sign-ins; "agent" is a clean login.', { url: { type: 'string', description: 'Address or search words' }, identity: { type: 'string', description: 'A folder name or id from cue_identities, or "agent"' }, background: { type: 'boolean' }, newTab: { type: 'boolean', description: 'Force a second tab for a site you already have open. Rarely needed.' } }, ['url']],
   ['navigate', 'Go to an address in a tab you may act in.', { id, url: { type: 'string' } }, ['id', 'url']],
   ['back', 'Go back in a tab you may act in.', { id }, ['id']],
-  ['read', 'Read the visible text of a tab.', { id, maxChars: { type: 'number' } }, ['id']],
-  ['snapshot', 'List the clickable things and fields on a page, each with a ref to use with click and type.', { id }, ['id']],
-  ['screenshot', 'Take a picture of a tab.', { id, width: { type: 'number', description: 'Resize to this width' } }, ['id']],
+  ['read', 'Read the visible text of a tab. With find, only the lines around that word, which is much shorter on a long page.', { id, find: { type: 'string', description: 'A word or phrase to look for' }, maxChars: { type: 'number' } }, ['id']],
+  ['snapshot', 'List the clickable things and fields on a page, each with a ref to use with click and type. With find, only the ones whose label contains that word.', { id, find: { type: 'string' } }, ['id']],
+  ['batch', 'Do several steps in ONE call, which is much faster than one call each: open a page, fill a form, click, then read the result. Steps run in order in the same tab (id, or the tab the open step gives) and stop at the first that fails. Each step is {do, ...the same arguments that tool takes}. Find things by label, visible text or selector when you have no ref yet. Example: [{"do":"open","url":"https://example.com/login"},{"do":"type","label":"Email","value":"a@b.c"},{"do":"click","text":"Continue"},{"do":"wait","text":"Welcome"},{"do":"read"}]',
+    { id, steps: { type: 'array', items: { type: 'object', properties: { do: { type: 'string', enum: ['open', 'navigate', 'back', 'read', 'snapshot', 'click', 'type', 'press', 'scroll', 'wait', 'eval'] } }, required: ['do'], additionalProperties: true } } }, ['steps']],
+  ['screenshot', 'Take a picture of a tab. Reading or a snapshot is faster and cheaper when you only need words or buttons.', { id, width: { type: 'number', description: 'Width in pixels, 1024 if left out' }, png: { type: 'boolean', description: 'Lossless, for fine detail' } }, ['id']],
   ['click', 'Click an element by ref (from snapshot), CSS selector, or its visible text.', { id, ref: { type: 'string' }, selector: { type: 'string' }, text: { type: 'string' } }, ['id']],
   ['type', 'Type into a field (found by ref, selector or label). Set submit to press Enter after.', { id, value: { type: 'string' }, ref: { type: 'string' }, selector: { type: 'string' }, label: { type: 'string' }, clear: { type: 'boolean' }, submit: { type: 'boolean' } }, ['id', 'value']],
   ['press', 'Press a key such as Enter, Tab, Escape, Down.', { id, key: { type: 'string' } }, ['id', 'key']],
@@ -101,6 +103,22 @@ async function call(name, args) {
   return body;
 }
 
+// The answers as short plain lines. The same page as padded JSON cost an agent several times the
+// words, and every word is time and money to the model reading it.
+const ROLE = { a: 'link', button: 'button', textarea: 'box', select: 'choice', summary: 'button', label: 'label' };
+function lines(tool, out) {
+  const head = [out.title, out.url].filter(Boolean).join('\n') + (out.stillLoading ? '\n(words and buttons are there; the rest is still loading)' : '');
+  if (tool === 'read') return `${head}\n\n${String(out.text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() || '(nothing found)'}${out.truncated ? '\n(cut short: ask for more with maxChars, or use find)' : ''}`;
+  if (tool === 'snapshot') {
+    let here = ''; try { here = new URL(out.url).origin; } catch {}
+    const one = (e) => `${e.ref} ${e.tag === 'input' ? (/^(submit|button|checkbox|radio|file)$/.test(e.type) ? e.type : 'box') : ROLE[e.tag] || e.type || e.tag} ${e.label}${e.href && !e.href.startsWith('javascript:') ? ` > ${(here && e.href.startsWith(here) ? e.href.slice(here.length) || '/' : e.href).slice(0, 90)}` : ''}`;
+    const seen = out.elements.filter((e) => e.inView).map(one); const below = out.elements.filter((e) => !e.inView).map(one);
+    return [head, ...(seen.length ? ['', ...seen] : []), ...(below.length ? ['', 'Off screen:', ...below] : []), ...(out.elements.length ? [] : ['(nothing found)']), ...(out.files ? ['', 'Files: ' + JSON.stringify(out.files)] : [])].join('\n');
+  }
+  if (tool === 'batch') return [...out.done.map(({ do: name, ...r }, i) => `[${i + 1}] ${name}: ${name === 'read' || name === 'snapshot' ? '\n' : ''}${lines(name, r)}`), ...(out.error ? [out.error] : [])].join('\n');
+  return JSON.stringify(out);
+}
+
 let clientName = '';
 function reply(msgId, result) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msgId, result }) + '\n'); }
 function fail(msgId, message) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msgId, error: { code: -32000, message } }) + '\n'); }
@@ -113,10 +131,10 @@ async function handle(msg) {
     return reply(msgId, {
       protocolVersion: (params && params.protocolVersion) || '2025-06-18',
       capabilities: { tools: {} },
-      serverInfo: { name: 'cue', version: '0.7.33' },
+      serverInfo: { name: 'cue', version: '0.8.0' },
       instructions: SCOPED_TAB_ID
         ? `You are driving ONE specific browser tab in Cue (tab ${SCOPED_TAB_ID}). Every tool operates strictly on tab ${SCOPED_TAB_ID} (id defaults to ${SCOPED_TAB_ID}). Call cue_snapshot or cue_read first, perform the user's goal step by step, verify the result, and reply briefly.`
-        : 'Cue is the user\'s browser and the user works in it while you do. Keep it tidy: Cue gives you ONE tab per site, so call cue_open as often as you like for the same site and it will reuse that tab rather than piling up new ones. Never open a second tab for a site you already have, and clean up with cue_close when a job is finished. Each person in Cue has a private folder. Use cue_identities to see the folders you may work in (locked folders and folders not opened to AI agents are never listed), then cue_open with identity set to one of those names or ids to work inside that folder\'s sign-ins without asking anyone to log in. Work only in tabs you open, in the background, so you never steal the window the person is using. Never use tabs marked private or on air. For WhatsApp, never open web.whatsapp.com and click: call cue_whatsapp, which works in the tab that is already linked and answers in a few plain lines. Say whose folder every time, by its name or id from cue_identities. To put files from this computer on a page, never click a file box (that opens a dialog nobody can answer): use cue_attach, or files on cue_whatsapp and cue_gmail; cue_download saves a file from a page and gives you its path.',
+        : 'Cue is the user\'s browser and the user works in it while you do. Keep it tidy: Cue gives you ONE tab per site, so call cue_open as often as you like for the same site and it will reuse that tab rather than piling up new ones. When you know the next few steps, send them together with cue_batch: it is several times faster than one call each. Never open a second tab for a site you already have, and clean up with cue_close when a job is finished. Each person in Cue has a private folder. Use cue_identities to see the folders you may work in (locked folders and folders not opened to AI agents are never listed), then cue_open with identity set to one of those names or ids to work inside that folder\'s sign-ins without asking anyone to log in. Work only in tabs you open, in the background, so you never steal the window the person is using. Never use tabs marked private or on air. For WhatsApp, never open web.whatsapp.com and click: call cue_whatsapp, which works in the tab that is already linked and answers in a few plain lines. Say whose folder every time, by its name or id from cue_identities. To put files from this computer on a page, never click a file box (that opens a dialog nobody can answer): use cue_attach, or files on cue_whatsapp and cue_gmail; cue_download saves a file from a page and gives you its path.',
     });
   }
   if (method === 'ping') return reply(msgId, {});
@@ -128,7 +146,7 @@ async function handle(msg) {
       // Some tools answer in lines a person could read. Those go through untouched: a page of
       // pretty-printed JSON costs the agent many times what the same answer costs as text.
       if (out && typeof out.text === 'string' && Object.keys(out).length <= 3) return reply(msgId, { content: [{ type: 'text', text: out.text }] });
-      return reply(msgId, { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] });
+      return reply(msgId, { content: [{ type: 'text', text: lines(params.name.replace(/^cue_/, ''), out) }], ...(out && out.stoppedAt ? { isError: true } : {}) });
     } catch (e) {
       return reply(msgId, { content: [{ type: 'text', text: e.message }], isError: true });
     }

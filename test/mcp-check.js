@@ -1,4 +1,6 @@
 // Talks to a running Cue through the MCP bridge, the same way Claude Code or Codex would.
+// By hand only, and only when you mean to: it opens tabs in the Cue this person is using.
+if (process.env.CUE_TEST) { module.exports = async (c) => { console.log('mcp-check needs the installed Cue; run it by hand with node.'); c.app.exit(0); }; return; }
 const { spawn } = require('child_process');
 const path = require('path');
 
@@ -28,13 +30,13 @@ const tool = async (name, args) => {
   console.log('act in user tab refused:', refused.error, '-', String(refused.data).slice(0, 90));
   const opened = (await tool('open', { url: 'https://apps.nathanielschool.com', identity: 'personal' })).data;
   console.log('opened:', opened);
-  const snap = (await tool('snapshot', { id: opened.id })).data;
+  const seen = (await tool('snapshot', { id: opened.id })).data; const snap = { elements: [...seen.matchAll(/^(c\d+) (\w+) (.*?)(?: > .*)?$/gm)].map((m) => ({ ref: m[1], tag: m[2] === 'link' ? 'a' : m[2], label: m[3], inView: true })) };
   console.log('snapshot elements:', snap.elements.length, snap.elements.slice(0, 4).map((e) => `${e.ref}:${e.label}`).join(' | '));
   const link = snap.elements.find((e) => e.tag === 'a' && /chord/i.test(e.label)) || snap.elements.find((e) => e.tag === 'a' && e.inView);
   const clicked = await tool('click', { id: opened.id, ref: link.ref });
   console.log('clicked:', link.label, '->', JSON.stringify(clicked.data));
   const read = (await tool('read', { id: opened.id, maxChars: 200 })).data;
-  console.log('read:', read.title, '|', read.text.replace(/\s+/g, ' ').slice(0, 120));
+  console.log('read:', String(read).replace(/\s+/g, ' ').slice(0, 120));
   const shot = await tool('screenshot', { id: opened.id, width: 640 });
   console.log('screenshot:', shot.data);
   const q = (await tool('open', { url: 'G major scale' })).data;

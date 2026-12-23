@@ -719,13 +719,13 @@ module.exports = async function run(c) {
   check('protected video: YouTube and shopping on Amazon are not', !video.protectedSite('https://www.youtube.com/watch?v=x') && !video.protectedSite('https://www.amazon.in/dp/B0'));
   const places = async (mode) => {
     c.setSetting('newTabPlace', mode); c.setSetting('videoSwitch', 'switch');
-    const a = c.openTab({ url: `${base}/note?a`, identity: 'personal' }); await loaded(a);
-    const b = c.openTab({ url: `${base}/note?b`, identity: 'personal' }); await loaded(b);
-    const d = c.openTab({ url: `${base}/note?d`, identity: 'personal' }); await loaded(d);
+    const a = c.openTab({ url: `${base}/note?a`, identity: 'personal', temp: true }); await loaded(a);
+    const b = c.openTab({ url: `${base}/note?b`, identity: 'personal', temp: true }); await loaded(b);
+    const d = c.openTab({ url: `${base}/note?d`, identity: 'personal', temp: true }); await loaded(d);
     c.activate(a.id); await sleep(150);
     await a.view.webContents.executeJavaScript(`window.open('https://${mode}.example.test/page'); 1`, true).catch(() => {}); await sleep(500);
     const n = c.tabs.find((t) => t.url.includes(`${mode}.example.test`));
-    const order = c.sidebarOrder().filter((t) => t.space === c.store.data.space && !t.pinned);
+    const order = c.tabs.filter((t) => t.temp && t.identity === 'personal' && !t.pinned).sort((x, y) => x.order - y.order); // the strip along the top
     const out = { a: order.indexOf(a), n: order.indexOf(n), len: order.length, group: !!n };
     for (const t of [a, b, d, n]) if (t) c.closeTab(t.id);
     await sleep(150);
