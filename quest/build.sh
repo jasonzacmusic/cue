@@ -152,6 +152,13 @@ if [ "${CUE_FLAT:-}" = 1 ]; then
   NAME=Cue-quest-flat
   TASK=assembleNoapiArm64GeckoGenericRelease
   OUTPUT='*noapi*arm64*release*.apk'
+  # Pressing a phone's screen puts Android in touch mode, which takes the focus from the page and
+  # closes the keyboard on its first key. A headset's ray never does that. Only for this flat copy:
+  PAGE=app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+  sed -i.bak -e 's/setFocusableInTouchMode(false);/setFocusableInTouchMode(true);/' \
+    -e 's/^        setFocusable(true);/        setFocusable(true); setFocusableInTouchMode(true);/' "$PAGE"
+  rm "$PAGE.bak"
+  [ "$(grep -c 'setFocusableInTouchMode(true);' "$PAGE")" = 2 ]
 fi
 GRADLE_ARGS=(--no-daemon --stacktrace "$TASK")
 if [ -n "${CUE_QUEST_VERSION_CODE:-}" ]; then
