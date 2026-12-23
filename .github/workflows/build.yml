@@ -157,6 +157,23 @@ jobs:
           CUE_TEST=zoom CUE_USER_DATA="$RUNNER_TEMP/cue-zoom" run_cue
           CUE_TEST=music-workspace CUE_USER_DATA="$RUNNER_TEMP/cue-music" run_cue
 
+      - name: Verify the tab strip, files beside the page and Pay now
+        timeout-minutes: 5
+        env:
+          CUE_QUIET: '1'
+          CUE_OUT: ${{ runner.temp }}/cue-pictures
+        run: |
+          run_cue() {
+            if [[ "$RUNNER_OS" == "Linux" ]]; then
+              xvfb-run -a npx --no-install electron . --no-sandbox --disable-gpu
+            else
+              npx --no-install electron .
+            fi
+          }
+          CUE_TEST=top-strip CUE_USER_DATA="$RUNNER_TEMP/cue-strip" run_cue
+          CUE_TEST=preview CUE_USER_DATA="$RUNNER_TEMP/cue-preview" run_cue
+          CUE_TEST=pay CUE_USER_DATA="$RUNNER_TEMP/cue-pay" run_cue
+
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         env:
