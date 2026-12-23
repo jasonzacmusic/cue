@@ -1,7 +1,9 @@
 // Into VR and out again, in the app itself, over the cable: node quest/test/vr-gate.js [what] [options]
 //
 //   gate                    all of it: opened anew, then ten times in and out by the app's own player, and by the page's (WebXR)
-//   fresh | native | page   one part of it: opened anew ten times (it closes and opens the audit copy), and the two halves
+//   fresh | leave           parts of it that close and open the audit copy: opened anew ten times; every way out of a film
+//   shield [starts] [late]  Cue and its shield hear each other after every start, and Vanish leaves nothing with it
+//   native | page           the two halves of ten times in and out
 //   state                   what Cue says is going on now
 //   open <address>          open a page in the tab in front        tab <address>   in a new tab
 //   tap <x,y>               press at a share of the page, 0.5,0.5 being its middle
@@ -102,7 +104,8 @@ async function until(say, test, ms = 15000) {
 }
 
 // ---- The page, which says itself how it is
-let page = null, tone = null;
+let page = null, tone = null, visit = null;
+const opened = []; // the addresses that got through to the site
 const site = path.join(__dirname, 'gate-site');
 const clip = path.join(__dirname, 'media/Cue_gate_180_LR.mp4');
 const server = http.createServer((request, response) => {
@@ -110,7 +113,7 @@ const server = http.createServer((request, response) => {
   if (url.pathname === '/state') {
     let body = '';
     request.on('data', (more) => { body += more; });
-    request.on('end', () => { try { const state = JSON.parse(body); state.heard = Date.now(); if (state.who === 'tone') tone = state; else page = state; } catch { /* half a message */ } response.writeHead(204).end(); });
+    request.on('end', () => { try { const state = JSON.parse(body); state.heard = Date.now(); if (state.who === 'tone') tone = state; else if (state.who === 'shield') visit = state; else page = state; } catch { /* half a message */ } response.writeHead(204).end(); });
     return;
   }
   if (url.pathname === '/clip.mp4') {
@@ -120,6 +123,13 @@ const server = http.createServer((request, response) => {
     response.end(all.subarray(from, to + 1));
     return;
   }
+  opened.push(url.pathname);
+  if (url.pathname === '/shield') { // Asks for a picture with an advert's name, and says whether it came.
+    return void response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(`<!doctype html><meta name=viewport content="width=device-width"><title>Shield</title><h1 id=h>...</h1><script>
+      fetch('/ad_300x250.jpg?' + Math.random()).then(() => 'came', () => 'stopped').then((ad) => { h.textContent = 'advert ' + ad; navigator.sendBeacon('/state', JSON.stringify({ who: 'shield', visit: location.search.slice(1), ad })); });</script>`);
+  }
+  if (url.pathname === '/ad_300x250.jpg') return void response.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' }).end('ad');
+  if (url.pathname === '/invoice.pdf.exe') return void response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end('<h1>The dangerous page itself</h1>');
   if (url.pathname !== '/') return void response.writeHead(404).end();
   response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(fs.readFileSync(path.join(site, 'index.html')));
 });
@@ -297,26 +307,182 @@ async function streamed() {
   await second(inside, () => openPageInTab('stream'));
 }
 
+/** Closes Cue and opens it again. False when the headset never started it. */
+async function restart() {
+  started = '';
+  page = null;
+  adb('shell', `am force-stop ${PACKAGE}`);
+  adb('shell', `am start -n ${PACKAGE}/com.igalia.wolvic.VRBrowserActivity`);
+  for (const end = Date.now() + 15000; !started && Date.now() < end;) { await wait(400); started = process_(); }
+  if (!started) return false;
+  for (const end = Date.now() + 40000; ;) {
+    try { if (ask('state').windows.length) return true; } catch (error) { if (gone() || Date.now() > end) throw error; }
+    if (Date.now() > end) throw new Error(blocked() || 'no window within 40 s');
+    await wait(700);
+  }
+}
+
+/**
+ * Every way out of a website's film that is all there, so that its connection is open and idle: closing that is what
+ * once ended Cue. After a crash Cue is opened again and the next way is tried.
+ */
+async function leaving() {
+  console.log("\n== Every way out of a film that has been fetched whole");
+  const inside = (s) => s.film && s.filmShown && s.filmDrawn === true;
+  adb('shell', `am force-stop ${PACKAGE}`);
+  for (const way of words.length ? [words.join(' ')] : ['bar', 'back', 'the end', 'an error', 'sleep', 'its tab closed', 'another film at once', 'Cue closed']) {
+    try {
+      if (!process_() && !await restart()) throw new Error('headset blocked: Cue never started');
+      started = process_();
+      const query = `film=${encodeURIComponent(way === 'an error' ? FILM.replace('Cue_gate_', 'Cue_gate_damaged_') : FILM)}`;
+      if (way === 'its tab closed') await openPageInTab(query); else await openPage(query);
+      await play(true);
+      await watch(inside);
+      await until('the film plays in VR', () => ask('state').filmPlaying);
+      await wait(4000); // A quarter of a megabyte: long since there.
+      let quiet = true;
+      if (way === 'bar' || way === 'another film at once') {
+        if (!ask('state').bar) ask('trigger');
+        await until('the bar comes', () => ask('state').bar);
+        ask('press', 'Close the film');
+      } else if (way === 'back') ask('back');
+      else if (way === 'the end') { ask('seek', ask('state').length - 1200); await until('the film ends', () => !ask('state').film, 20000); }
+      else if (way === 'an error') ask('seek', 30000);
+      else if (way === 'sleep') await sleep();
+      else if (way === 'its tab closed') ask('close-tab');
+      else {
+        ask('quit');
+        await wait(6000);
+        const crash = adb('logcat', '-b', 'crash', '-d', '-t', '200').split('\n').filter((line) => new RegExp(`^\\S+ \\S+ +${started} `).test(line));
+        check(`left by ${way}: no crash`, crash.length === 0, crash.slice(0, 12));
+        const left = adb('shell', 'dumpsys audio').split('\n').filter((line) => /AudioPlaybackConfiguration.*state:started/.test(line) && started && line.includes(`/${started} `));
+        check(`left by ${way}: no sound`, left.length === 0, left);
+        started = '';
+        continue;
+      }
+      await until('out of VR', () => { const s = ask('state'); return !s.film && s.filmDrawn === false && !s.paused; }, 20000);
+      if (way === 'another film at once') {
+        ask('tap', spot(page.watch));
+        await until('the next one plays', () => { const s = ask('state'); return inside(s) && s.filmPlaying; }, 25000);
+        const from = ask('state').position;
+        await wait(5000);
+        const now = ask('state');
+        check(`left by ${way}: the next film plays on`, inside(now) && now.filmPlaying && now.position > from + 3000, { from, now: now.position });
+        ask('back');
+        await until('out of VR', () => !ask('state').film);
+      }
+      await wait(3000);
+      const after = ask('state');
+      if (after.dialogs.length) ask('back');
+      quiet = after.players <= after.pagesPlaying;
+      check(`left by ${way}: Cue is still there`, true);
+      check(`left by ${way}: no sound of the film`, quiet, { players: after.players, pages: after.pagesPlaying });
+    } catch (error) {
+      // A press that comes through the audit door is caught there. From a hand, the same error would have ended Cue.
+      if (!/^Cue crashed|MainThread/.test(error.message)) throw error;
+      check(`left by ${way}: Cue is still there`, false, error.message);
+      adb('shell', `am force-stop ${PACKAGE}`);
+    }
+  }
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+}
+
+// ---- Cue and its shield
+const QUIET = `http://cuegatequiet.localhost:${PORT}`; // The site visited in Vanish. Its name must be nowhere afterwards.
+let visits = 0;
+async function advert(site) {
+  const number = String(++visits);
+  ask('open', `${site}/shield?${number}`);
+  await until('the page opens', () => visit?.visit === number, 40000);
+  return visit.ad;
+}
+/** Opens an address that is always dangerous. The site's own page, or Cue's warning? */
+async function dangerous(site) {
+  opened.length = 0;
+  ask('open', `${site}/invoice.pdf.exe`);
+  await wait(4000);
+  return opened.includes('/invoice.pdf.exe') ? 'opened' : 'warned';
+}
+const linked = () => ask('state').shield.linked;
+async function switched(when) {
+  ask('shield', 'on');
+  check(`${when}: an advert is stopped`, await advert(`http://localhost:${PORT}`) === 'stopped', visit);
+  ask('shield', 'off');
+  check(`${when}: the shield switched off for a site is off there`, await advert(`http://localhost:${PORT}`) === 'came', visit);
+  ask('shield', 'on');
+  check(`${when}: and switched on it is on`, await advert(`http://localhost:${PORT}`) === 'stopped', visit);
+}
+/** What was allowed in one Vanish must be unknown in the next. */
+async function vanished(when, { lose = false } = {}) {
+  ask('vanish', 'start');
+  await until('Vanish opens', () => ask('state').vanish);
+  await wait(1500);
+  check(`${when}: in Vanish an advert is stopped`, await advert(QUIET) === 'stopped', visit);
+  ask('shield', 'off');
+  check(`${when}: switched off in Vanish, it is off`, await advert(QUIET) === 'came', visit);
+  check(`${when}: in Vanish a dangerous page is warned of`, await dangerous(QUIET) === 'warned');
+  ask('tap', option('anyway', '0.55,0.68'));
+  await until('the page is opened anyway', () => opened.includes('/invoice.pdf.exe'));
+  if (lose) { ask('unlink'); check(`${when}: the link is lost`, !linked()); }
+  ask('vanish', 'end');
+  await until('Vanish ends', () => !ask('state').vanish);
+  await wait(1500);
+  ask('vanish', 'start');
+  await until('Vanish opens again', () => ask('state').vanish);
+  await wait(1500);
+  check(`${when}: the next Vanish stops the advert`, await advert(QUIET) === 'stopped', visit);
+  check(`${when}: the next Vanish warns of the dangerous page`, await dangerous(QUIET) === 'warned');
+  ask('vanish', 'end');
+  await until('Vanish ends', () => !ask('state').vanish);
+}
+/** shield [starts]: its first connection told closed late, then so many ordinary starts, and what Vanish leaves behind. */
+async function shield() {
+  const starts = words[0] ? Number(words[0]) : 20;
+  console.log('\n== The shield starts again as Cue opens, and its first connection is told closed late');
+  adb('shell', 'setprop debug.cue.late 3000');
+  try {
+    if (!await restart()) throw new Error('headset blocked: Cue never started');
+    await wait(9000);
+    const { shield: link } = ask('state');
+    console.log(`      ${link.order.join(', ')}`);
+    check('that order did happen', link.order.lastIndexOf('opened') < link.order.lastIndexOf('closed') && link.order.filter((one) => one === 'opened').length > 1, link);
+    check('told closed late: Cue still has its shield', link.linked, link);
+    await switched('told closed late');
+    await vanished('told closed late');
+  } finally { adb('shell', 'setprop debug.cue.late 0'); }
+  if (args.includes('late') || words.includes('late')) return;
+  console.log('\n== The link is lost while Vanish is open');
+  if (!await restart()) throw new Error('headset blocked: Cue never started');
+  await wait(5000);
+  await vanished('link lost', { lose: true });
+  console.log(`\n== ${starts} ordinary starts`);
+  const lost = [];
+  for (let index = 1; index <= starts; index++) {
+    if (!await restart()) throw new Error('headset blocked: Cue never started');
+    await wait(5000);
+    ask('shield', 'on');
+    const with_ = await advert(`http://localhost:${PORT}`);
+    ask('shield', 'off');
+    const without = await advert(`http://localhost:${PORT}`);
+    ask('shield', 'on');
+    const { shield: link } = ask('state');
+    const fine = link.linked && with_ === 'stopped' && without === 'came';
+    if (!fine) lost.push({ index, with_, without, ...link });
+    console.log(`      start ${index}: ${fine ? 'linked, and it hears Cue' : 'LOST'} (${link.order.join(', ')})`);
+  }
+  check(`the shield hears Cue after each of ${starts} starts`, lost.length === 0, lost);
+}
+
 /** Cue opened anew, and at once a website where the New Tab page was: a window is told twice that it has been drawn. */
 async function openedAnew() {
   console.log('\n== Opened anew, and straight to a website, ten times');
   const count = { stayed: 0, crashed: 0, neverStarted: 0 };
   const tell = () => `${count.stayed} stayed open, ${count.crashed} crashed, ${count.neverStarted} never started`;
   for (let index = 1; index <= 10; index++) {
-    started = '';
-    page = null;
-    adb('shell', `am force-stop ${PACKAGE}`);
-    adb('shell', `am start -n ${PACKAGE}/com.igalia.wolvic.VRBrowserActivity`);
-    for (const end = Date.now() + 15000; !started && Date.now() < end;) { await wait(400); started = process_(); }
-    if (!started) { // The headset took the order and did nothing with it. Cue has not run, so this says nothing about Cue.
-      count.neverStarted++;
-      throw new Error(`headset blocked: opening ${index} never started (tracking lost, or one of the headset's own messages in front?). So far ${tell()}.`);
-    }
     try {
-      for (const end = Date.now() + 40000; ;) {
-        try { if (ask('state').windows.length) break; } catch (error) { if (gone() || Date.now() > end) throw error; }
-        if (Date.now() > end) throw new Error(blocked() || `opening ${index}: no window within 40 s`);
-        await wait(700);
+      if (!await restart()) { // The headset took the order and did nothing with it. Cue has not run, so this says nothing about Cue.
+        count.neverStarted++;
+        throw new Error(`headset blocked: opening ${index} never started (tracking lost, or one of the headset's own messages in front?).`);
       }
       await openPage('film=/clip.mp4', false);
       await wait(3000);
@@ -336,7 +502,7 @@ async function openedAnew() {
   find();
   if (what === 'sleep') return void adb('shell', 'input keyevent KEYCODE_SLEEP');
   if (what === 'wake') return void adb('shell', 'input keyevent KEYCODE_WAKEUP');
-  if (!['gate', 'fresh', 'native', 'page'].includes(what)) { console.log(JSON.stringify(ask(what, words.join(' ')), null, 1)); return; }
+  if (!['gate', 'fresh', 'native', 'leave', 'page', 'shield'].includes(what)) { console.log(JSON.stringify(ask(what, words.join(' ')), null, 1)); return; }
   await new Promise((go) => { server.listen(PORT, '127.0.0.1', go); });
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
   try {
@@ -345,7 +511,9 @@ async function openedAnew() {
       if (!started) throw new Error(gone());
       ask('state');
     }
+    if (['gate', 'shield'].includes(what)) await shield();
     if (['gate', 'fresh'].includes(what)) await openedAnew();
+    if (['gate', 'leave'].includes(what)) await leaving();
     if (['gate', 'native'].includes(what)) await native();
     if (['gate', 'page'].includes(what)) await streamed();
     ask('state'); // Still the same Cue at the end.

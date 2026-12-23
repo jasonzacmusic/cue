@@ -48,6 +48,7 @@ done
 echo "== Cue's shield"
 npm ci --prefix "$CUE/quest/shield" --ignore-scripts --no-audit --no-fund
 npm run build --prefix "$CUE/quest/shield"
+node --test "$CUE/quest/test/shield-sites.test.js"
 rm -rf app/src/main/assets/extensions/cue_shield
 cp -R "$CUE/quest/shield/dist" app/src/main/assets/extensions/cue_shield
 python3 - "$CUE/quest/shield/src/vrscreen.js" app/src/main/cpp/CueCinemaShader.h <<'PYSHADER'
@@ -177,7 +178,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
   for attempt in 1 2 3 4; do
     if ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
       --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest' \
-      --tests '*CueStartPageTest' --tests '*CueVrLibraryTest' 2>&1 | tee "$WORK/tests.log"; then break; fi
+      --tests '*CueStartPageTest' --tests '*CueVrLibraryTest' --tests '*CueCinemaCloseTest' --tests '*LivePortsTest' 2>&1 | tee "$WORK/tests.log"; then break; fi
     # The tests fetch an Android library from Maven as they start, and that sometimes fails. Only
     # then try again: a test that fails for any other reason ends the build here.
     grep -rhE 'AssertionError: |ComparisonFailure: ' app/build/test-results 2>/dev/null | sort -u | head -20 || true
@@ -189,7 +190,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
   done
   mkdir -p "$WORK/out" && cp -R app/build/cue-pictures "$WORK/out/"
 fi
-if [ "$NAME" = Cue-quest ] && grep -rqi cueAudit app/src --include="*.java" --include="*.cpp"; then
+if [ "$NAME" = Cue-quest ] && grep -rqi cueAudit app/src --include="*.java" --include="*.kt" --include="*.cpp"; then
   echo "The audit door is in the real app"; exit 1
 fi
 APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"

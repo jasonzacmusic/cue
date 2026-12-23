@@ -78,6 +78,24 @@
             case "seek":
                 new CueFilmActions().seek(Long.parseLong(text), false);
                 break;
+            case "watch-main": // From here on Android writes down every use of the network or the disk on the main thread.
+                android.os.StrictMode.setThreadPolicy(new android.os.StrictMode.ThreadPolicy.Builder(android.os.StrictMode.getThreadPolicy())
+                        .detectNetwork().detectDiskReads().detectDiskWrites().penaltyLog().build());
+                break;
+            case "quit": // As when Cue is closed from the headset's own menu.
+                mCueCinemaMain.post(this::finish);
+                break;
+            case "unlink": // Cue loses its shield from here on, until one of the two starts again.
+                com.igalia.wolvic.browser.components.CueAuditLink.lose();
+                break;
+            case "vanish": // In, or ended: as with the buttons.
+                if ("end".equals(text)) mWindows.exitPrivateMode(); else mWindows.enterPrivateMode();
+                break;
+            case "shield": { // For the site in front, as with the button in the address bar.
+                com.igalia.wolvic.browser.content.TrackingProtectionStore sites = SessionStore.get().getTrackingProtectionStore();
+                if ("off".equals(text)) sites.add(window.getSession()); else sites.remove(window.getSession());
+                break;
+            }
             case "state":
                 break;
             default:
@@ -143,6 +161,7 @@
                 .put("immersive", mIsPresentingImmersive.getValue()).put("room", isPassthroughEnabled()).put("canRoom", isPassthroughSupported())
                 .put("keyboard", mKeyboard != null && mKeyboard.isVisible()).put("backs", mBackHandlers.size()).put("paused", mWindows.isPaused())
                 .put("players", ((android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE)).getActivePlaybackConfigurations().size())
+                .put("vanish", mWindows.isInPrivateMode()).put("shield", com.igalia.wolvic.browser.components.CueAuditLink.state())
                 .put("dialogs", dialogs);
         return state;
     }
