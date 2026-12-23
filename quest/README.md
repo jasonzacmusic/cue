@@ -36,10 +36,14 @@ Every way out ends in one place in the app (`cueStopCinema`) and one in the page
 |---|---|
 | `quest/test/vr-page-gate.js` | The page's side in Chromium and in Firefox, with a stand-in headset: ten times by the app's player, ten times by WebXR, out by the bar, Back, the site, the end, an error, sleep and a lost picture |
 | `quest/test/vr-gate.js` | The app itself over the cable, in the audit copy: the same, with real presses, a second tab with sound and a tab closed in the middle |
-| `quest/test/run.sh` | Shapes, marks, sections, addresses, resuming, and that the app and the copying script sort alike |
+| `quest/test/run.sh` | Every order in which a window can be drawn, drawn again, dropped and shut down, shapes, marks, sections, addresses, resuming, and that the app and the copying script sort alike |
 | `CueVrLibraryTest` | The library and the controls drawn from their real layouts, Vanish, history off, saved videos and sites |
 
 `CUE_AUDIT=1` builds the audit copy, an app of its own (`…quest.audit`) that a computer on the cable may drive. `quest/audit` is added to that copy and the flat one only, and the build stops if it is found in the real app.
+
+### A crash that was there before
+
+The renderer asks the app to say when a window has been drawn. A window that shows the New Tab page and then a website said so twice, and the second time ran a function that had been freed: Cue closed, now and then, as the first page opened. It is in the browser Cue is built on, so 0.7.0 and 0.8.0 have it too. Seen on a Quest 3 on 23 December 2026 in one run of two. The renderer now keeps those functions itself, hands out numbers and runs each one once (`CueCallbacks.h`).
 
 ### Left for 0.9.1
 

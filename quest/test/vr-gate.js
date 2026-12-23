@@ -1,12 +1,13 @@
 // Into VR and out again, in the app itself, over the cable: node quest/test/vr-gate.js [what] [options]
 //
-//   gate                    all of it: ten times in and out by the app's own player, and by the page's (WebXR)
-//   native | page           one half of it
+//   gate                    all of it: opened anew, then ten times in and out by the app's own player, and by the page's (WebXR)
+//   fresh | native | page   one part of it: opened anew ten times (it closes and opens the audit copy), and the two halves
 //   state                   what Cue says is going on now
 //   open <address>          open a page in the tab in front        tab <address>   in a new tab
 //   tap <x,y>               press at a share of the page, 0.5,0.5 being its middle
 //   back | trigger          the B/Y button; a trigger beside the bar
 //   press <name>            a button of the player's bar: Pause, "Forward 30 seconds", "Close the film", Room, Save ...
+//                           or of a message in front of the windows
 //   seek <milliseconds> | close-tab | sleep | wake
 //
 //   --package <name>  (com.nathanielschool.cue.quest.audit)   --serial <adb serial>
@@ -51,10 +52,43 @@ const quote = (text) => `'${String(text).replace(/'/g, `'\\''`)}'`;
 function ask(order, text = '') {
   const out = adb('shell', `am broadcast -a com.nathanielschool.cue.AUDIT -p ${PACKAGE} --es do ${quote(order)} --es text ${quote(text)}`);
   const said = /data="(.*)"/s.exec(out);
-  if (!said) throw new Error(`No answer from ${PACKAGE}. Is the audit copy open?\n${out.trim()}`);
+  if (!said) throw new Error(gone() || `No answer from ${PACKAGE}, which is running (process ${process_()}). It may be stuck.\n${out.trim()}`);
   const state = JSON.parse(said[1]);
   if (state.wrong) throw new Error(state.wrong);
+  if (started && process_() !== started) throw new Error(gone());
   return state;
+}
+
+// ---- Whether Cue itself is still there
+let started = '';
+const process_ = () => { try { return adb('shell', `pidof ${PACKAGE}`).trim(); } catch { return ''; } };
+/** Says so when Cue closed or was started again, and keeps what Android wrote down about it. */
+function gone() {
+  const now = process_();
+  if (now && (!started || now === started)) return '';
+  if (!started) return `${PACKAGE} is not open. Open it first.`;
+  let log = '';
+  try { log = adb('logcat', '-b', 'crash', '-d', '-t', '400'); } catch { /* said below */ }
+  // Only this run's: the headset keeps older ones.
+  const mine = log.split('\n').filter((line) => new RegExp(`^\\S+ \\S+ +${started} |pid: ${started},`).test(line)).length > 0;
+  const file = path.join(os.tmpdir(), `cue-crash-${started}-${Date.now()}.txt`);
+  if (mine) fs.writeFileSync(file, log);
+  const frames = log.split('\n').filter((line) => /Fatal signal|FATAL EXCEPTION|signal \d+ \(|Abort message|#0\d |Caused by|^.*AndroidRuntime: +at /.test(line)).slice(-14);
+  return `Cue crashed: process ${started} is gone${now ? ` and Android opened it again as ${now}` : ''}.${mine ? ` The whole report: ${file}\n${frames.join('\n')}` : ' Android kept no crash report, so the system may have closed it.'}`;
+}
+
+/** The headset itself in the way: asleep, its own message in front, or no idea where it is. That is not a fault in Cue. */
+function blocked(state = ask('state')) {
+  if (state.paused) return 'headset blocked: Cue is paused (tracking lost, the headset asleep, or one of its own messages in front?)';
+  const why = page && page.hidden ? 'the page is hidden'
+      : ['none', 'focused'].includes(state.headset) ? '' : `Cue is not in front (the headset says "${state.headset}")`;
+  if (!why && (state.headset === 'none' || state.placeKnown)) return '';
+  return `headset blocked: ${why || 'Cue is in front'} (${state.headset === 'none' ? 'is the screen on?' : state.placeSeen ? 'tracking is fine, so is one of the headset\'s own messages in front, or is it asleep?' : 'tracking lost?'})`;
+}
+function clear() {
+  const state = ask('state'), why = blocked(state);
+  if (why) throw new Error(why);
+  if (state.dialogs.length) throw new Error(`Cue has a message in front (${state.dialogs.join(', ')}). Answer it first: press <the button's name>.`);
 }
 async function until(say, test, ms = 15000) {
   const end = Date.now() + ms;
@@ -62,7 +96,7 @@ async function until(say, test, ms = 15000) {
   for (;;) {
     last = await test();
     if (last) return last;
-    if (Date.now() > end) throw new Error(`${say}: not within ${ms / 1000} s. Cue: ${JSON.stringify(ask('state'))} Page: ${JSON.stringify(page)}`);
+    if (Date.now() > end) throw new Error(blocked() || `${say}: not within ${ms / 1000} s. Cue: ${JSON.stringify(ask('state'))} Page: ${JSON.stringify(page)}`);
     await wait(250);
   }
 }
@@ -111,8 +145,14 @@ async function look() {
 
 async function openPage(query) {
   page = null;
+  clear();
   ask('open', `http://localhost:${PORT}/?${query}`);
-  await until('the page opens', () => page && page.ready >= 2, 40000);
+  let shown = Date.now();
+  await until('the page opens', () => {
+    if (!page?.hidden) shown = Date.now();
+    else if (Date.now() - shown > 4000) throw new Error(blocked());
+    return page && page.ready >= 2;
+  }, 40000);
   await wait(800);
 }
 async function play(on) {
@@ -256,17 +296,40 @@ async function streamed() {
   await second(inside, () => openPageInTab('stream'));
 }
 
+/** Cue opened anew, and at once a website where the New Tab page was: a window is told twice that it has been drawn. */
+async function openedAnew() {
+  console.log('\n== Opened anew, and straight to a website, ten times');
+  for (let index = 1; index <= 10; index++) {
+    started = '';
+    adb('shell', `am force-stop ${PACKAGE}`);
+    adb('shell', `am start -n ${PACKAGE}/com.igalia.wolvic.VRBrowserActivity`);
+    for (const end = Date.now() + 40000; ;) {
+      await wait(1000);
+      try { if (ask('state').windows.length) break; } catch (error) { if (Date.now() > end) throw error; }
+    }
+    started = process_();
+    await openPage('film=/clip.mp4');
+    await wait(3000);
+    ask('state');
+    check(`opened ${index}: Cue is still there after the page is drawn`, process_() === started);
+  }
+}
+
 (async () => {
   find();
   if (what === 'sleep') return void adb('shell', 'input keyevent KEYCODE_SLEEP');
   if (what === 'wake') return void adb('shell', 'input keyevent KEYCODE_WAKEUP');
-  if (!['gate', 'native', 'page'].includes(what)) { console.log(JSON.stringify(ask(what, words.join(' ')), null, 1)); return; }
+  if (!['gate', 'fresh', 'native', 'page'].includes(what)) { console.log(JSON.stringify(ask(what, words.join(' ')), null, 1)); return; }
   await new Promise((go) => { server.listen(PORT, '127.0.0.1', go); });
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
   try {
+    started = process_();
+    if (!started) throw new Error(gone());
     ask('state');
-    if (what !== 'page') await native();
-    if (what !== 'native') await streamed();
+    if (['gate', 'fresh'].includes(what)) await openedAnew();
+    if (['gate', 'native'].includes(what)) await native();
+    if (['gate', 'page'].includes(what)) await streamed();
+    ask('state'); // Still the same Cue at the end.
   } finally {
     adb('reverse', '--remove', `tcp:${PORT}`);
     server.close();

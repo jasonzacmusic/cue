@@ -5,11 +5,12 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
 
 ---
  app/build.gradle                              |    2 +-
- .../com/igalia/wolvic/VRBrowserActivity.java  |  672 ++++++++++-
+ .../com/igalia/wolvic/FinalizerRunnable.java  |   14 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  674 ++++++++++-
  .../wolvic/browser/CueCinemaPlayer.java       |  166 ++-
  .../wolvic/browser/extensions/CueShield.kt    |   19 +-
  .../wolvic/ui/viewmodel/WindowViewModel.java  |    2 +-
- .../wolvic/ui/views/CueCinemaBarView.java     |  532 +++++++++
+ .../wolvic/ui/views/CueCinemaBarView.java     |  537 +++++++++
  .../wolvic/ui/views/CueCirclesDeckView.java   |   13 +
  .../wolvic/ui/views/library/LibraryPanel.java |   17 +
  .../ui/views/library/VrLibraryView.java       |  102 ++
@@ -28,14 +29,16 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../com/igalia/wolvic/vrlibrary/VrStated.java |  266 +++++
  .../com/igalia/wolvic/vrlibrary/VrStyle.java  |  105 ++
  .../com/igalia/wolvic/vrlibrary/VrTitle.java  |   72 ++
- app/src/main/cpp/BrowserWorld.cpp             |  185 ++-
+ app/src/main/cpp/BrowserWorld.cpp             |  198 +++-
  app/src/main/cpp/BrowserWorld.h               |    2 +
+ app/src/main/cpp/CueCallbacks.h               |   79 ++
  app/src/main/cpp/CueCinemaSurface.cpp         |   20 +-
  app/src/main/cpp/CueCinemaSurface.h           |    1 +
+ app/src/main/cpp/VRBrowser.cpp                |   16 +-
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
  .../igalia/wolvic/ui/CueVrLibraryTest.java    |  787 +++++++++++++
- 31 files changed, 5484 insertions(+), 61 deletions(-)
+ 34 files changed, 5584 insertions(+), 90 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
@@ -49,6 +52,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrStated.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrStyle.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrTitle.java
+ create mode 100644 app/src/main/cpp/CueCallbacks.h
  create mode 100644 app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
 
 diff --git a/app/build.gradle b/app/build.gradle
@@ -64,8 +68,46 @@ index fd2af62..750bac7 100644
  def CHROMIUM_VERSION_NAME = '1.5'
  
  android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java b/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
+index 3890ffe..94fe653 100644
+--- a/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
++++ b/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
+@@ -5,9 +5,7 @@
+ 
+ package com.igalia.wolvic;
+ 
+-import android.view.Surface;
+-
+-import com.igalia.wolvic.ui.widgets.Widget;
++import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ public class FinalizerRunnable implements Runnable {
+     public FinalizerRunnable(Runnable callback, Runnable destroyCallback) {
+@@ -16,17 +14,17 @@ public class FinalizerRunnable implements Runnable {
+     }
+     @Override
+     public void run() {
+-        mExecuted = true;
++        mExecuted.set(true);
+         mCallback.run();
+     }
+     protected void finalize()
+     {
+-        if (mExecuted)
+-            return;
+-        mDestroyCallback.run();
++        // On the finaliser's own thread, and once.
++        if (mExecuted.compareAndSet(false, true))
++            mDestroyCallback.run();
+     }
+ 
+     private Runnable mCallback;
+     private Runnable mDestroyCallback;
+-    private boolean mExecuted = false;
++    private final AtomicBoolean mExecuted = new AtomicBoolean();
+ }
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index fdc6193..0693ed7 100644
+index fdc6193..ecdde5f 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 @@ -79,6 +79,8 @@ import com.igalia.wolvic.ui.adapters.Language;
@@ -154,7 +196,16 @@ index fdc6193..0693ed7 100644
  
          mAudioEngine.resumeEngine();
          for (Widget widget: mWidgets.values()) {
-@@ -1817,7 +1848,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -1510,6 +1541,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     queueRunnable(() -> runCallbackNative(aCallback));
+                 }
+                 Log.d(LOGTAG, "Compositor resume end");
++            } else if (aCallback != 0) {
++                queueRunnable(() -> deleteCallbackNative(aCallback));
+             }
+         }, 20);
+     }
+@@ -1817,7 +1850,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
  
      @SuppressWarnings("BooleanMethodIsAlwaysInverted")
      private boolean isWidgetInputEnabled(Widget aWidget) {
@@ -164,7 +215,7 @@ index fdc6193..0693ed7 100644
      }
  
      // WidgetManagerDelegate
-@@ -2176,19 +2208,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2176,19 +2210,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      private void cueHandleCinema(JSONObject message) {
          String type = message.optString("type");
          String id = message.optString("id");
@@ -196,7 +247,7 @@ index fdc6193..0693ed7 100644
              } else if ("cinemaPick".equals(type)) {
                  Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                          .setType("video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-@@ -2199,12 +2240,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2199,12 +2242,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
                      startActivityForResult(picker, CUE_CINEMA_PICKER);
                  } catch (android.content.ActivityNotFoundException ex) {
                      mCueCinemaPicker = null;
@@ -211,7 +262,7 @@ index fdc6193..0693ed7 100644
                  } else {
                      cueStartCinema(message);
                  }
-@@ -2216,13 +2257,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2216,13 +2259,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
          WindowWidget window = mWindows.getFocusedWindow();
          Session session = window == null ? null : window.getSession();
          return session != null && session.isPrivateMode() == message.optBoolean("private")
@@ -233,7 +284,7 @@ index fdc6193..0693ed7 100644
          if (requestCode != CUE_CINEMA_PICKER || mCueCinemaPicker == null) return;
          JSONObject request = mCueCinemaPicker;
          mCueCinemaPicker = null;
-@@ -2237,16 +2285,129 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2237,16 +2287,129 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
              request.put("url", uri.toString());
              cueStartCinema(request);
          } catch (org.json.JSONException e) {
@@ -367,7 +418,7 @@ index fdc6193..0693ed7 100644
          pushBackHandler(mCueCinemaBack);
          mCueCinemaMain.postDelayed(mCueCinemaTimeout, 18000);
          queueRunnable(() -> {
-@@ -2255,6 +2416,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2255,6 +2418,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
          });
      }
  
@@ -388,7 +439,7 @@ index fdc6193..0693ed7 100644
      private static float[] cueReadOptics(JSONArray data) {
          float[] defaults = {0, 0, 0, 0, 0, 1.55f, 1, 0, 0, 1, 0, 0, 1, 0, .14f, .12f, .65f, 0, 1, 0, 1, 1, 1};
          if (data == null || data.length() != defaults.length) return defaults;
-@@ -2273,60 +2448,499 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2273,60 +2450,499 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
              Surface surface = null;
              try {
                  if (texture == null || texture.isReleased()) {
@@ -902,7 +953,7 @@ index fdc6193..0693ed7 100644
      }
  
      private native void cueCinemaStartNative(int token);
-@@ -2334,6 +2948,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2334,6 +2950,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      private native void cueCinemaSizeNative(int token, int width, int height, float aspect);
      private native void cueCinemaReadyNative(int token);
      private native void cueCinemaStopNative(int token);
@@ -1214,10 +1265,10 @@ index d3086ae..815abbd 100644
              } else if (contentType == Windows.ContentType.NEW_TAB) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
 new file mode 100644
-index 0000000..06135b4
+index 0000000..6a34d95
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,537 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1355,7 +1406,6 @@ index 0000000..06135b4
 +        @Override
 +        public boolean onTouchEvent(MotionEvent aEvent) {
 +            if (!isEnabled()) return true;
-+            float inside = dp(getContext(), 11);
 +            switch (aEvent.getActionMasked()) {
 +                case MotionEvent.ACTION_DOWN:
 +                    mHeld = true;
@@ -1363,7 +1413,7 @@ index 0000000..06135b4
 +                    // fall through
 +                case MotionEvent.ACTION_MOVE:
 +                    if (mHeld) {
-+                        mValue = Math.max(0f, Math.min(1f, (aEvent.getX() - inside) / Math.max(1f, getWidth() - 2 * inside)));
++                        mValue = at(aEvent.getX());
 +                        mListener.onSlide(mValue, false);
 +                    }
 +                    break;
@@ -1371,6 +1421,7 @@ index 0000000..06135b4
 +                case MotionEvent.ACTION_CANCEL:
 +                    if (mHeld) {
 +                        mHeld = false;
++                        if (aEvent.getActionMasked() == MotionEvent.ACTION_UP) mValue = at(aEvent.getX());
 +                        mListener.onSlide(mValue, true);
 +                    }
 +                    break;
@@ -1379,6 +1430,11 @@ index 0000000..06135b4
 +            }
 +            invalidate();
 +            return true;
++        }
++
++        private float at(float aX) {
++            float inside = dp(getContext(), 11);
++            return Math.max(0f, Math.min(1f, (aX - inside) / Math.max(1f, getWidth() - 2 * inside)));
 +        }
 +    }
 +
@@ -5166,10 +5222,18 @@ index 0000000..1abed8e
 +    }
 +}
 diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
-index 0743c63..93d4d43 100644
+index 0743c63..a418059 100644
 --- a/app/src/main/cpp/BrowserWorld.cpp
 +++ b/app/src/main/cpp/BrowserWorld.cpp
-@@ -315,6 +315,15 @@ struct BrowserWorld::State {
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "BrowserWorld.h"
++#include "CueCallbacks.h"
+ #include "CueCinemaSurface.h"
+ #include "CuePress.h"
+ #include "Controller.h"
+@@ -315,6 +316,15 @@ struct BrowserWorld::State {
    WidgetPtr FindCueTouchKeyboard() const;
    WidgetPtr FindCueKeyboard() const;
    void CueAnchorKeyboardToHead();
@@ -5185,7 +5249,7 @@ index 0743c63..93d4d43 100644
  
    State() : paused(true), glInitialized(false), modelsLoaded(false), env(nullptr), cylinderDensity(0.0f), nearClip(0.1f),
              farClip(300.0f), activity(nullptr), windowsInitialized(false), exitImmersiveRequested(false), loaderDelay(0) {
-@@ -536,8 +545,9 @@ BrowserWorld::State::FindCueKeyboard() const {
+@@ -536,8 +546,9 @@ BrowserWorld::State::FindCueKeyboard() const {
    return nullptr;
  }
  
@@ -5197,7 +5261,7 @@ index 0743c63..93d4d43 100644
    const vrb::Matrix head = device->GetHeadTransform();
    const vrb::Vector pos = head.GetTranslation();
    vrb::Vector fwd = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f)).Normalize();
-@@ -572,10 +582,126 @@ BrowserWorld::State::CueAnchorKeyboardToHead() {
+@@ -572,10 +583,126 @@ BrowserWorld::State::CueAnchorKeyboardToHead() {
    world.At(1, 0) = up.x();    world.At(1, 1) = up.y();    world.At(1, 2) = up.z();
    world.At(2, 0) = back.x();  world.At(2, 1) = back.y();  world.At(2, 2) = back.z();
    world.At(3, 0) = pos.x();   world.At(3, 1) = pos.y();   world.At(3, 2) = pos.z();
@@ -5325,7 +5389,7 @@ index 0743c63..93d4d43 100644
  // "Follows me": when the keyboard has been far out of view for 2 seconds (the head turned more
  // than ~80 degrees away, e.g. sitting up -> lying down), bring it back in front. Never while a
  // fingertip is at it. Glancing at the page while typing stays well inside that angle.
-@@ -1062,11 +1188,21 @@ BrowserWorld::State::UpdateCueInputs() {
+@@ -1062,11 +1189,21 @@ BrowserWorld::State::UpdateCueInputs() {
  void
  BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
    if (cueCinema) {
@@ -5349,7 +5413,7 @@ index 0743c63..93d4d43 100644
        auto& optics = cueCinema->optics;
        if (controller.numAxes > device::kImmersiveAxisThumbstickY) {
          float x = controller.immersiveAxes[device::kImmersiveAxisThumbstickX];
-@@ -1093,13 +1229,7 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+@@ -1093,13 +1230,7 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
          }
        }
        controller.lastButtonState = controller.buttonState;
@@ -5363,7 +5427,15 @@ index 0743c63..93d4d43 100644
      return;
    }
    EnsureControllerFocused();
-@@ -2356,6 +2486,11 @@ BrowserWorld::UpdateWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement
+@@ -1917,6 +2048,7 @@ void
+ BrowserWorld::ShutdownJava() {
+   ASSERT_ON_RENDER_THREAD();
+   VRB_LOG("BrowserWorld::ShutdownJava");
++  CueCallbacks::Shared().Clear();
+   EngineSurfaceTexture::ShutdownJava();
+   VRBrowser::ShutdownJava();
+   if (m.env) {
+@@ -2356,6 +2488,11 @@ BrowserWorld::UpdateWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement
        oldHeight = widget->GetPlacement()->height;
    }
  
@@ -5375,7 +5447,7 @@ index 0743c63..93d4d43 100644
    widget->SetPlacement(aPlacement);
    m.UpdateWidgetCylinder(widget, m.cylinderDensity);
    widget->ToggleWidget(aPlacement->visible);
-@@ -2392,6 +2527,7 @@ BrowserWorld::RemoveWidget(int32_t aHandle) {
+@@ -2392,6 +2529,7 @@ BrowserWorld::RemoveWidget(int32_t aHandle) {
    ASSERT_ON_RENDER_THREAD();
    WidgetPtr widget = m.GetWidget(aHandle);
    if (widget) {
@@ -5383,7 +5455,7 @@ index 0743c63..93d4d43 100644
      widget->ResetFirstDraw();
      widget->GetRoot()->RemoveFromParents();
      auto it = std::find(m.widgets.begin(), m.widgets.end(), widget);
-@@ -2604,6 +2740,8 @@ BrowserWorld::LayoutWidget(int32_t aHandle) {
+@@ -2604,6 +2742,8 @@ BrowserWorld::LayoutWidget(int32_t aHandle) {
    if (!parent && m.cueKeyboardAnchored && aPlacement->name.rfind("CueTouchKeyboard", 0) == 0) {
      // Offsets, tilt and size are in the head's frame at the moment the keyboard was placed.
      widget->SetTransform(m.cueKeyboardAnchor.PostMultiply(transform));
@@ -5392,7 +5464,7 @@ index 0743c63..93d4d43 100644
    } else {
      widget->SetTransform(parent ? parent->GetTransform().PostMultiply(transform) : transform);
    }
-@@ -2663,6 +2801,20 @@ BrowserWorld::CueCinemaReady(int token) {
+@@ -2663,6 +2803,20 @@ BrowserWorld::CueCinemaReady(int token) {
    if (m.cueCinema && m.cueCinema->token == token) m.cueCinema->SetReady();
  }
  
@@ -5413,7 +5485,7 @@ index 0743c63..93d4d43 100644
  void
  BrowserWorld::CueCinemaStop(int token) {
    if (m.cueCinema && m.cueCinema->token == token) {
-@@ -2837,6 +2989,7 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+@@ -2837,6 +2991,7 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
  
    if (m.cueCinema && m.cueCinema->Draw(*camera, m.device->GetHeadTransform(), aEye,
                                        m.device->IsPassthroughEnabled())) {
@@ -5421,7 +5493,7 @@ index 0743c63..93d4d43 100644
      return;
    }
  
-@@ -3232,6 +3385,16 @@ JNI_METHOD(void, cueCinemaReadyNative)
+@@ -3232,6 +3387,16 @@ JNI_METHOD(void, cueCinemaReadyNative)
    crow::BrowserWorld::Instance().CueCinemaReady(token);
  }
  
@@ -5438,6 +5510,28 @@ index 0743c63..93d4d43 100644
  JNI_METHOD(void, cueCinemaStopNative)
  (JNIEnv*, jobject, jint token) {
    crow::BrowserWorld::Instance().CueCinemaStop(token);
+@@ -3278,19 +3443,12 @@ JNI_METHOD(void, setCylinderDensityNative)
+ 
+ JNI_METHOD(void, runCallbackNative)
+ (JNIEnv*, jobject, jlong aCallback) {
+-  if (aCallback) {
+-    auto func = reinterpret_cast<std::function<void()> *>((uintptr_t)aCallback);
+-    (*func)();
+-    delete func;
+-  }
++  crow::CueCallbacks::Shared().Run(aCallback);
+ }
+ 
+ JNI_METHOD(void, deleteCallbackNative)
+ (JNIEnv*, jobject, jlong aCallback) {
+-  if (aCallback) {
+-    auto func = reinterpret_cast<std::function<void()> *>((uintptr_t)aCallback);
+-    delete func;
+-  }
++  crow::CueCallbacks::Shared().Drop(aCallback);
+ }
+ 
+ JNI_METHOD(void, setWebXRIntersitialStateNative)
 diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
 index 6686999..3747665 100644
 --- a/app/src/main/cpp/BrowserWorld.h
@@ -5451,6 +5545,91 @@ index 6686999..3747665 100644
    void CueCinemaStop(int token);
    void ShowVRVideo(const int aWindowHandle, const int aVideoProjection);
    void HideVRVideo();
+diff --git a/app/src/main/cpp/CueCallbacks.h b/app/src/main/cpp/CueCallbacks.h
+new file mode 100644
+index 0000000..119ee0b
+--- /dev/null
++++ b/app/src/main/cpp/CueCallbacks.h
+@@ -0,0 +1,79 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef CUE_CALLBACKS_H
++#define CUE_CALLBACKS_H
++
++#include <cstdint>
++#include <functional>
++#include <mutex>
++#include <unordered_map>
++#include <utility>
++
++namespace crow {
++
++// The things the renderer asks Java to tell it later, such as "this window has been drawn once".
++//
++// Java gets a number, never an address. The function stays here and is given out once: a window that
++// shows the New Tab page before a website tells its first drawing twice, and Java's finaliser may come
++// at any time. With an address the second of those ran or freed memory that was no longer the
++// function's, and Cue closed. A number that has been used, dropped or never given is simply unknown,
++// and no number is used again.
++class CueCallbacks {
++public:
++  static CueCallbacks& Shared() {
++    static CueCallbacks* sShared = new CueCallbacks(); // Never destroyed: Java's threads outlive statics.
++    return *sShared;
++  }
++
++  // 0 when there is nothing to call.
++  int64_t Keep(std::function<void()> aFunction) {
++    if (!aFunction) return 0;
++    std::lock_guard<std::mutex> lock(mLock);
++    mKept.emplace(++mLast, std::move(aFunction));
++    return mLast;
++  }
++
++  // Runs it if it is still here. True when it ran.
++  bool Run(const int64_t aNumber) {
++    std::function<void()> function = Take(aNumber);
++    if (!function) return false;
++    function(); // Not under the lock: it may keep, run or drop others.
++    return true;
++  }
++
++  bool Drop(const int64_t aNumber) {
++    return (bool) Take(aNumber); // Destroyed here, not under the lock.
++  }
++
++  // The renderer is going away, and with it everything the functions point at.
++  void Clear() {
++    std::unordered_map<int64_t, std::function<void()>> old; // Destroyed last, after the lock is let go.
++    std::lock_guard<std::mutex> lock(mLock);
++    old.swap(mKept);
++  }
++
++  size_t Count() {
++    std::lock_guard<std::mutex> lock(mLock);
++    return mKept.size();
++  }
++
++private:
++  std::function<void()> Take(const int64_t aNumber) {
++    std::lock_guard<std::mutex> lock(mLock);
++    auto found = mKept.find(aNumber);
++    if (found == mKept.end()) return nullptr;
++    std::function<void()> function = std::move(found->second);
++    mKept.erase(found);
++    return function;
++  }
++
++  std::mutex mLock;
++  std::unordered_map<int64_t, std::function<void()>> mKept;
++  int64_t mLast = 0;
++};
++
++} // namespace crow
++
++#endif // CUE_CALLBACKS_H
 diff --git a/app/src/main/cpp/CueCinemaSurface.cpp b/app/src/main/cpp/CueCinemaSurface.cpp
 index 5da19f7..8d0e486 100644
 --- a/app/src/main/cpp/CueCinemaSurface.cpp
@@ -5508,6 +5687,54 @@ index 6e72403..f1b5bc9 100644
    bool MatchesName(const std::string& name) const;
    void Attach(jobject surfaceTexture);
    bool Draw(const vrb::Camera& camera, const vrb::Matrix& head, device::Eye eye, bool passthrough);
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index da2df19..6bd4d91 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "VRBrowser.h"
++#include "CueCallbacks.h"
+ #include "vrb/ConcreteClass.h"
+ #include "vrb/Logger.h"
+ #include "JNIUtil.h"
+@@ -250,10 +251,7 @@ VRBrowser::DispatchCreateWidget(jint aWidgetHandle, jobject aSurface, jint aWidt
+ void
+ VRBrowser::DispatchCreateWidgetLayer(jint aWidgetHandle, jobject aSurface, jint aWidth, jint aHeight, const std::function<void()>& aFirstCompositeCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sDispatchCreateWidgetLayer, __FUNCTION__)) { return; }
+-  jlong callback = 0;
+-  if (aFirstCompositeCallback) {
+-    callback = reinterpret_cast<jlong>(new std::function<void()>(aFirstCompositeCallback));
+-  }
++  jlong callback = CueCallbacks::Shared().Keep(aFirstCompositeCallback);
+   sEnv->CallVoidMethod(sActivity, sDispatchCreateWidgetLayer, aWidgetHandle, aSurface, aWidth, aHeight, callback);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+@@ -325,10 +323,7 @@ VRBrowser::OnEnterWebXR() {
+ void
+ VRBrowser::OnExitWebXR(const std::function<void()>& aCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnExitWebXR, __FUNCTION__)) { return; }
+-  jlong callback = 0;
+-  if (aCallback) {
+-    callback = reinterpret_cast<jlong>(new std::function<void()>(aCallback));
+-  }
++  jlong callback = CueCallbacks::Shared().Keep(aCallback);
+   sEnv->CallVoidMethod(sActivity, sOnExitWebXR, callback);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+@@ -348,10 +343,7 @@ void VRBrowser::OnWebXRRenderStateChange(const bool aRendering) {
+ void
+ VRBrowser::RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sRenderPointerLayer, __FUNCTION__)) { return; }
+-  jlong callback = 0;
+-  if (aFirstCompositeCallback) {
+-    callback = reinterpret_cast<jlong>(new std::function<void()>(aFirstCompositeCallback));
+-  }
++  jlong callback = CueCallbacks::Shared().Keep(aFirstCompositeCallback);
+   sEnv->CallVoidMethod(sActivity, sRenderPointerLayer, aSurface, color, callback);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
 diff --git a/app/src/main/res/layout/library.xml b/app/src/main/res/layout/library.xml
 index b63d4d7..10b9f08 100644
 --- a/app/src/main/res/layout/library.xml

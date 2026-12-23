@@ -6,6 +6,9 @@
 
     private BroadcastReceiver mCueAudit;
 
+    /** What OpenXR says: the session's state, and + 256 / 512 / 1024 when the head's turn, its place and its place by sight are known. */
+    private native int cueAuditHeadsetNative();
+
     private void cueAuditStart() {
         mCueAudit = new BroadcastReceiver() {
             @Override
@@ -63,8 +66,11 @@
             case "trigger": // Beside the bar, while a film fills the view.
                 toggleCueCinemaPlayback();
                 break;
-            case "press": { // A button of the player's bar, by its name.
+            case "press": { // A button by its name: of the player's bar, or of a message in front.
                 View button = mCueCinemaBar == null || !mCueCinemaBar.isVisible() ? null : cueAuditNamed(mCueCinemaBar.view(), text);
+                for (Widget widget : mWidgets.values()) {
+                    if (button == null && widget instanceof com.igalia.wolvic.ui.widgets.dialogs.UIDialog && widget.isVisible()) button = cueAuditNamed((View) widget, text);
+                }
                 if (button == null) throw new IllegalStateException("no button " + text);
                 button.performClick();
                 break;
@@ -124,6 +130,11 @@
             asked.countDown();
         });
         boolean answered = asked.await(400, java.util.concurrent.TimeUnit.MILLISECONDS);
+        int headset = cueAuditHeadsetNative();
+        String[] says = {"unknown", "idle", "ready", "synchronized", "visible", "focused", "stopping", "loss pending", "exiting"};
+        state.put("headset", headset < 0 ? "none" : says[Math.min(headset & 255, says.length - 1)])
+                .put("turnKnown", headset > 0 && (headset & 256) != 0).put("placeKnown", headset > 0 && (headset & 512) != 0)
+                .put("placeSeen", headset > 0 && (headset & 1024) != 0);
         state.put("windows", windows).put("tabs", tabs).put("pagesPlaying", playing)
                 .put("film", mCueCinemaRequest != null).put("filmShown", mCueFilmShown).put("filmDrawn", answered ? (Object) drawn[0] : "no answer")
                 .put("filmPlaying", mCueCinemaPlayer != null && mCueCinemaPlayer.isPlaying())

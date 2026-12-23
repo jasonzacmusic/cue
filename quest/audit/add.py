@@ -18,3 +18,30 @@ s = windows.read_text()
 old = '    private void closeTabs('
 assert s.count(old) == 1
 windows.write_text(s.replace(old, '    public void closeTabs('))
+
+
+# The renderer's word on whether the headset can see where it is and whether Cue is in front of its own menus.
+def put(path, *changes):
+    page = Path(path)
+    s = page.read_text()
+    for old, new in changes:
+        assert s.count(old) == 1, (path, old)
+        s = s.replace(old, new)
+    page.write_text(s)
+
+
+put('app/src/main/cpp/BrowserWorld.cpp',
+    ('JNI_METHOD(void, runCallbackNative)\n',
+     'JNI_METHOD(jint, cueAuditHeadsetNative)\n(JNIEnv*, jobject) {\n  return sCueAuditHeadset.load();\n}\n\nJNI_METHOD(void, runCallbackNative)\n'),
+    ('#include <functional>\n', '#include <atomic>\n#include <functional>\n\nstd::atomic<int> sCueAuditHeadset{-1};\n'))
+put('app/src/openxr/cpp/DeviceDelegateOpenXR.cpp',
+    ('#include <vector>\n', '#include <atomic>\n#include <vector>\n\nextern std::atomic<int> sCueAuditHeadset;\n'),
+    ('    auto previousSessionState = std::exchange(sessionState, event.state);\n',
+     '    auto previousSessionState = std::exchange(sessionState, event.state);\n'
+     '    sCueAuditHeadset = (int) event.state; // Until a frame says where the head is.\n'),
+    ('  CHECK_XRCMD(xrLocateSpace(m.viewSpace, m.localSpace, m.predictedDisplayTime, &location));\n',
+     '  CHECK_XRCMD(xrLocateSpace(m.viewSpace, m.localSpace, m.predictedDisplayTime, &location));\n'
+     '  sCueAuditHeadset = (int) m.sessionState\n'
+     '      | (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT ? 256 : 0)\n'
+     '      | (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT ? 512 : 0)\n'
+     '      | (location.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT ? 1024 : 0);\n'))
