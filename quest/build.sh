@@ -174,7 +174,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
   for attempt in 1 2 3 4; do
     if ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
       --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest' \
-      --tests '*CueStartPageTest'; then break; fi
+      --tests '*CueStartPageTest' --tests '*CueVrLibraryTest'; then break; fi
     # The tests fetch an Android library from Maven as they start, and that sometimes fails. Only
     # then try again: a test that fails for any other reason ends the build here.
     [ "$attempt" -lt 4 ] || exit 1

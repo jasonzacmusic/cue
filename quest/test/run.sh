@@ -14,7 +14,11 @@ clang++ -std=c++17 -Wall -Werror -I "$app/main/cpp" "$here/cue_press_test.cpp" -
 "$out/press"
 "${bin}javac" -d "$out/java" -sourcepath "$here/stubs" \
   "$java/browser/engine/CueTabRules.java" "$java/input/CueKeyboardDock.java" "$java/input/MotionEventGenerator.java" \
-  "$here/CueTabRulesTest.java" "$here/CueKeyboardDockTest.java" "$here/TwoHandTypingTest.java"
+  "$java"/vrlibrary/Vr{Shape,Title,Memory,Film,Shelves,Stated}.java \
+  "$here/CueTabRulesTest.java" "$here/CueKeyboardDockTest.java" "$here/TwoHandTypingTest.java" "$here/VrLibraryTest.java"
 "${bin}java" -cp "$out/java" com.igalia.wolvic.browser.engine.CueTabRulesTest
 "${bin}java" -cp "$out/java" CueKeyboardDockTest
 "${bin}java" -cp "$out/java" TwoHandTypingTest
+"${bin}java" -cp "$out/java" VrLibraryTest
+python3 "$here/vr_shape_test.py" "${bin}java" "$out/java"
+bash "$here/send_test.sh"
