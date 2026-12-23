@@ -1,0 +1,138 @@
+
+    // ---- The audit copy only. quest/build.sh puts this in for CUE_AUDIT=1 and CUE_FLAT=1; the real app never has it.
+    //
+    // Lets quest/test/vr-gate.js drive Cue over the cable: open a page, press on it as a hand would, and ask what is
+    // going on. Only the shell of a connected computer may send these (android.permission.DUMP).
+
+    private BroadcastReceiver mCueAudit;
+
+    private void cueAuditStart() {
+        mCueAudit = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String answer;
+                try {
+                    answer = cueAudit(intent);
+                } catch (Exception wrong) {
+                    answer = "{\"wrong\":" + JSONObject.quote(String.valueOf(wrong)) + "}";
+                }
+                setResultData(answer);
+            }
+        };
+        androidx.core.content.ContextCompat.registerReceiver(this, mCueAudit, new IntentFilter("com.nathanielschool.cue.AUDIT"),
+                android.Manifest.permission.DUMP, null, androidx.core.content.ContextCompat.RECEIVER_EXPORTED);
+    }
+
+    private void cueAuditStop() {
+        if (mCueAudit != null) unregisterReceiver(mCueAudit);
+        mCueAudit = null;
+    }
+
+    private String cueAudit(Intent ask) throws Exception {
+        WindowWidget window = mWindows.getFocusedWindow();
+        String what = String.valueOf(ask.getStringExtra("do")), text = String.valueOf(ask.getStringExtra("text"));
+        switch (what) {
+            case "open":
+                window.getSession().loadUri(text);
+                break;
+            case "tab":
+                openNewTabForeground(text);
+                break;
+            case "close-tab":
+                mWindows.closeTabs(java.util.Collections.singletonList(window.getSession()), mWindows.isInPrivateMode(), true);
+                break;
+            case "tap": {
+                // A share of the page's width and height, pressed and let go like a trigger: a real user activation.
+                String[] at = text.split(",");
+                float x = Float.parseFloat(at[0]) * window.getPlacement().textureWidth();
+                float y = Float.parseFloat(at[1]) * window.getPlacement().textureHeight();
+                int[] step = {0};
+                boolean[] pressed = {false, false, true, true, false};
+                Runnable[] hand = new Runnable[1];
+                hand[0] = () -> {
+                    // The pointer trembles a little, as a hand does.
+                    MotionEventGenerator.dispatch(this, window, 0, true, pressed[step[0]], x + step[0] * 0.3f, y);
+                    if (++step[0] < pressed.length) mCueCinemaMain.postDelayed(hand[0], 60);
+                };
+                hand[0].run();
+                break;
+            }
+            case "back":
+                handleBack();
+                break;
+            case "trigger": // Beside the bar, while a film fills the view.
+                toggleCueCinemaPlayback();
+                break;
+            case "press": { // A button of the player's bar, by its name.
+                View button = mCueCinemaBar == null || !mCueCinemaBar.isVisible() ? null : cueAuditNamed(mCueCinemaBar.view(), text);
+                if (button == null) throw new IllegalStateException("no button " + text);
+                button.performClick();
+                break;
+            }
+            case "seek":
+                new CueFilmActions().seek(Long.parseLong(text), false);
+                break;
+            case "state":
+                break;
+            default:
+                throw new IllegalArgumentException(what);
+        }
+        return cueAuditState().toString();
+    }
+
+    private static View cueAuditNamed(View view, String name) {
+        if (view.getVisibility() != View.VISIBLE) return null;
+        if (view.isClickable() && (name.equals(String.valueOf(view.getContentDescription()))
+                || view instanceof android.widget.TextView && name.equals(String.valueOf(((android.widget.TextView) view).getText())))) return view;
+        if (view instanceof android.view.ViewGroup) {
+            for (int i = 0; i < ((android.view.ViewGroup) view).getChildCount(); i++) {
+                View found = cueAuditNamed(((android.view.ViewGroup) view).getChildAt(i), name);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private JSONObject cueAuditState() throws Exception {
+        JSONObject state = new JSONObject();
+        JSONArray windows = new JSONArray(), tabs = new JSONArray();
+        for (WindowWidget one : mWindows.getCurrentWindows()) {
+            Session session = one.getSession();
+            windows.put(new JSONObject().put("visible", one.isVisible()).put("focused", one == mWindows.getFocusedWindow())
+                    .put("wide", one.getPlacement().textureWidth()).put("high", one.getPlacement().textureHeight())
+                    .put("tab", session == null ? "" : session.getId()).put("address", session == null ? "" : session.getCurrentUri()));
+        }
+        int playing = 0;
+        for (boolean vanish : new boolean[]{false, true}) {
+            for (Session session : SessionStore.get().getSessions(vanish)) {
+                com.igalia.wolvic.browser.Media media = session.getActiveVideo();
+                boolean on = media != null && media.isPlaying();
+                if (on) playing++;
+                tabs.put(new JSONObject().put("id", session.getId()).put("address", session.getCurrentUri()).put("active", session.isActive()).put("playing", on));
+            }
+        }
+        JSONArray dialogs = new JSONArray();
+        for (Widget widget : mWidgets.values()) {
+            if (widget instanceof com.igalia.wolvic.ui.widgets.dialogs.UIDialog && widget.isVisible()) dialogs.put(widget.getClass().getSimpleName());
+        }
+        // Asked of the renderer itself: whether it still shows a film instead of the windows.
+        boolean[] drawn = new boolean[1];
+        java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        int token = mCueCinemaToken;
+        queueRunnable(() -> {
+            drawn[0] = cueCinemaReadNative(token) != null;
+            asked.countDown();
+        });
+        boolean answered = asked.await(400, java.util.concurrent.TimeUnit.MILLISECONDS);
+        state.put("windows", windows).put("tabs", tabs).put("pagesPlaying", playing)
+                .put("film", mCueCinemaRequest != null).put("filmShown", mCueFilmShown).put("filmDrawn", answered ? (Object) drawn[0] : "no answer")
+                .put("filmPlaying", mCueCinemaPlayer != null && mCueCinemaPlayer.isPlaying())
+                .put("position", mCueCinemaPlayer == null ? -1 : mCueCinemaPlayer.position()).put("length", mCueCinemaPlayer == null ? -1 : mCueCinemaPlayer.length())
+                .put("shape", mCueFilmShape == null ? "" : mCueFilmShape.line()).put("bar", mCueCinemaBar != null && mCueCinemaBar.isVisible())
+                .put("immersive", mIsPresentingImmersive.getValue()).put("room", isPassthroughEnabled()).put("canRoom", isPassthroughSupported())
+                .put("keyboard", mKeyboard != null && mKeyboard.isVisible()).put("backs", mBackHandlers.size()).put("paused", mWindows.isPaused())
+                .put("players", ((android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE)).getActivePlaybackConfigurations().size())
+                .put("dialogs", dialogs);
+        return state;
+    }
+}

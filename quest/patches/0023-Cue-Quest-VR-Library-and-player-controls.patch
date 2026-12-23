@@ -4,40 +4,43 @@ Date: Wed, 23 Dec 2026 16:44:42 +0530
 Subject: [PATCH] Cue Quest VR Library and a player with visible controls
 
 ---
- app/build.gradle                              |   2 +-
- .../com/igalia/wolvic/VRBrowserActivity.java  | 415 ++++++++-
- .../wolvic/browser/CueCinemaPlayer.java       | 138 ++-
- .../wolvic/ui/viewmodel/WindowViewModel.java  |   2 +-
- .../wolvic/ui/views/CueCinemaBarView.java     | 469 +++++++++++
- .../wolvic/ui/views/CueCirclesDeckView.java   |  13 +
- .../wolvic/ui/views/library/LibraryPanel.java |  17 +
- .../ui/views/library/VrLibraryView.java       |  97 +++
- .../ui/views/library/VrShelvesView.java       | 656 +++++++++++++++
- .../wolvic/ui/widgets/CueCinemaBar.java       |  75 ++
- .../com/igalia/wolvic/ui/widgets/Windows.java |  13 +-
- .../dialogs/ClearHistoryDialogWidget.java     |   6 +
- .../ui/widgets/menus/HamburgerMenuWidget.java |   1 +
- .../com/igalia/wolvic/utils/UrlUtils.java     |  10 +-
- .../com/igalia/wolvic/vrlibrary/VrFilm.java   |  66 ++
- .../igalia/wolvic/vrlibrary/VrLibrary.java    | 789 ++++++++++++++++++
- .../com/igalia/wolvic/vrlibrary/VrMemory.java |  41 +
- .../com/igalia/wolvic/vrlibrary/VrShape.java  | 209 +++++
- .../igalia/wolvic/vrlibrary/VrShelves.java    | 158 ++++
- .../com/igalia/wolvic/vrlibrary/VrStated.java | 150 ++++
- .../com/igalia/wolvic/vrlibrary/VrStyle.java  | 105 +++
- .../com/igalia/wolvic/vrlibrary/VrTitle.java  |  72 ++
- app/src/main/cpp/BrowserWorld.cpp             | 185 +++-
- app/src/main/cpp/BrowserWorld.h               |   2 +
- app/src/main/cpp/CueCinemaSurface.cpp         |  20 +-
- app/src/main/cpp/CueCinemaSurface.h           |   1 +
- app/src/main/res/layout/library.xml           |   6 +
- app/src/main/res/values/cue_tabs.xml          |   2 +
- .../igalia/wolvic/ui/CueVrLibraryTest.java    | 651 +++++++++++++++
- 29 files changed, 4324 insertions(+), 47 deletions(-)
+ app/build.gradle                              |    2 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  672 ++++++++++-
+ .../wolvic/browser/CueCinemaPlayer.java       |  166 ++-
+ .../wolvic/browser/extensions/CueShield.kt    |   19 +-
+ .../wolvic/ui/viewmodel/WindowViewModel.java  |    2 +-
+ .../wolvic/ui/views/CueCinemaBarView.java     |  532 +++++++++
+ .../wolvic/ui/views/CueCirclesDeckView.java   |   13 +
+ .../wolvic/ui/views/library/LibraryPanel.java |   17 +
+ .../ui/views/library/VrLibraryView.java       |  102 ++
+ .../ui/views/library/VrShelvesView.java       |  799 +++++++++++++
+ .../wolvic/ui/widgets/CueCinemaBar.java       |   75 ++
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   13 +-
+ .../dialogs/ClearHistoryDialogWidget.java     |    6 +
+ .../ui/widgets/menus/HamburgerMenuWidget.java |   10 +
+ .../com/igalia/wolvic/utils/UrlUtils.java     |   10 +-
+ .../igalia/wolvic/vrlibrary/VrAddress.java    |   57 +
+ .../com/igalia/wolvic/vrlibrary/VrFilm.java   |   87 ++
+ .../igalia/wolvic/vrlibrary/VrLibrary.java    | 1026 +++++++++++++++++
+ .../com/igalia/wolvic/vrlibrary/VrMemory.java |   41 +
+ .../com/igalia/wolvic/vrlibrary/VrShape.java  |  278 +++++
+ .../igalia/wolvic/vrlibrary/VrShelves.java    |  171 +++
+ .../com/igalia/wolvic/vrlibrary/VrStated.java |  266 +++++
+ .../com/igalia/wolvic/vrlibrary/VrStyle.java  |  105 ++
+ .../com/igalia/wolvic/vrlibrary/VrTitle.java  |   72 ++
+ app/src/main/cpp/BrowserWorld.cpp             |  185 ++-
+ app/src/main/cpp/BrowserWorld.h               |    2 +
+ app/src/main/cpp/CueCinemaSurface.cpp         |   20 +-
+ app/src/main/cpp/CueCinemaSurface.h           |    1 +
+ app/src/main/res/layout/library.xml           |    6 +
+ app/src/main/res/values/cue_tabs.xml          |    3 +
+ .../igalia/wolvic/ui/CueVrLibraryTest.java    |  781 +++++++++++++
+ 31 files changed, 5478 insertions(+), 61 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/CueCinemaBar.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrAddress.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrLibrary.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/vrlibrary/VrMemory.java
@@ -62,7 +65,7 @@ index fd2af62..750bac7 100644
  
  android {
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index fdc6193..ed26d9e 100644
+index fdc6193..0693ed7 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 @@ -79,6 +79,8 @@ import com.igalia.wolvic.ui.adapters.Language;
@@ -74,12 +77,14 @@ index fdc6193..ed26d9e 100644
  import com.igalia.wolvic.ui.widgets.KeyboardWidget;
  import com.igalia.wolvic.ui.widgets.NavigationBarWidget;
  import com.igalia.wolvic.ui.widgets.OverlayContentWidget;
-@@ -108,11 +110,17 @@ import com.igalia.wolvic.utils.SystemUtils;
+@@ -108,11 +110,19 @@ import com.igalia.wolvic.utils.SystemUtils;
  import org.json.JSONObject;
  
  import java.io.File;
 +import com.igalia.wolvic.vrlibrary.VrFilm;
++import com.igalia.wolvic.vrlibrary.VrAddress;
 +import com.igalia.wolvic.vrlibrary.VrLibrary;
++import com.igalia.wolvic.vrlibrary.VrStated;
 +import com.igalia.wolvic.vrlibrary.VrShape;
 +import com.igalia.wolvic.vrlibrary.VrShelves;
 +
@@ -92,7 +97,7 @@ index fdc6193..ed26d9e 100644
  import java.util.Map;
  import java.util.Objects;
  import java.util.OptionalInt;
-@@ -243,10 +251,21 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -243,10 +253,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      private JSONObject mCueCinemaRequest;
      private JSONObject mCueCinemaPicker;
      private int mCueCinemaToken;
@@ -108,6 +113,13 @@ index fdc6193..ed26d9e 100644
 +    private List<VrFilm> mCueFilmRow = new ArrayList<>();
 +    private VrShape mCueFilmShape;
 +    private boolean mCueFilmShown, mCueFilmLying, mCueCinemaMuted;
++    /** Its shape is no longer the one the page asked for. */
++    private boolean mCueShapeChanged;
++    /** The film has a second eye that Cue cannot show yet. */
++    private boolean mCueFilmFlattened;
++    private String mCueCinemaSession = "";
++    private final Runnable mCueCinemaWatch = this::cueWatchTab;
++    private final List<Session> mCueQuiet = new ArrayList<>();
 +    private float mCueCinemaVolume = 1f;
 +    private final int[] mCueCinemaSize = new int[2];
 +    private float mCueCinemaAspect = 1f;
@@ -116,7 +128,7 @@ index fdc6193..ed26d9e 100644
  
      private final MutableLiveData<Boolean> mIsPresentingImmersive = new MutableLiveData<>(false);
      private long mImmersiveStartMs; // For telemetry, the time when immersive mode was entered.
-@@ -486,6 +505,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -486,6 +514,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
                  });
              }
          });
@@ -124,7 +136,25 @@ index fdc6193..ed26d9e 100644
          cueApplyBigPointer();
          mWindows.setDelegate(new Windows.Delegate() {
              @Override
-@@ -1817,7 +1837,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -705,7 +734,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onPause() {
+-        cueStopCinema("stopped");
++        cueStopCinema("asleep");
++        CueShield.vrAsleep();
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+             // Also prevents a deadlock in onDestroy when the BrowserWidget is released.
+@@ -741,6 +771,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         mFragmentController.dispatchResume();
+         mWindows.onResume();
++        cueSoundBack();
+ 
+         mAudioEngine.resumeEngine();
+         for (Widget widget: mWidgets.values()) {
+@@ -1817,7 +1848,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
  
      @SuppressWarnings("BooleanMethodIsAlwaysInverted")
      private boolean isWidgetInputEnabled(Widget aWidget) {
@@ -134,7 +164,7 @@ index fdc6193..ed26d9e 100644
      }
  
      // WidgetManagerDelegate
-@@ -2176,9 +2197,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2176,19 +2208,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      private void cueHandleCinema(JSONObject message) {
          String type = message.optString("type");
          String id = message.optString("id");
@@ -144,10 +174,52 @@ index fdc6193..ed26d9e 100644
          if ("cinemaDisconnected".equals(type) || "cinemaStop".equals(type)) {
 -            if (current || "cinemaDisconnected".equals(type)) cueStopCinema("stopped");
 +            if (current || "cinemaDisconnected".equals(type) && mCueFilm == null) cueStopCinema("stopped");
++            if ("cinemaDisconnected".equals(type) && mCueCinemaRequest == null) cueSoundBack();
              if (mCueCinemaPicker != null && (id.equals(mCueCinemaPicker.optString("id")) || "cinemaDisconnected".equals(type))) {
                  mCueCinemaPicker = null;
              }
-@@ -2223,6 +2245,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
++        } else if ("vrAsk".equals(type)) {
++            CueShield.vrTell(message.optInt("ask"), cueAnswerPage(message));
++        } else if ("vrIn".equals(type)) {
++            // A page shows its video in VR itself.
++            if (mCueCinemaRequest == null) cueQuietOthers(cueFocusedSession());
++        } else if ("vrOut".equals(type)) {
++            if (mCueCinemaRequest == null) cueSoundBack();
+         } else if (current && "cinemaOptics".equals(type)) {
+             float[] optics = cueReadOptics(message.optJSONArray("optics"));
+             int token = mCueCinemaToken;
+             queueRunnable(() -> cueCinemaOpticsNative(token, optics));
+         } else if ("cinemaPlay".equals(type) || "cinemaPick".equals(type)) {
+             if (!cueCinemaMayStart(message) || mCueCinemaPicker != null) {
+-                CueShield.cinemaState(id, "error");
++                CueShield.cinemaState(id, "refused");
+             } else if ("cinemaPick".equals(type)) {
+                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                         .setType("video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+@@ -2199,12 +2240,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     startActivityForResult(picker, CUE_CINEMA_PICKER);
+                 } catch (android.content.ActivityNotFoundException ex) {
+                     mCueCinemaPicker = null;
+-                    CueShield.cinemaState(id, "error");
++                    CueShield.cinemaState(id, "refused");
+                 }
+             } else {
+                 Uri uri = Uri.parse(message.optString("url"));
+                 if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
+-                    CueShield.cinemaState(id, "error");
++                    CueShield.cinemaState(id, "refused");
+                 } else {
+                     cueStartCinema(message);
+                 }
+@@ -2216,13 +2257,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         WindowWidget window = mWindows.getFocusedWindow();
+         Session session = window == null ? null : window.getSession();
+         return session != null && session.isPrivateMode() == message.optBoolean("private")
+-                && message.optString("page").equals(session.getCurrentUri())
++                && VrAddress.isSamePage(message.optString("page"), session.getCurrentUri())
+                 && !isWebXRPresenting() && mCueCinemaRequest == null;
+     }
+ 
      @Override
      protected void onActivityResult(int requestCode, int resultCode, Intent result) {
          super.onActivityResult(requestCode, resultCode, result);
@@ -161,29 +233,162 @@ index fdc6193..ed26d9e 100644
          if (requestCode != CUE_CINEMA_PICKER || mCueCinemaPicker == null) return;
          JSONObject request = mCueCinemaPicker;
          mCueCinemaPicker = null;
-@@ -2242,9 +2271,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2237,16 +2285,129 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             request.put("url", uri.toString());
+             cueStartCinema(request);
+         } catch (org.json.JSONException e) {
+-            CueShield.cinemaState(request.optString("id"), "error");
++            CueShield.cinemaState(request.optString("id"), "refused");
++        }
++    }
++
++    private String cueFocusedSession() {
++        WindowWidget window = mWindows.getFocusedWindow();
++        Session session = window == null ? null : window.getSession();
++        return session == null ? "" : session.getId();
++    }
++
++    // ---- What a page's own copy of Cue's script may ask the library: about that page, and nothing else
++
++    private JSONObject cueAnswerPage(JSONObject message) {
++        VrLibrary library = VrLibrary.get(this);
++        String page = message.optString("page"), guess = message.optString("guess");
++        JSONObject about = new JSONObject();
++        try {
++            if (library.isVanish()) return about.put("ok", true).put("private", true);
++            VrShape shape = cueReadLine(message.optJSONArray("line"));
++            VrFilm saved = library.page(page);
++            boolean ok = true;
++            switch (message.optString("what")) {
++                case "save":
++                    ok = library.savePage(page, message.optString("title"), cueReadPicture(message.optString("picture")), shape,
++                            message.optBoolean("chosen"), message.optLong("position"), message.optLong("length", -1));
++                    break;
++                case "forget":
++                    if (saved != null) library.forgetPage(saved);
++                    break;
++                case "shape":
++                    if (shape != null) cueRememberShape(page, guess, shape);
++                    break;
++                case "place":
++                    if (saved != null) library.watched(saved, message.optLong("position"), message.optLong("length", -1));
++                    break;
++                default:
++                    break;
++            }
++            saved = library.page(page);
++            about.put("ok", ok).put("saved", saved != null);
++            if (saved != null) {
++                about.put("position", library.resume(saved));
++                if (saved.chosen != null) about.put("chosen", cueLine(saved.chosen));
++            }
++            JSONObject sites = new JSONObject();
++            for (java.util.Map.Entry<String, VrShape> one : library.siteShapes(page).entrySet()) sites.put(one.getKey(), cueLine(one.getValue()));
++            return about.put("sites", sites);
++        } catch (org.json.JSONException impossible) {
++            return about;
++        }
++    }
++
++    private void cueRememberShape(String page, String guess, VrShape shape) {
++        VrLibrary library = VrLibrary.get(this);
++        library.setSiteShape(page, guess, shape);
++        VrFilm saved = library.page(page);
++        if (saved != null) library.setShape(saved, shape);
++    }
++
++    @Nullable
++    private static VrShape cueReadLine(@Nullable JSONArray line) {
++        if (line == null || line.length() != 5) return null;
++        return new VrShape(line.optInt(0), line.optInt(1), line.optInt(2) != 0, (float) Math.max(0.75, Math.min(1.3, line.optDouble(3, 1))), line.optInt(4));
++    }
++
++    private static JSONArray cueLine(VrShape shape) throws org.json.JSONException {
++        return new JSONArray().put(shape.shape).put(shape.packing).put(shape.swapEyes ? 1 : 0).put((double) shape.lens).put(shape.cut);
++    }
++
++    @Nullable
++    private static byte[] cueReadPicture(String picture) {
++        String start = "data:image/jpeg;base64,";
++        if (!picture.startsWith(start) || picture.length() > 500_000) return null;
++        try {
++            return android.util.Base64.decode(picture.substring(start.length()), android.util.Base64.DEFAULT);
++        } catch (IllegalArgumentException broken) {
++            return null;
++        }
++    }
++
++    // ---- One sound at a time
++
++    /** Whatever else plays, in any tab of any window, waits while a film fills the view. */
++    private void cueQuietOthers(@Nullable String but) {
++        for (boolean inVanish : new boolean[]{false, true}) {
++            for (Session session : new ArrayList<>(SessionStore.get().getSessions(inVanish))) {
++                com.igalia.wolvic.browser.Media media = session.getActiveVideo();
++                if (media == null || !media.isPlaying() || session.getId().equals(but)) continue;
++                media.pause();
++                if (!mCueQuiet.contains(session)) mCueQuiet.add(session);
++            }
++        }
++    }
++
++    private void cueSoundBack() {
++        List<Session> quiet = new ArrayList<>(mCueQuiet);
++        mCueQuiet.clear();
++        for (Session session : quiet) {
++            com.igalia.wolvic.browser.Media media = SessionStore.get().getSession(session.getId()) == null ? null : session.getActiveVideo();
++            if (media != null && !media.isPlaying()) media.play();
+         }
      }
  
      private void cueStartCinema(JSONObject request) {
 +        mCueFilm = null;
 +        float[] optics = cueReadOptics(request.optJSONArray("optics"));
-+        mCueFilmShape = new VrShape((int) optics[0], (int) optics[1], optics[2] != 0, optics[9]);
++        mCueFilmShape = new VrShape((int) optics[0], (int) optics[1], optics[2] != 0, optics[9], (int) optics[13]);
++        mCueCinemaSession = cueFocusedSession();
 +        cueStartCinema(request, optics);
++        mCueCinemaMain.postDelayed(mCueCinemaWatch, 500);
 +    }
 +
 +    private void cueStartCinema(JSONObject request, float[] optics) {
          mCueCinemaRequest = request;
          int token = ++mCueCinemaToken;
 -        float[] optics = cueReadOptics(request.optJSONArray("optics"));
-+        mCueFilmShown = mCueFilmLying = false;
+-        mCueCinemaPassthrough = optics[13] > 0 && !isPassthroughEnabled() && isPassthroughSupported();
+-        if (mCueCinemaPassthrough) togglePassthrough();
++        mCueFilmShown = mCueFilmLying = mCueShapeChanged = mCueFilmFlattened = false;
++        cueQuietOthers(mCueFilm == null ? mCueCinemaSession : null);
 +        mCueCinemaMuted = request.optBoolean("muted") || mWindows.isAllMuted();
 +        mCueCinemaVolume = (float) Math.max(0, Math.min(1, request.optDouble("volume", 1)));
 +        mCueCinemaSize[0] = mCueCinemaSize[1] = 0;
 +        mCuePassthroughBefore = isPassthroughEnabled();
-         mCueCinemaPassthrough = optics[13] > 0 && !isPassthroughEnabled() && isPassthroughSupported();
-         if (mCueCinemaPassthrough) togglePassthrough();
++        mCueCinemaPassthrough = false;
++        if (optics[13] > 0) cueRoom(true);
          pushBackHandler(mCueCinemaBack);
-@@ -2273,60 +2313,393 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mCueCinemaMain.postDelayed(mCueCinemaTimeout, 18000);
+         queueRunnable(() -> {
+@@ -2255,6 +2416,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    /** The room behind a film that leaves part of its picture out. It goes back to what it was when the film ends. */
++    private void cueRoom(boolean shown) {
++        if (!isPassthroughSupported() || isPassthroughEnabled() == shown) return;
++        mCueCinemaPassthrough = true;
++        togglePassthrough();
++    }
++
++    /** The page a film came from is closed: then so is the film. */
++    private void cueWatchTab() {
++        if (mCueCinemaRequest == null || mCueFilm != null) return;
++        if (SessionStore.get().getSession(mCueCinemaSession) == null) cueStopCinema("stopped");
++        else mCueCinemaMain.postDelayed(mCueCinemaWatch, 500);
++    }
++
+     private static float[] cueReadOptics(JSONArray data) {
+         float[] defaults = {0, 0, 0, 0, 0, 1.55f, 1, 0, 0, 1, 0, 0, 1, 0, .14f, .12f, .65f, 0, 1, 0, 1, 1, 1};
+         if (data == null || data.length() != defaults.length) return defaults;
+@@ -2273,60 +2448,499 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
              Surface surface = null;
              try {
                  if (texture == null || texture.isReleased()) {
@@ -197,8 +402,11 @@ index fdc6193..ed26d9e 100644
                          request.optBoolean("hls"), request.optInt("limitMbps", 0), surface, Math.max(0, request.optLong("position")),
 -                        request.optBoolean("muted") || mWindows.isAllMuted(),
 -                        (float) Math.max(0, Math.min(1, request.optDouble("volume", 1))),
-+                        mCueCinemaMuted, mCueCinemaVolume,
++                        mCueCinemaMuted, mCueCinemaVolume, request.optString("agent"), request.optString("from"),
                          new CueCinemaPlayer.Listener() {
++                            @Override public void onStated(@NonNull VrStated.Found found) {
++                                if (mCueCinemaToken == token && mCueCinemaRequest == request) cueTakeStated(found);
++                            }
                              @Override public void onVideoSize(int width, int height, float aspect) {
 -                                queueRunnable(() -> cueCinemaSizeNative(token, width, height, aspect));
 +                                mCueCinemaSize[0] = width;
@@ -210,11 +418,9 @@ index fdc6193..ed26d9e 100644
                                  if (mCueCinemaToken != token || mCueCinemaRequest != request) return;
                                  mCueCinemaMain.removeCallbacks(mCueCinemaTimeout);
 +                                mCueFilmShown = true;
-+                                if (mCueFilm != null) {
-+                                    cueFilmOptics();
-+                                    mCueCinemaMain.removeCallbacks(mCueFilmKeep);
-+                                    mCueCinemaMain.postDelayed(mCueFilmKeep, 5000);
-+                                }
++                                if (mCueFilm != null) cueFilmOptics();
++                                mCueCinemaMain.removeCallbacks(mCueFilmKeep);
++                                mCueCinemaMain.postDelayed(mCueFilmKeep, 5000);
 +                                cueSizeCinema();
                                  queueRunnable(() -> cueCinemaReadyNative(token));
 -                                CueShield.cinemaState(id, "playing");
@@ -254,14 +460,18 @@ index fdc6193..ed26d9e 100644
 +            CueCinemaBar bar = cueCinemaBar();
 +            if (!bar.isVisible()) bar.show(UIWidget.KEEP_FOCUS);
 +            else if (!bar.view().isNextShown()) bar.hide(UIWidget.KEEP_WIDGET);
-         });
-     }
- 
++        });
++    }
++
 +    // ---- The VR Library
 +
-+    /** Films are only ever started here, from the library's own panel. */
++    /** Films are only ever started here, from the library's own panel. A saved video or a website opens its page. */
 +    public void cuePlayFilm(@NonNull VrFilm film, @NonNull List<VrFilm> row) {
 +        VrLibrary library = VrLibrary.get(this);
++        if (film.kind != VrFilm.Kind.FILE) {
++            if (mCueCinemaRequest == null && VrAddress.isPage(film.uri)) openNewTabForeground(film.uri);
++            return;
++        }
 +        if (mCueCinemaRequest != null || mCueCinemaPicker != null || isWebXRPresenting() || !library.owns(film)) return;
 +        JSONObject request = new JSONObject();
 +        try {
@@ -272,7 +482,8 @@ index fdc6193..ed26d9e 100644
 +        }
 +        if (mKeyboard != null) mKeyboard.dismiss();
 +        mCueFilm = film;
-+        mCueFilmRow = new ArrayList<>(row);
++        mCueFilmRow = new ArrayList<>();
++        for (VrFilm one : row) if (one.kind == VrFilm.Kind.FILE) mCueFilmRow.add(one);
 +        mCueFilmShape = film.shape();
 +        library.setPaused(true);
 +        cueStartCinema(request, cueFilmStart());
@@ -316,6 +527,8 @@ index fdc6193..ed26d9e 100644
 +        optics[1] = shape.packing;
 +        optics[2] = shape.swapEyes ? 1 : 0;
 +        if (shape.lens > 0) optics[9] = shape.lens;
++        // 5 is a colour somebody picked on the page, which only the page can write down.
++        if (optics[13] != 5 || shape.cut != VrShape.CUT_NONE) optics[13] = shape.cut;
 +    }
 +
 +    /** At a film's first picture. Where the viewer faces, and lying down, stay as they were in the film before. */
@@ -336,36 +549,65 @@ index fdc6193..ed26d9e 100644
 +        int token = mCueCinemaToken, width = mCueCinemaSize[0], height = mCueCinemaSize[1];
 +        if (width <= 0 || height <= 0) return;
 +        float aspect = mCueCinemaAspect;
-+        // A page's player has said what its film is. A file that squeezes both eyes into one frame is pulled back.
-+        if (mCueFilm != null) aspect *= VrShape.squeeze(mCueFilmShape.shape, mCueFilmShape.packing, width, height);
++        // A film that squeezes both eyes into one frame is pulled back.
++        aspect *= VrShape.squeeze(mCueFilmShape.shape, mCueFilmShape.packing, width, height);
 +        float shown = aspect;
 +        queueRunnable(() -> cueCinemaSizeNative(token, width, height, shown));
 +    }
 +
++    /** What the film itself says is better than its name, and somebody's own choice is better than both. */
++    private void cueTakeStated(VrStated.Found stated) {
++        VrStated.Found found = mCueFilm != null ? stated.named(VrShape.guess(mCueFilm.name, mCueFilm.folder, mCueFilm.width, mCueFilm.height))
++                : stated.named(mCueFilmShape);
++        mCueFilmFlattened = found.flattened || mCueFilm != null && mCueFilm.flattened;
++        VrShape shape;
++        if (mCueFilm != null) {
++            if (mCueFilm.stated == null && found.shape != null) VrLibrary.get(this).setStated(mCueFilm, found);
++            shape = mCueFilm.shape();
++        } else {
++            if (found.shape == null || mCueCinemaRequest.optBoolean("chosen")) return;
++            shape = found.shape.with(mCueFilmShape);
++        }
++        if (!shape.line().equals(mCueFilmShape.line())) cueUseShape(shape, false);
++    }
++
++    /** Somebody chose it. */
 +    private void cueShapeCinema(VrShape shape) {
++        if (mCueFilm != null) {
++            if (cueFilmKept()) VrLibrary.get(this).setShape(mCueFilm, shape);
++        } else if (mCueCinemaRequest != null && !mCueCinemaRequest.optBoolean("private")) {
++            cueRememberShape(mCueCinemaRequest.optString("page"), mCueCinemaRequest.optString("guess"), shape);
++        }
++        cueUseShape(shape, shape.cut != mCueFilmShape.cut);
++    }
++
++    private void cueUseShape(VrShape shape, boolean otherCut) {
 +        boolean fresh = shape.shape != mCueFilmShape.shape;
++        if (shape.cut != mCueFilmShape.cut || otherCut) cueRoom(shape.cut != VrShape.CUT_NONE || mCuePassthroughBefore);
 +        mCueFilmShape = shape;
-+        if (cueFilmKept()) VrLibrary.get(this).setShape(mCueFilm, shape);
++        mCueShapeChanged = true;
 +        cueSizeCinema();
 +        int token = mCueCinemaToken;
 +        queueRunnable(() -> {
 +            float[] optics = cueCinemaReadNative(token);
 +            if (optics == null) return;
++            if (otherCut) optics[13] = 0;
 +            cueSetShape(optics, shape);
 +            if (fresh) {
 +                optics[5] = 1.55f;
 +                optics[6] = 1;
 +            }
 +            cueCinemaOpticsNative(token, optics);
-+        });
-+    }
-+
+         });
+     }
+ 
 +    /** Every few seconds, and when a film stops, so that it goes on from there another day. */
 +    private void cueKeepPlace() {
 +        mCueCinemaMain.removeCallbacks(mCueFilmKeep);
-+        if (mCueCinemaPlayer == null || mCueFilm == null || !mCueFilmShown) return;
-+        if (cueFilmKept()) {
-+            VrLibrary.get(this).watched(mCueFilm, mCueCinemaPlayer.position(), mCueCinemaPlayer.length());
++        if (mCueCinemaPlayer == null || mCueCinemaRequest == null || !mCueFilmShown) return;
++        VrFilm film = mCueFilm != null ? mCueFilm : VrLibrary.get(this).page(mCueCinemaRequest.optString("page"));
++        if (film != null && !mCueCinemaRequest.optBoolean("private")) {
++            VrLibrary.get(this).watched(film, mCueCinemaPlayer.position(), mCueCinemaPlayer.length());
 +        }
 +        mCueCinemaMain.postDelayed(mCueFilmKeep, 5000);
 +    }
@@ -380,8 +622,11 @@ index fdc6193..ed26d9e 100644
 +        cueKeepPlace();
 +        mCueCinemaMain.removeCallbacks(mCueFilmKeep);
 +        cueKeepOptics(mCueFilm, null);
++        VrShape before = mCueFilmShape;
 +        mCueFilm = film;
 +        mCueFilmShape = film.shape();
++        mCueFilmFlattened = film.flattened;
++        if (before.cut != mCueFilmShape.cut) cueRoom(mCueFilmShape.cut != VrShape.CUT_NONE || mCuePassthroughBefore);
 +        mCueFilmShown = false;
 +        mCueCinemaMain.removeCallbacks(mCueCinemaTimeout);
 +        mCueCinemaMain.postDelayed(mCueCinemaTimeout, 18000);
@@ -410,7 +655,7 @@ index fdc6193..ed26d9e 100644
 +
 +    private void cueEndCinema() {
 +        if (mCueFilm == null) {
-+            cueStopCinema("stopped");
++            cueStopCinema("ended");
 +            return;
 +        }
 +        cueKeepPlace();
@@ -424,7 +669,10 @@ index fdc6193..ed26d9e 100644
 +        if (mCueCinemaRequest == null) return;
 +        VrFilm film = mCueFilm;
 +        cueStopCinema("error");
-+        if (film == null) return;
++        if (film == null) {
++            cueSayPageFault(fault);
++            return;
++        }
 +        String name = "\u201c" + film.title + "\u201d ";
 +        switch (fault) {
 +            case NOT_DECODED:
@@ -446,6 +694,25 @@ index fdc6193..ed26d9e 100644
 +        }
 +    }
 +
++    /** The page is there again, with its video where it was. */
++    private void cueSayPageFault(CueCinemaPlayer.Fault fault) {
++        String again = " Its page is as it was. Choose Watch in VR again, and Cue shows the picture of the page\u2019s own player instead.";
++        switch (fault) {
++            case NOT_DECODED:
++                cueSay("This headset can\u2019t decode this video", "It has a picture format or size the headset has no decoder for."
++                        + " A smaller size of it, if the site has one, usually plays." + again);
++                break;
++            case NO_PICTURE:
++                cueSay("This video has no picture", "What the site sends holds sound only.");
++                break;
++            case DAMAGED:
++                cueSay("This video could not be read", "What the site sends is damaged, or of a kind Cue does not know." + again);
++                break;
++            default:
++                cueSay("This video could not be opened in VR", "The site did not give it to Cue, or the connection is too slow." + again);
++        }
++    }
++
 +    private CueCinemaBar cueCinemaBar() {
 +        if (mCueCinemaBar == null) mCueCinemaBar = new CueCinemaBar(this, new CueFilmNow(), new CueFilmActions());
 +        return mCueCinemaBar;
@@ -453,9 +720,10 @@ index fdc6193..ed26d9e 100644
 +
 +    private final class CueFilmNow implements CueCinemaBarView.Film {
 +        @Override public String title() {
-+            return mCueFilm != null ? mCueFilm.title : "";
++            return mCueFilm != null ? mCueFilm.title : mCueCinemaRequest == null ? "" : mCueCinemaRequest.optString("title");
 +        }
 +        @Override public String note() {
++            if (mCueFilmFlattened && mCueFilmShape != null && mCueFilmShape.packing == VrShape.MONO) return "2D version of a 3D film";
 +            return mCueCinemaPlayer != null && mCueCinemaPlayer.isSilent() ? "No sound: the headset can\u2019t decode this film\u2019s sound" : "";
 +        }
 +        @Override public boolean isPlaying() {
@@ -484,6 +752,16 @@ index fdc6193..ed26d9e 100644
 +        }
 +        @Override public int packing() {
 +            return mCueFilmShape == null ? VrShape.MONO : mCueFilmShape.packing;
++        }
++        @Override public int cut() {
++            return mCueFilmShape == null ? VrShape.CUT_NONE : mCueFilmShape.cut;
++        }
++        @Override public boolean canSave() {
++            return mCueFilm == null && mCueCinemaRequest != null && mCueCinemaRequest.optBoolean("savable")
++                    && !mCueCinemaRequest.optBoolean("private") && !VrLibrary.get(VRBrowserActivity.this).isVanish();
++        }
++        @Override public boolean isSaved() {
++            return mCueCinemaRequest != null && VrLibrary.get(VRBrowserActivity.this).page(mCueCinemaRequest.optString("page")) != null;
 +        }
 +        @Override public boolean isLying() {
 +            return mCueFilmLying;
@@ -526,11 +804,26 @@ index fdc6193..ed26d9e 100644
 +        }
 +        @Override public void otherEyes() {
 +            VrShape now = mCueFilmShape;
-+            cueShapeCinema(new VrShape(now.shape, now.packing == VrShape.SBS ? VrShape.TB : VrShape.SBS, now.swapEyes, now.lens));
++            cueShapeCinema(new VrShape(now.shape, now.packing == VrShape.SBS ? VrShape.TB : VrShape.SBS, now.swapEyes, now.lens, now.cut));
 +        }
 +        @Override public void swapEyes() {
 +            VrShape now = mCueFilmShape;
-+            cueShapeCinema(new VrShape(now.shape, now.packing, !now.swapEyes, now.lens));
++            cueShapeCinema(new VrShape(now.shape, now.packing, !now.swapEyes, now.lens, now.cut));
++        }
++        @Override public void cut(int cut) {
++            cueShapeCinema(mCueFilmShape.cutting(cut));
++        }
++        @Override public void save() {
++            JSONObject request = mCueCinemaRequest;
++            if (request == null || mCueCinemaPlayer == null) return;
++            VrFilm saved = VrLibrary.get(VRBrowserActivity.this).page(request.optString("page"));
++            if (saved != null) {
++                VrLibrary.get(VRBrowserActivity.this).forgetPage(saved);
++                cueCinemaBar().view().update();
++            } else {
++                // The page has the picture and the title, so its own copy of Cue's script hands them over.
++                CueShield.cinemaState(request.optString("id"), "save", cueWhereItIs());
++            }
 +        }
 +        @Override public void lying() {
 +            mCueFilmLying = !mCueFilmLying;
@@ -545,8 +838,7 @@ index fdc6193..ed26d9e 100644
 +            queueRunnable(() -> cueCinemaTurnNative(token, lying));
 +        }
 +        @Override public void passthrough() {
-+            mCueCinemaPassthrough = true;
-+            togglePassthrough();
++            cueRoom(!isPassthroughEnabled());
 +        }
 +        @Override public void close() {
 +            cueStopCinema("stopped");
@@ -562,9 +854,25 @@ index fdc6193..ed26d9e 100644
 +        }
 +    }
 +
++    /** For the page: where its film is now, whether it plays, and its shape when that is no longer the page's. */
++    private JSONObject cueWhereItIs() {
++        JSONObject about = new JSONObject();
++        try {
++            if (mCueCinemaPlayer != null && mCueFilmShown) {
++                about.put("position", mCueCinemaPlayer.position()).put("playing", mCueCinemaPlayer.isPlaying());
++            }
++            if (mCueShapeChanged) about.put("line", cueLine(mCueFilmShape));
++        } catch (org.json.JSONException impossible) {
++            // Then the page goes on from where it was itself.
++        }
++        return about;
++    }
++
++    /** Every way out of a film ends here. */
      private void cueStopCinema(String state) {
          JSONObject request = mCueCinemaRequest;
          if (request == null) return;
++        JSONObject about = cueWhereItIs();
 +        VrFilm film = mCueFilm;
 +        int token = mCueCinemaToken;
 +        cueKeepPlace();
@@ -575,6 +883,7 @@ index fdc6193..ed26d9e 100644
 +        mCueFilmShown = false;
 +        if (mCueCinemaBar != null) mCueCinemaBar.hide(UIWidget.KEEP_WIDGET);
          mCueCinemaMain.removeCallbacks(mCueCinemaTimeout);
++        mCueCinemaMain.removeCallbacks(mCueCinemaWatch);
          popBackHandler(mCueCinemaBack);
          if (mCueCinemaPlayer != null) {
              mCueCinemaPlayer.close();
@@ -587,11 +896,13 @@ index fdc6193..ed26d9e 100644
          mCueCinemaPassthrough = false;
 -        CueShield.cinemaState(request.optString("id"), state);
 +        if (film != null) VrLibrary.get(this).setPaused(false);
-+        else CueShield.cinemaState(request.optString("id"), state);
++        else CueShield.cinemaState(request.optString("id"), state, about);
++        // Taken off, the headset stays quiet until it is worn again.
++        if (!"asleep".equals(state)) cueSoundBack();
      }
  
      private native void cueCinemaStartNative(int token);
-@@ -2334,6 +2707,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2334,6 +2948,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      private native void cueCinemaSizeNative(int token, int width, int height, float aspect);
      private native void cueCinemaReadyNative(int token);
      private native void cueCinemaStopNative(int token);
@@ -601,14 +912,15 @@ index fdc6193..ed26d9e 100644
      @Override
      public void showVRVideo(final int aWindowHandle, final @VideoProjectionMenuWidget.VideoProjectionFlags int aVideoProjection) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
-index 0d46e5c..838a45e 100644
+index 0d46e5c..dc0579b 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
 +++ b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
-@@ -10,16 +10,19 @@ import android.view.Surface;
+@@ -10,21 +10,26 @@ import android.view.Surface;
  
  import androidx.annotation.NonNull;
  import androidx.media3.common.AudioAttributes;
 +import androidx.media3.common.C;
++import androidx.media3.common.Format;
  import androidx.media3.common.MediaItem;
  import androidx.media3.common.MimeTypes;
  import androidx.media3.common.PlaybackException;
@@ -624,7 +936,13 @@ index 0d46e5c..838a45e 100644
  import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
  import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
  import androidx.media3.exoplayer.source.ProgressiveMediaSource;
-@@ -37,21 +40,38 @@ import okhttp3.Response;
+ 
+ import com.igalia.wolvic.browser.extensions.CueShield;
++import com.igalia.wolvic.vrlibrary.VrStated;
+ 
+ import java.io.IOException;
+ import java.util.concurrent.TimeUnit;
+@@ -37,21 +42,40 @@ import okhttp3.Response;
  
  @UnstableApi
  public final class CueCinemaPlayer {
@@ -648,6 +966,8 @@ index 0d46e5c..838a45e 100644
 +        void onFailed(@NonNull Fault fault);
 +        /** Playing or not, looking for its place or not: for the controls. */
 +        default void onChanged() {}
++        /** What the film itself says about its shape. Before its first picture. */
++        default void onStated(@NonNull VrStated.Found found) {}
      }
  
      private final OkHttpClient client;
@@ -659,13 +979,39 @@ index 0d46e5c..838a45e 100644
 +    private boolean started, silent;
  
      public CueCinemaPlayer(Context context, String id, Uri uri, boolean hls, int limitMbps, Surface surface,
-                            long position, boolean muted, float volume, Listener listener) {
+-                           long position, boolean muted, float volume, Listener listener) {
++                           long position, boolean muted, float volume, String agent, String from, Listener listener) {
          this.surface = surface;
 +        this.context = context;
          androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF);
          client = new OkHttpClient.Builder()
                  .followRedirects(false)
-@@ -112,13 +132,37 @@ public final class CueCinemaPlayer {
+@@ -59,7 +83,11 @@ public final class CueCinemaPlayer {
+                 .connectTimeout(10, TimeUnit.SECONDS)
+                 .readTimeout(15, TimeUnit.SECONDS)
+                 .addInterceptor(chain -> {
+-                    Request request = chain.request();
++                    // The same two lines a page's own player sends. Many sites give out a video to nobody else.
++                    Request.Builder asPage = chain.request().newBuilder();
++                    if (!agent.isEmpty()) asPage.header("User-Agent", agent);
++                    if (!from.isEmpty()) asPage.header("Referer", from + "/");
++                    Request request = asPage.build();
+                     for (int hop = 0; hop <= 5; hop++) {
+                         HttpUrl url = request.url();
+                         if (closed || !url.isHttps() || !url.username().isEmpty() || !url.password().isEmpty()
+@@ -82,7 +110,10 @@ public final class CueCinemaPlayer {
+         DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
+                 .setMediaCodecSelector((mimeType, secure, tunneling) ->
+                         MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling).stream()
+-                                .filter(codec -> !mimeType.startsWith("video/") || codec.hardwareAccelerated)
++                                // Cue cannot tell the two eyes of an MV-HEVC decoder apart yet, so it is asked for
++                                // the first eye, which any H.265 decoder gives, and the bar says that this is 2D.
++                                .filter(codec -> !mimeType.startsWith("video/")
++                                        || codec.hardwareAccelerated && !MimeTypes.VIDEO_MV_HEVC.equals(mimeType))
+                                 .collect(Collectors.toList()));
+         player = new ExoPlayer.Builder(context, renderers)
+                 .setMediaSourceFactory(new DefaultMediaSourceFactory(requests))
+@@ -112,13 +143,38 @@ public final class CueCinemaPlayer {
  
              @Override
              public void onPlayerError(@NonNull PlaybackException error) {
@@ -682,6 +1028,7 @@ index 0d46e5c..838a45e 100644
 +                    if (group.getType() == C.TRACK_TYPE_VIDEO) {
 +                        picture = true;
 +                        playable |= group.isSelected();
++                        if (group.isSelected()) stated(group, listener);
 +                    } else if (group.getType() == C.TRACK_TYPE_AUDIO) {
 +                        sound = true;
 +                        heard |= group.isSelected();
@@ -706,7 +1053,7 @@ index 0d46e5c..838a45e 100644
              }
          });
          MediaItem.Builder media = new MediaItem.Builder().setUri(uri);
-@@ -126,8 +170,7 @@ public final class CueCinemaPlayer {
+@@ -126,8 +182,7 @@ public final class CueCinemaPlayer {
          else if (uri.getPath() != null && uri.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".mpd"))
              media.setMimeType(MimeTypes.APPLICATION_MPD);
          if ("content".equals(uri.getScheme())) {
@@ -716,12 +1063,22 @@ index 0d46e5c..838a45e 100644
          } else {
              player.setMediaItem(media.build(), position);
          }
-@@ -135,9 +178,86 @@ public final class CueCinemaPlayer {
+@@ -135,9 +190,96 @@ public final class CueCinemaPlayer {
          player.play();
      }
  
 +    private ProgressiveMediaSource file(MediaItem media) {
 +        return new ProgressiveMediaSource.Factory(() -> new ContentDataSource(context)).createMediaSource(media);
++    }
++
++    private static void stated(Tracks.Group group, Listener listener) {
++        for (int i = 0; i < group.length; i++) {
++            if (!group.isTrackSelected(i)) continue;
++            Format format = group.getTrackFormat(i);
++            listener.onStated(VrStated.fromPlayer(format.stereoMode, format.projectionData,
++                    MimeTypes.VIDEO_MV_HEVC.equals(format.sampleMimeType)));
++            return;
++        }
 +    }
 +
 +    private static Fault fault(int code) {
@@ -805,6 +1162,43 @@ index 0d46e5c..838a45e 100644
      }
  
      public void close() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+index 98c5438..9d444bc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/extensions/CueShield.kt
+@@ -99,7 +99,7 @@ object CueShield {
+             val data = message as? JSONObject ?: return
+             when (data.optString("type")) {
+                 "cinemaAllowResult" -> cinemaChecks.remove(data.optString("check"))?.invoke(data.optBoolean("ok"))
+-                "cinemaPlay", "cinemaPick", "cinemaStop", "cinemaOptics" -> cinema?.onCinemaMessage(data)
++                "cinemaPlay", "cinemaPick", "cinemaStop", "cinemaOptics", "vrAsk", "vrIn", "vrOut" -> cinema?.onCinemaMessage(data)
+             }
+         }
+ 
+@@ -112,8 +112,21 @@ object CueShield {
+     }
+ 
+     @JvmStatic
+-    fun cinemaState(id: String, state: String) {
+-        send(JSONObject().put("type", "cinemaState").put("id", id).put("state", state), queue = false)
++    @JvmOverloads
++    fun cinemaState(id: String, state: String, about: JSONObject = JSONObject()) {
++        send(about.put("type", "cinemaState").put("id", id).put("state", state), queue = false)
++    }
++
++    /** What the library knows about the page that asked, for Cue's own script in it. */
++    @JvmStatic
++    fun vrTell(ask: Int, about: JSONObject) {
++        send(JSONObject().put("type", "vrTell").put("ask", ask).put("about", about), queue = false)
++    }
++
++    /** The headset was taken off: a video that a page itself shows in VR stops where it is. */
++    @JvmStatic
++    fun vrAsleep() {
++        send(JSONObject().put("type", "vrAsleep"), queue = false)
+     }
+ 
+     // Media3 loader thread. Every network request, including HLS and redirects, needs a
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java
 index d3086ae..815abbd 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/WindowViewModel.java
@@ -820,10 +1214,10 @@ index d3086ae..815abbd 100644
              } else if (contentType == Windows.ContentType.NEW_TAB) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
 new file mode 100644
-index 0000000..8edf19b
+index 0000000..06135b4
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,532 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -887,6 +1281,11 @@ index 0000000..8edf19b
 +        int shape();
 +        /** The two eyes: side by side, one above the other, or only one picture. */
 +        int packing();
++        /** What is left out so that the room shows there. One of VrShape's CUT numbers. */
++        int cut();
++        /** A film from a web page, whose page can be saved. */
++        boolean canSave();
++        boolean isSaved();
 +        boolean isLying();
 +        boolean canPassthrough();
 +        boolean isPassthrough();
@@ -902,6 +1301,8 @@ index 0000000..8edf19b
 +        void shape(int aShape);
 +        void otherEyes();
 +        void swapEyes();
++        void cut(int aCut);
++        void save();
 +        void lying();
 +        void recentre();
 +        void passthrough();
@@ -988,12 +1389,13 @@ index 0000000..8edf19b
 +    private final LinearLayout mPanel;
 +    private final HorizontalScrollView mShapes;
 +    private final LinearLayout mShapeRow, mNext;
-+    private final TextView mTitle, mNote, mTime, mLength, mShape, mLying, mPassthrough, mNextTitle, mNextNow;
++    private final TextView mTitle, mNote, mTime, mLength, mShape, mSave, mLying, mPassthrough, mNextTitle, mNextNow;
 +    private final ImageView mPrevious, mPlay, mNextFilm, mMute;
 +    private final Slider mSeek, mVolume;
 +    private long mQuietSince, mPressedAt, mLastSeek;
 +    private long mNextAt;
 +    private boolean mRunning;
++    private boolean mCutting;
 +
 +    public CueCinemaBarView(@NonNull Context aContext, @NonNull Film aFilm, @NonNull Actions aActions) {
 +        super(aContext);
@@ -1065,16 +1467,23 @@ index 0000000..8edf19b
 +        mPanel.addView(time, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(aContext, 44)));
 +
 +        LinearLayout buttons = row();
-+        mPrevious = icon(aContext, R.drawable.ic_icon_media_seek_backward, "Previous film", v -> mActions.step(-1));
++        mPrevious = icon(aContext, R.drawable.ic_icon_media_seek_backward, "Previous film", v -> {
++            stay();
++            mActions.step(-1);
++        });
 +        addTo(buttons, mPrevious, 48, 48, 0);
 +        addTo(buttons, icon(aContext, R.drawable.ic_icon_media_seek_backward_10, "Back 10 seconds", v -> skip(-10_000)), 48, 48, 6);
 +        mPlay = icon(aContext, R.drawable.ic_icon_media_pause, "Pause", v -> {
++            stay();
 +            mActions.playPause();
 +            update();
 +        });
 +        addTo(buttons, mPlay, 54, 54, 6);
 +        addTo(buttons, icon(aContext, R.drawable.ic_icon_media_seek_forward_30, "Forward 30 seconds", v -> skip(30_000)), 48, 48, 6);
-+        mNextFilm = icon(aContext, R.drawable.ic_icon_media_seek_forward, "Next film", v -> mActions.step(1));
++        mNextFilm = icon(aContext, R.drawable.ic_icon_media_seek_forward, "Next film", v -> {
++            stay();
++            mActions.step(1);
++        });
 +        addTo(buttons, mNextFilm, 48, 48, 6);
 +        mMute = icon(aContext, R.drawable.ic_icon_media_volume, "Mute", v -> {
 +            mActions.mute();
@@ -1090,6 +1499,11 @@ index 0000000..8edf19b
 +        buttons.addView(new View(aContext), new LinearLayout.LayoutParams(0, 1, 1f));
 +        mShape = chip(aContext, "", false, v -> toggleShapes());
 +        addTo(buttons, mShape, LayoutParams.WRAP_CONTENT, 44, 6);
++        mSave = chip(aContext, "Save", false, v -> {
++            mActions.save();
++            update();
++        });
++        addTo(buttons, mSave, LayoutParams.WRAP_CONTENT, 44, 6);
 +        mLying = chip(aContext, "Lying down", false, v -> {
 +            mActions.lying();
 +            update();
@@ -1190,6 +1604,7 @@ index 0000000..8edf19b
 +
 +    private void toggleShapes() {
 +        if (isNextShown()) return;
++        mCutting = false;
 +        mShapes.setVisibility(mShapes.getVisibility() == VISIBLE ? GONE : VISIBLE);
 +        fillShapes();
 +    }
@@ -1197,6 +1612,10 @@ index 0000000..8edf19b
 +    private void fillShapes() {
 +        mShapeRow.removeAllViews();
 +        int now = mFilm.shape();
++        if (mCutting) {
++            fillCuts(now);
++            return;
++        }
 +        for (int shape : VrShape.CHOICES) {
 +            addShape(VrShape.choice(shape), shape == now, v -> {
 +                mActions.shape(shape);
@@ -1211,6 +1630,33 @@ index 0000000..8edf19b
 +            });
 +        }
 +        if (mFilm.packing() != VrShape.MONO) addShape("Swap eyes", false, v -> mActions.swapEyes());
++        if (mFilm.canPassthrough()) {
++            addShape("Cut out", mFilm.cut() != VrShape.CUT_NONE, v -> {
++                mCutting = true;
++                mShapes.scrollTo(0, 0);
++                fillShapes();
++            });
++        }
++    }
++
++    /** Which part of the picture is left out, so that the room shows there. */
++    private void fillCuts(int aShape) {
++        String[] names = {"Nothing", "Green", "Blue", "Black", "By the film"};
++        int[] cuts = {VrShape.CUT_NONE, VrShape.CUT_GREEN, VrShape.CUT_BLUE, VrShape.CUT_BLACK, VrShape.CUT_CORNERS};
++        for (int i = 0; i < cuts.length; i++) {
++            int cut = cuts[i];
++            // Only a fisheye film has room in its corners for a cut-out of its own.
++            if (cut == VrShape.CUT_CORNERS && aShape != VrShape.FISHEYE && aShape != VrShape.FISHEYE_3D) continue;
++            addShape(names[i], cut == mFilm.cut(), v -> {
++                mActions.cut(cut);
++                update();
++                fillShapes();
++            });
++        }
++        addShape("Done", false, v -> {
++            mCutting = false;
++            fillShapes();
++        });
 +    }
 +
 +    private void addShape(String aName, boolean aOn, OnClickListener aAction) {
@@ -1223,7 +1669,13 @@ index 0000000..8edf19b
 +
 +    // ---- What it says
 +
++    /** Somebody goes on with this film, so the next one no longer waits to start. */
++    private void stay() {
++        if (isNextShown()) endNext();
++    }
++
 +    private void skip(long aBy) {
++        stay();
 +        long length = mFilm.length();
 +        mActions.seek(Math.max(0, length > 0 ? Math.min(length - 1, mFilm.position() + aBy) : mFilm.position() + aBy), false);
 +        update();
@@ -1232,6 +1684,7 @@ index 0000000..8edf19b
 +    private void onSeek(float aValue, boolean aDone) {
 +        long length = mFilm.length();
 +        if (length <= 0) return;
++        stay();
 +        long at = Math.min(length - 1, Math.round((double) aValue * length));
 +        mTime.setText(VrTitle.time(at));
 +        long now = SystemClock.uptimeMillis();
@@ -1262,6 +1715,10 @@ index 0000000..8edf19b
 +        able(mPrevious, previous);
 +        able(mNextFilm, next);
 +        set(mShape, "Shape: " + VrShape.label(mFilm.shape()));
++        mSave.setVisibility(mFilm.canSave() ? VISIBLE : GONE);
++        boolean saved = mFilm.isSaved();
++        set(mSave, saved ? "Saved" : "Save");
++        on(mSave, saved);
 +        on(mLying, mFilm.isLying());
 +        mPassthrough.setVisibility(mFilm.canPassthrough() ? VISIBLE : GONE);
 +        on(mPassthrough, mFilm.isPassthrough());
@@ -1294,7 +1751,7 @@ index 0000000..8edf19b
 +    }
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
-index 5da2c02..b6040fc 100644
+index 5da2c02..8354160 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueCirclesDeckView.java
 @@ -27,6 +27,7 @@ import androidx.annotation.NonNull;
@@ -1309,7 +1766,7 @@ index 5da2c02..b6040fc 100644
          searchRow.addView(buttons);
          card.addView(searchRow);
  
-+        // The films on this headset, in Vanish as well.
++        // Saved videos, websites and the films on this headset, in Vanish as well.
 +        TextView films = makeBarButton(getResources().getString(R.string.cue_vr_library_button),
 +                Color.parseColor("#9A3412"), Color.parseColor("#FB923C"), v -> {
 +            if (windows != null) windows.cueShowVrLibrary();
@@ -1403,10 +1860,10 @@ index 36aa9ba..542bf26 100644
              mBinding.title.setText(title);
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
 new file mode 100644
-index 0000000..577665b
+index 0000000..3c3cafb
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,102 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1457,6 +1914,11 @@ index 0000000..577665b
 +            public void addFolder() {
 +                activity.cueChooseFilmFolder();
 +            }
++
++            @Override
++            public boolean canShowRoom() {
++                return activity.isPassthroughSupported();
++            }
 +        });
 +        addView(mShelves);
 +    }
@@ -1506,10 +1968,10 @@ index 0000000..577665b
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
 new file mode 100644
-index 0000000..55f533e
+index 0000000..2ea0a65
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
-@@ -0,0 +1,656 @@
+@@ -0,0 +1,799 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1552,23 +2014,35 @@ index 0000000..55f533e
 +import java.util.ArrayList;
 +import java.util.List;
 +
-+/** The films of the VR Library, laid out in sections. */
++/** The films, saved videos and websites of the VR Library, laid out in sections. */
 +public class VrShelvesView extends FrameLayout implements VrLibrary.Listener {
 +
 +    public interface Actions {
 +        void play(@NonNull VrFilm aFilm, @NonNull List<VrFilm> aShelf);
 +        void addFolder();
++        /** Whether this headset can show the room behind a film. */
++        boolean canShowRoom();
 +    }
 +
 +    private static final int CARD_MIN = 196;
 +    private static final int GAP = 10;
++    private static final int[] SITE_COLOURS = {0xff8e3b46, 0xff2f6f8f, 0xff4b7a3f, 0xff7a5a2e, 0xff5b4b9a, 0xff2e7d73, 0xff94512f, 0xff6a3f7d};
 +
 +    private static final class Row {
-+        static final int HEAD = 0, FILM = 1;
++        static final int HEAD = 0, FILM = 1, INTRO = 2;
 +        final int type;
 +        final VrShelves.Shelf shelf;
 +        final VrFilm film;
 +        final String id, looks;
++
++        /** The words for somebody who has nothing here yet. */
++        Row(String aLooks) {
++            type = INTRO;
++            shelf = null;
++            film = null;
++            id = "intro";
++            looks = aLooks;
++        }
 +
 +        Row(VrShelves.Shelf aShelf, @Nullable VrFilm aFilm, String aLooks) {
 +            type = aFilm == null ? HEAD : FILM;
@@ -1581,7 +2055,8 @@ index 0000000..55f533e
 +
 +    private final VrLibrary mLibrary;
 +    private final Actions mActions;
-+    private final LinearLayout mPage, mSections, mTools, mEmpty;
++    private final LinearLayout mPage, mSections, mTools, mEmptyPage;
++    private final ScrollView mEmpty;
 +    private final HorizontalScrollView mSectionScroll;
 +    private final RecyclerView mList;
 +    private final GridLayoutManager mGrid;
@@ -1591,7 +2066,7 @@ index 0000000..55f533e
 +    private List<Row> mRows = new ArrayList<>();
 +    private VrShelves.Sort mSort;
 +    private String mSearch = "", mOpen = "", mToolsLook = "", mSectionsLook = "";
-+    private int mColumns = 3;
++    private int mColumns = 3, mWidth;
 +    private boolean mShown;
 +
 +    public VrShelvesView(@NonNull Context aContext, @NonNull VrLibrary aLibrary, @NonNull Actions aActions) {
@@ -1619,7 +2094,7 @@ index 0000000..55f533e
 +        mGrid.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
 +            @Override
 +            public int getSpanSize(int position) {
-+                return position < mRows.size() && mRows.get(position).type == Row.HEAD ? mGrid.getSpanCount() : 1;
++                return position < mRows.size() && mRows.get(position).type != Row.FILM ? mGrid.getSpanCount() : 1;
 +            }
 +        });
 +        mList = new RecyclerView(aContext);
@@ -1631,10 +2106,15 @@ index 0000000..55f533e
 +        mList.setPadding(0, dp(aContext, 4), 0, dp(aContext, 24));
 +        mPage.addView(mList, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 +
-+        mEmpty = new LinearLayout(aContext);
-+        mEmpty.setOrientation(LinearLayout.VERTICAL);
-+        mEmpty.setGravity(Gravity.CENTER);
-+        addView(mEmpty, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        mEmptyPage = new LinearLayout(aContext);
++        mEmptyPage.setOrientation(LinearLayout.VERTICAL);
++        mEmptyPage.setGravity(Gravity.CENTER);
++        mEmpty = new ScrollView(aContext);
++        mEmpty.setFillViewport(true);
++        mEmpty.addView(mEmptyPage, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++        LayoutParams empty = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
++        empty.topMargin = dp(aContext, 50); // Below the row with the folders.
++        addView(mEmpty, empty);
 +        onLibraryChanged();
 +    }
 +
@@ -1710,12 +2190,15 @@ index 0000000..55f533e
 +
 +    @Override
 +    protected void onMeasure(int aWidth, int aHeight) {
-+        int columns = Math.max(1, MeasureSpec.getSize(aWidth) / dp(getContext(), CARD_MIN));
-+        if (columns != mColumns) {
++        int width = MeasureSpec.getSize(aWidth);
++        int columns = Math.max(1, width / dp(getContext(), CARD_MIN));
++        if (columns != mColumns || width != mWidth && mEmpty.getVisibility() == VISIBLE) {
 +            mColumns = columns;
++            mWidth = width;
 +            mGrid.setSpanCount(columns);
 +            fill();
 +        }
++        mWidth = width;
 +        super.onMeasure(aWidth, aHeight);
 +    }
 +
@@ -1724,10 +2207,13 @@ index 0000000..55f533e
 +    private static String name(VrShelves.Shelf aShelf) {
 +        switch (aShelf.section) {
 +            case CONTINUE: return "Continue watching";
-+            case RECENT: return "Recently added";
++            case SAVED: return "Saved videos";
++            case SITES: return "My VR sites";
++            case RECENT: return "Recently added files";
 +            case HALF: return "180\u00b0";
 +            case SPHERE: return "360\u00b0";
-+            case FILMS_3D: return "3D films";
++            case FILMS_3D: return "3D";
++            case AR: return "AR and passthrough";
 +            case FILMS: return "Films";
 +            case FAVOURITES: return "Favourites";
 +            default: return aShelf.folder;
@@ -1757,6 +2243,11 @@ index 0000000..55f533e
 +                rows.add(new Row(shelf, film, looks(film)));
 +            }
 +        }
++        boolean nothing = mLibrary.fileCount() == 0 && !mLibrary.isSearching();
++        for (VrFilm film : mLibrary.films()) nothing &= film.kind != VrFilm.Kind.PAGE;
++        if (nothing && mSearch.isEmpty() && mOpen.isEmpty()) {
++            rows.add(new Row(mWidth + "|" + mLibrary.folders().isEmpty() + "|" + mLibrary.isVanish() + "|" + shelves.isEmpty()));
++        }
 +        List<Row> old = mRows;
 +        DiffUtil.DiffResult changes = DiffUtil.calculateDiff(new DiffUtil.Callback() {
 +            @Override public int getOldListSize() { return old.size(); }
@@ -1779,10 +2270,11 @@ index 0000000..55f533e
 +    private String looks(VrFilm aFilm) {
 +        VrShape shape = aFilm.shape();
 +        return shape.shape + "|" + shape.packing + "|" + aFilm.width + "|" + aFilm.height + "|" + aFilm.length + "|" + aFilm.favourite + "|" + aFilm.probed
-+                + "|" + (mLibrary.mayRemember() ? aFilm.position / 1000 + "|" + aFilm.watched : "") + "|" + mLibrary.hasPicture(aFilm) + "|" + mLibrary.isVanish();
++                + "|" + (mLibrary.mayRemember() ? aFilm.position / 1000 + "|" + aFilm.watched : "") + "|" + shape.cut + "|" + aFilm.flattened + "|" + mLibrary.hasPicture(aFilm) + "|" + mLibrary.isVanish();
 +    }
 +
 +    private void sections(List<VrShelves.Shelf> aShelves) {
++        mSectionScroll.setVisibility(aShelves.isEmpty() ? GONE : VISIBLE);
 +        StringBuilder looks = new StringBuilder(mOpen);
 +        for (VrShelves.Shelf shelf : aShelves) looks.append('|').append(shelf.id());
 +        if (looks.toString().equals(mSectionsLook)) return;
@@ -1797,12 +2289,14 @@ index 0000000..55f533e
 +
 +    private void tools() {
 +        boolean vanish = mLibrary.isVanish();
-+        String looks = mSort + "|" + mLibrary.isSearching() + "|" + mLibrary.folders().size() + "|" + vanish;
++        int several = mLibrary.fileCount();
++        for (VrFilm film : mLibrary.films()) if (film.kind == VrFilm.Kind.PAGE) several++;
++        boolean folders = !mLibrary.folders().isEmpty();
++        String looks = mSort + "|" + mLibrary.isSearching() + "|" + folders + "|" + (several > 1) + "|" + vanish;
 +        if (looks.equals(mToolsLook)) return;
 +        mToolsLook = looks;
 +        mTools.removeAllViews();
-+        if (mLibrary.folders().isEmpty()) return;
-+        for (VrShelves.Sort sort : VrShelves.Sort.values()) {
++        if (several > 1) for (VrShelves.Sort sort : VrShelves.Sort.values()) {
 +            String name = sort == VrShelves.Sort.DATE ? "Newest first" : sort == VrShelves.Sort.NAME ? "By name" : "Longest first";
 +            addChip(mTools, chip(getContext(), name, sort == mSort, v -> {
 +                mSort = sort;
@@ -1811,15 +2305,19 @@ index 0000000..55f533e
 +                mList.scrollToPosition(0);
 +            }));
 +        }
++        if (vanish && !folders) return;
 +        View gap = new View(getContext());
-+        mTools.addView(gap, new LinearLayout.LayoutParams(dp(getContext(), 14), 1));
-+        addChip(mTools, chip(getContext(), "Folders", false, v -> showFolders()));
-+        addChip(mTools, mLibrary.isSearching() ? chip(getContext(), "Stop looking", false, v -> mLibrary.cancel())
++        if (several > 1) mTools.addView(gap, new LinearLayout.LayoutParams(dp(getContext(), 14), 1));
++        addChip(mTools, chip(getContext(), folders ? "Folders" : "Add a folder of films", false, v -> {
++            if (folders) showFolders();
++            else mActions.addFolder();
++        }));
++        if (folders) addChip(mTools, mLibrary.isSearching() ? chip(getContext(), "Stop looking", false, v -> mLibrary.cancel())
 +                : chip(getContext(), "Look again", false, v -> mLibrary.refresh()));
 +    }
 +
 +    private void status(List<VrShelves.Shelf> aShelves) {
-+        int films = mLibrary.films().size();
++        int films = mLibrary.fileCount();
 +        List<String> parts = new ArrayList<>();
 +        if (mLibrary.isSearching()) parts.add("Looking for films. " + films + " so far.");
 +        else if (films > 0) parts.add(films == 1 ? "1 film" : films + " films");
@@ -1833,35 +2331,87 @@ index 0000000..55f533e
 +    }
 +
 +    private void empty(List<VrShelves.Shelf> aShelves) {
-+        boolean show = aShelves.isEmpty() && !(mLibrary.isSearching() && mLibrary.films().isEmpty());
++        boolean show = aShelves.isEmpty() && !mSearch.isEmpty() && !mLibrary.isSearching();
 +        mEmpty.setVisibility(show ? VISIBLE : GONE);
-+        mEmpty.removeAllViews();
-+        if (!show) return;
-+        if (!mSearch.isEmpty() && !mLibrary.films().isEmpty()) {
-+            line("No film matches \u201c" + mSearch + "\u201d", 20, Color.WHITE, 0);
-+            return;
-+        }
-+        boolean none = mLibrary.folders().isEmpty();
-+        line(none ? "Your films, in one place" : "No films in your folders yet", 22, Color.WHITE, 0);
-+        if (mLibrary.isVanish() && none) {
-+            line("Choose a folder outside Vanish first. Its films can then be watched here too, and nothing about it is kept.", 14, VrStyle.TEXT, 8);
-+            return;
-+        }
-+        line(none ? "Choose a folder, such as Movies, or a USB drive. Cue sorts the films in it into 180\u00b0, 360\u00b0, 3D and flat, and only ever reads them."
-+                : "Copy films into one of them, or choose another folder. Cue plays MP4, M4V, MOV, MKV, WebM and TS files.", 14, VrStyle.TEXT, 8);
-+        TextView add = chip(getContext(), "Choose a folder", true, v -> mActions.addFolder());
-+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(getContext(), 48));
-+        lp.topMargin = dp(getContext(), 18);
-+        mEmpty.addView(add, lp);
++        mEmptyPage.removeAllViews();
++        if (show) line(mEmptyPage, "Nothing here matches \u201c" + mSearch + "\u201d", 20, Color.WHITE, 0);
 +    }
 +
-+    private void line(String aText, float aSize, int aColor, int aAbove) {
++    /** How the library is filled, for as long as nothing is saved and no film was found. */
++    private void introduce(LinearLayout aPage) {
++        aPage.removeAllViews();
++        boolean none = mLibrary.folders().isEmpty(), vanish = mLibrary.isVanish();
++        line(aPage, none ? "Your VR videos, in one place" : "No films in your folders yet", 22, Color.WHITE, 14);
++        if (vanish && none) {
++            line(aPage, "Videos are saved, and folders are chosen, outside Vanish. They can then be watched here too, and nothing about it is kept.", 14, VrStyle.TEXT, 8);
++            return;
++        }
++        // Side by side where there is room, and one under the other in a small window.
++        boolean wide = mWidth >= dp(getContext(), 560);
++        LinearLayout steps = new LinearLayout(getContext());
++        steps.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
++        if (none) {
++            step(steps, wide, "1", "Find a VR video", "Open one of your VR sites, or any other page with a 180\u00b0, 360\u00b0 or 3D video on it.");
++            step(steps, wide, "2", "Press Watch in VR", "The button is on the video. Save, beside it, keeps the video here with the place you left it at.");
++            step(steps, wide, "3", "Add your own films", "Copy them into the headset\u2019s Movies folder with a USB cable, then choose that folder. A USB drive works too.");
++        } else {
++            step(steps, wide, "1", "Copy films to the headset", "Connect it to a computer with a USB cable and copy your films into the folder you chose.");
++            step(steps, wide, "2", "Look again", "Cue also looks in the folders inside. If the films are somewhere else, choose that folder.");
++            step(steps, wide, "3", "Press a film", "Cue works out its shape and sorts it. If one looks wrong, press the shape on its card and pick another.");
++        }
++        LinearLayout.LayoutParams all = new LinearLayout.LayoutParams(Math.min(mWidth - dp(getContext(), 16), dp(getContext(), 760)), LayoutParams.WRAP_CONTENT);
++        all.topMargin = dp(getContext(), 14);
++        aPage.addView(steps, all);
++
++        LinearLayout buttons = row();
++        if (!none) introButton(buttons, "Look again", true, v -> mLibrary.refresh());
++        introButton(buttons, none ? "Choose a folder of films" : "Choose another folder", none, v -> mActions.addFolder());
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
++        lp.topMargin = dp(getContext(), 14);
++        aPage.addView(buttons, lp);
++        line(aPage, "MP4, M4V, MOV, MKV, WebM and TS files. H.264 and H.265 play best. Cue only reads them.", 12.5f, VrStyle.QUIET, 12);
++    }
++
++    private void introButton(LinearLayout aRow, String aText, boolean aOn, OnClickListener aAction) {
++        TextView button = chip(getContext(), aText, aOn, aAction);
++        button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 16);
++        button.setPadding(dp(getContext(), 24), 0, dp(getContext(), 24), 0);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(getContext(), 50));
++        lp.setMargins(dp(getContext(), 5), 0, dp(getContext(), 5), 0);
++        aRow.addView(button, lp);
++    }
++
++    private void step(LinearLayout aSteps, boolean aWide, String aNumber, String aTitle, String aText) {
++        LinearLayout card = new LinearLayout(getContext());
++        card.setOrientation(LinearLayout.VERTICAL);
++        card.setPadding(dp(getContext(), 14), dp(getContext(), 12), dp(getContext(), 14), dp(getContext(), 14));
++        card.setBackground(box(getContext(), VrStyle.CARD, VrStyle.LINE, 16));
++        LinearLayout head = row();
++        TextView number = text(getContext(), aNumber, 14, Color.WHITE, true);
++        number.setGravity(Gravity.CENTER);
++        number.setBackground(box(getContext(), VrStyle.ACCENT, 0, 999));
++        head.addView(number, new LinearLayout.LayoutParams(dp(getContext(), 26), dp(getContext(), 26)));
++        TextView title = text(getContext(), aTitle, 15, Color.WHITE, true);
++        title.setPadding(dp(getContext(), 9), 0, 0, 0);
++        head.addView(title, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
++        card.addView(head);
++        TextView words = text(getContext(), aText, 13, VrStyle.TEXT, false);
++        words.setPadding(0, dp(getContext(), 8), 0, 0);
++        card.addView(words);
++        LinearLayout.LayoutParams lp = aWide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
++                : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        int gap = dp(getContext(), 4);
++        lp.setMargins(gap, gap, gap, gap);
++        aSteps.addView(card, lp);
++    }
++
++    private void line(LinearLayout aPage, String aText, float aSize, int aColor, int aAbove) {
 +        TextView line = text(getContext(), aText, aSize, aColor, aSize > 16);
 +        line.setGravity(Gravity.CENTER);
 +        line.setMaxWidth(dp(getContext(), 460));
 +        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
 +        lp.topMargin = dp(getContext(), aAbove);
-+        mEmpty.addView(line, lp);
++        aPage.addView(line, lp);
 +    }
 +
 +    // ---- The sheets in front of the page: the shape of a film, and the folders
@@ -1902,7 +2452,8 @@ index 0000000..55f533e
 +    }
 +
 +    void showShapes(VrFilm aFilm) {
-+        LinearLayout sheet = sheet(aFilm.title, "How should this film be shown? Cue remembers it for this file.");
++        LinearLayout sheet = sheet(aFilm.title, aFilm.kind == VrFilm.Kind.PAGE
++                ? "How should this video be shown? Cue remembers it for this page." : "How should this film be shown? Cue remembers it for this file.");
 +        VrShape now = aFilm.shape();
 +        LinearLayout line = null;
 +        for (int i = 0; i < VrShape.CHOICES.length; i++) {
@@ -1913,16 +2464,38 @@ index 0000000..55f533e
 +        if (now.shape == VrShape.HALF_3D || now.shape == VrShape.SPHERE_3D || now.shape == VrShape.FISHEYE_3D) {
 +            sheet.addView(line = row());
 +            choice(line, chip(getContext(), "Eyes side by side", now.packing == VrShape.SBS,
-+                    v -> choose(aFilm, new VrShape(now.shape, VrShape.SBS, now.swapEyes, now.lens))));
++                    v -> choose(aFilm, new VrShape(now.shape, VrShape.SBS, now.swapEyes, now.lens, now.cut))));
 +            choice(line, chip(getContext(), "Eyes top and bottom", now.packing == VrShape.TB,
-+                    v -> choose(aFilm, new VrShape(now.shape, VrShape.TB, now.swapEyes, now.lens))));
++                    v -> choose(aFilm, new VrShape(now.shape, VrShape.TB, now.swapEyes, now.lens, now.cut))));
 +        }
 +        if (now.packing != VrShape.MONO || aFilm.chosen != null) sheet.addView(line = row());
 +        if (now.packing != VrShape.MONO) {
 +            choice(line, chip(getContext(), "Swap left and right eye", now.swapEyes,
-+                    v -> choose(aFilm, new VrShape(now.shape, now.packing, !now.swapEyes, now.lens))));
++                    v -> choose(aFilm, new VrShape(now.shape, now.packing, !now.swapEyes, now.lens, now.cut))));
 +        }
 +        if (aFilm.chosen != null) choice(line, chip(getContext(), "Let Cue decide", false, v -> choose(aFilm, null)));
++        if (mActions.canShowRoom()) {
++            TextView room = text(getContext(), "Leave out, so that the room shows there", 13, VrStyle.QUIET, false);
++            room.setPadding(0, dp(getContext(), 10), 0, dp(getContext(), 4));
++            sheet.addView(room);
++            sheet.addView(line = row());
++            String[] names = {"Nothing", "Green", "Blue", "Black", "By the film"};
++            int[] cuts = {VrShape.CUT_NONE, VrShape.CUT_GREEN, VrShape.CUT_BLUE, VrShape.CUT_BLACK, VrShape.CUT_CORNERS};
++            for (int i = 0; i < cuts.length; i++) {
++                int cut = cuts[i];
++                // Only a fisheye film has room in its corners for a cut-out of its own.
++                if (cut == VrShape.CUT_CORNERS && now.shape != VrShape.FISHEYE && now.shape != VrShape.FISHEYE_3D) continue;
++                choice(line, chip(getContext(), names[i], cut == now.cut, v -> choose(aFilm, now.cutting(cut))));
++            }
++        }
++        if (aFilm.kind == VrFilm.Kind.PAGE) {
++            sheet.addView(line = row());
++            choice(line, chip(getContext(), "Remove from the library", false, v -> {
++                mLibrary.forgetPage(aFilm);
++                closeSheet();
++                onLibraryChanged();
++            }));
++        }
 +        done(sheet);
 +    }
 +
@@ -1945,6 +2518,18 @@ index 0000000..55f533e
 +        lp.topMargin = dp(getContext(), 12);
 +        lp.gravity = Gravity.END;
 +        aSheet.addView(chip(getContext(), "Done", true, v -> onBack()), lp);
++    }
++
++    private void askRemove(VrFilm aSite) {
++        LinearLayout sheet = sheet(aSite.title, "Remove it from My VR sites? The website itself, and your sign-in there, stay as they are.");
++        LinearLayout line = row();
++        choice(line, chip(getContext(), "Remove", false, v -> {
++            mLibrary.removeSite(aSite);
++            closeSheet();
++            onLibraryChanged();
++        }));
++        choice(line, chip(getContext(), "Keep", true, v -> closeSheet()));
++        sheet.addView(line);
 +    }
 +
 +    void showFolders() {
@@ -1998,7 +2583,7 @@ index 0000000..55f533e
 +
 +    private static final class Card extends RecyclerView.ViewHolder {
 +        ImageView picture;
-+        TextView length, title, shape, details, star, seen;
++        TextView letter, length, title, shape, details, star, seen;
 +        ProgressBar progress;
 +
 +        Card(View aView) {
@@ -2020,13 +2605,22 @@ index 0000000..55f533e
 +        @NonNull
 +        @Override
 +        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
++            if (type == Row.INTRO) {
++                LinearLayout page = new LinearLayout(getContext());
++                page.setOrientation(LinearLayout.VERTICAL);
++                page.setGravity(Gravity.CENTER_HORIZONTAL);
++                page.setLayoutParams(new RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++                return new RecyclerView.ViewHolder(page) {};
++            }
 +            return type == Row.HEAD ? head() : card();
 +        }
 +
 +        @Override
 +        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
 +            Row row = mRows.get(position);
-+            if (holder instanceof Head) {
++            if (row.type == Row.INTRO) {
++                introduce((LinearLayout) holder.itemView);
++            } else if (holder instanceof Head) {
 +                Head head = (Head) holder;
 +                head.name.setText(name(row.shelf));
 +                head.count.setText(String.valueOf(row.shelf.films.size()));
@@ -2089,6 +2683,9 @@ index 0000000..55f533e
 +        card.picture.setBackground(box(context, Color.parseColor("#0F172A"), 0, 9));
 +        card.picture.setClipToOutline(true);
 +        top.addView(card.picture, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++        card.letter = text(context, "", 40, Color.WHITE, true);
++        card.letter.setGravity(Gravity.CENTER);
++        top.addView(card.letter, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 +        card.length = text(context, "", 11.5f, Color.WHITE, false);
 +        card.length.setBackground(box(context, Color.parseColor("#CC000000"), 0, 6));
 +        card.length.setPadding(dp(context, 6), dp(context, 1), dp(context, 6), dp(context, 2));
@@ -2137,26 +2734,34 @@ index 0000000..55f533e
 +
 +    private void bind(Card aCard, Row aRow) {
 +        VrFilm film = aRow.film;
-+        Bitmap picture = mLibrary.picture(film);
-+        aCard.picture.setImageBitmap(picture);
-+        String length = film.length > 0 ? VrTitle.time(film.length) : "";
++        boolean site = film.kind == VrFilm.Kind.SITE, vanish = mLibrary.isVanish();
++        aCard.picture.setImageBitmap(mLibrary.picture(film));
++        aCard.letter.setVisibility(site ? VISIBLE : GONE);
++        aCard.letter.setText(film.title.substring(0, film.title.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT));
++        aCard.letter.setBackground(site ? box(getContext(), SITE_COLOURS[(film.folder.hashCode() & 0x7fffffff) % SITE_COLOURS.length], 0, 9) : null);
++        String length = film.length > 0 && !site ? VrTitle.time(film.length) : "";
 +        aCard.length.setText(length);
 +        aCard.length.setVisibility(length.isEmpty() ? GONE : VISIBLE);
 +        aCard.title.setText(film.title);
-+        aCard.shape.setText(VrShape.label(film.shape().shape));
++        aCard.title.setMinLines(site ? 1 : 2);
++        aCard.shape.setVisibility(site ? GONE : VISIBLE);
++        aCard.shape.setText(film.shape().label());
 +        aCard.shape.setContentDescription("Shape: " + VrShape.choice(film.shape().shape));
-+        aCard.details.setText(VrTitle.size(film.width, film.height));
++        aCard.details.setText(film.kind != VrFilm.Kind.FILE ? film.folder : film.flattened ? "2D version" : VrTitle.size(film.width, film.height));
 +        boolean remember = mLibrary.mayRemember();
 +        aCard.progress.setVisibility(remember && film.position > 0 && film.length > 0 ? VISIBLE : GONE);
 +        aCard.progress.setProgress(Math.round(film.progress() * 1000));
 +        aCard.seen.setVisibility(remember && film.watched && film.position == 0 ? VISIBLE : GONE);
-+        aCard.star.setText(film.favourite ? "\u2605" : "\u2606");
++        aCard.star.setText(site ? "\u00d7" : film.favourite ? "\u2605" : "\u2606");
 +        aCard.star.setTextColor(film.favourite ? VrStyle.ACCENT_LINE : VrStyle.QUIET);
-+        aCard.star.setContentDescription(film.favourite ? "Remove from favourites" : "Add to favourites");
++        aCard.star.setContentDescription(site ? "Remove this site" : film.favourite ? "Remove from favourites" : "Add to favourites");
 +        // In Vanish nothing is kept, so nothing that would be is offered.
-+        boolean vanish = mLibrary.isVanish();
 +        aCard.star.setVisibility(vanish ? GONE : VISIBLE);
 +        VrStyle.press(aCard.star, v -> {
++            if (site) {
++                askRemove(film);
++                return;
++            }
 +            mLibrary.setFavourite(film, !film.favourite);
 +            onLibraryChanged();
 +        });
@@ -2348,14 +2953,30 @@ index 600fb2a..1d2eecc 100644
              SessionStore.get().purgeSessionHistory();
              onDismiss();
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
-index afaad1f..dddda11 100644
+index afaad1f..7eae540 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
-@@ -215,6 +215,7 @@ public class HamburgerMenuWidget extends UIWidget implements
+@@ -32,6 +32,8 @@ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ import com.igalia.wolvic.ui.widgets.Windows;
+ import com.igalia.wolvic.utils.AnimationHelper;
+ import com.igalia.wolvic.utils.ViewUtils;
++import com.igalia.wolvic.vrlibrary.VrAddress;
++import com.igalia.wolvic.vrlibrary.VrLibrary;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -215,6 +217,14 @@ public class HamburgerMenuWidget extends UIWidget implements
                  SettingsStore.getInstance(getContext()).isBypassCacheOnReloadEnabled()
                          ? WSession.LOAD_FLAGS_BYPASS_CACHE : WSession.LOAD_FLAGS_NONE));
          addCueItem(R.string.cue_menu_home, R.drawable.ic_icon_home, () -> session.loadUri(session.getHomeUri()));
 +        addCueItem(R.string.cue_vr_library, R.drawable.ic_icon_vr_projection, windows::cueShowVrLibrary);
++        VrLibrary library = VrLibrary.get(getContext());
++        String page = session.getCurrentUri();
++        if (!vanish && VrAddress.isPage(page) && !window.isNativeContentVisible() && !library.hasSite(page)) {
++            addCueItem(R.string.cue_vr_add_site, R.drawable.ic_icon_vr_projection, () -> {
++                if (library.addSite(page, session.getCurrentTitle())) windows.cueShowVrLibrary();
++            });
++        }
          if (!vanish) {
              addCueItem(R.string.cue_menu_bookmarks, R.drawable.ic_icon_bookmark, windows::onBookmarksClicked);
              addCueItem(R.string.cue_menu_downloads, R.drawable.ic_icon_downloads, windows::onDownloadsClicked);
@@ -2387,20 +3008,86 @@ index 0d39ede..50d11d8 100644
      }
  
      public static boolean isContentFeed(Context aContext, @Nullable String url) {
-diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java
+diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrAddress.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrAddress.java
 new file mode 100644
-index 0000000..6baa3c0
+index 0000000..efdae50
 --- /dev/null
-+++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java
-@@ -0,0 +1,66 @@
++++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrAddress.java
+@@ -0,0 +1,57 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +package com.igalia.wolvic.vrlibrary;
 +
-+/** One film of the library. No Android in here. */
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/** The addresses of pages, the way the library tells one from another. No Android in here. */
++public final class VrAddress {
++    private static final Pattern PARTS = Pattern.compile("^(https?)://([^/?#@\\s]+)((?:/[^?#]*)?)(?:\\?([^#]*))?(?:#(.*))?$", Pattern.CASE_INSENSITIVE);
++    /** Says where somebody came from or how the page was shown, not which video is on it. */
++    private static final Pattern NOISE = Pattern.compile("(utm_.*|fbclid|gclid|msclkid|igsh|si|feature|pp|t|start|time_continue|ab_channel|mozvideoprojection)");
++
++    private VrAddress() {}
++
++    /** Only the address of a page on the web, without a name and a password in it. */
++    public static boolean isPage(String aAddress) {
++        return aAddress != null && aAddress.length() <= 4096 && PARTS.matcher(aAddress).matches();
++    }
++
++    /** Without the www or the m in front. */
++    public static String host(String aAddress) {
++        Matcher part = PARTS.matcher(aAddress == null ? "" : aAddress);
++        return part.matches() ? part.group(2).toLowerCase(Locale.ROOT).replaceFirst("^(www|m)\\.(?=.*\\.)", "") : "";
++    }
++
++    /** The same for the same video, however somebody came to its page. */
++    public static String key(String aAddress) {
++        Matcher part = PARTS.matcher(aAddress == null ? "" : aAddress);
++        if (!part.matches()) return "";
++        String host = host(aAddress), path = part.group(3).replaceAll("/+$", ""), query = part.group(4), place = part.group(5);
++        boolean youtube = host.equals("youtube.com") || host.endsWith(".youtube.com");
++        if (host.equals("youtu.be") && path.length() > 1) return "youtube.com/watch?v=" + path.substring(1);
++        List<String> kept = new ArrayList<>();
++        for (String field : (query == null ? "" : query).split("&")) {
++            String name = field.replaceFirst("=.*", "").toLowerCase(Locale.ROOT);
++            if (name.isEmpty() || NOISE.matcher(name).matches()) continue;
++            if (youtube && (path.equals("/watch") ? !name.equals("v") : name.equals("app"))) continue;
++            kept.add(field);
++        }
++        Collections.sort(kept);
++        String key = host + path + (kept.isEmpty() ? "" : "?" + String.join("&", kept));
++        // Some sites keep the whole address of a video behind the hash.
++        return place != null && place.matches("[!/].+") ? key + "#" + place : key;
++    }
++
++    /** Two addresses of one document: only the place on the page may differ. */
++    public static boolean isSamePage(String aOne, String aOther) {
++        return aOne != null && aOther != null && aOne.replaceFirst("#.*$", "").equals(aOther.replaceFirst("#.*$", ""));
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java
+new file mode 100644
+index 0000000..6cc1fcb
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrFilm.java
+@@ -0,0 +1,87 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.vrlibrary;
++
++/** One card of the library: a film's file, a video on a web page somebody saved, or a website. No Android in here. */
 +public final class VrFilm {
++    public enum Kind {FILE, PAGE, SITE}
++
++    public final Kind kind;
 +    /** The same for the same file, whichever of the chosen folders it was found through. */
 +    public final String key;
 +    public final String uri;
@@ -2416,6 +3103,8 @@ index 0000000..6baa3c0
 +    public long length = -1;
 +    /** What the file itself says it is: a VrShape, or null. */
 +    public VrShape stated;
++    /** It holds a second eye that Cue cannot show yet, so it is played flat. */
++    public boolean flattened;
 +
 +    // Kept by the library.
 +    /** When it came: the file's own date, or the day it turned up in a folder that was already here. */
@@ -2425,10 +3114,24 @@ index 0000000..6baa3c0
 +    public long position, seenAt;
 +
 +    public VrFilm(String aKey, String aUri, String aName, String aFolder, String aPath, long aSize, long aChanged) {
++        this(Kind.FILE, aKey, aUri, aName, VrTitle.of(aName), aFolder, aPath, aSize, aChanged);
++    }
++
++    /** A saved video, by the address of its page, or a website. Never the address of the video itself. */
++    public static VrFilm at(Kind aKind, String aAddress, String aTitle, long aAdded) {
++        String host = VrAddress.host(aAddress);
++        String title = aTitle == null || aTitle.trim().isEmpty() ? host : aTitle.trim();
++        VrFilm film = new VrFilm(aKind, (aKind == Kind.PAGE ? "page:" : "site:") + VrAddress.key(aAddress), aAddress, title, title, host, "", 0, aAdded);
++        film.probed = true;
++        return film;
++    }
++
++    private VrFilm(Kind aKind, String aKey, String aUri, String aName, String aTitle, String aFolder, String aPath, long aSize, long aChanged) {
++        kind = aKind;
 +        key = aKey;
 +        uri = aUri;
 +        name = aName;
-+        title = VrTitle.of(aName);
++        title = aTitle;
 +        folder = aFolder == null ? "" : aFolder;
 +        path = aPath == null ? "" : aPath;
 +        size = aSize;
@@ -2447,11 +3150,13 @@ index 0000000..6baa3c0
 +        VrShape is = VrShape.of(aShape, width, height);
 +        boolean keep = was.packing != VrShape.MONO && (aShape == VrShape.HALF_3D || aShape == VrShape.SPHERE_3D || aShape == VrShape.FISHEYE_3D)
 +                && was.shape > VrShape.FLAT_TB;
-+        return new VrShape(aShape, keep ? was.packing : is.packing, keep && was.swapEyes, was.lens);
++        return new VrShape(aShape, keep ? was.packing : is.packing, keep && was.swapEyes, was.lens, was.cut);
 +    }
 +
 +    public VrShape guessed() {
-+        return stated != null ? stated : VrShape.guess(name, folder, width, height);
++        if (kind != Kind.FILE) return stated != null ? stated : VrShape.of(VrShape.FLAT, 0, 0);
++        VrShape named = VrShape.guess(name, folder, width, height);
++        return stated != null ? stated.with(named) : named;
 +    }
 +
 +    /** 0 to 1: how much of it has been seen. */
@@ -2461,10 +3166,10 @@ index 0000000..6baa3c0
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrLibrary.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrLibrary.java
 new file mode 100644
-index 0000000..e7564f8
+index 0000000..420be93
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrLibrary.java
-@@ -0,0 +1,789 @@
+@@ -0,0 +1,1026 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2520,7 +3225,8 @@ index 0000000..e7564f8
 +import java.util.function.BooleanSupplier;
 +
 +/**
-+ * The films in the folders somebody chose, and what Cue keeps about them.
++ * The films in the folders somebody chose, the videos somebody saved from web pages, their websites, and what
++ * Cue keeps about them. Of a saved video Cue keeps the address of its page, never the address of the video itself.
 + *
 + * The folders are opened with Android's own folder chooser, which lets Cue read those and nothing else, so
 + * the app asks for no permission. Cue only ever reads: it never writes, moves or deletes a file in them.
@@ -2554,8 +3260,12 @@ index 0000000..e7564f8
 +    private static final long MOST_PICTURES = 60L << 20;
 +    private static final int PICTURE_WIDTH = 480, PICTURE_HEIGHT = 270;
 +    // What each saved line is about. The rest of its name is the film's key.
-+    private static final String FILE = "file:", CHOSEN = "shape:", OPTICS = "optics:", FAVOURITE = "star:", SEEN = "seen:";
-+    private static final String FOLDERS = "folders", SORT = "sort";
++    private static final String FILE = "file:", CHOSEN = "shape:", OPTICS = "optics:", FAVOURITE = "star:", SEEN = "seen:",
++            SAVED = "saved:", ON_SITE = "site:";
++    private static final String FOLDERS = "folders", SORT = "sort", SITES = "sites";
++    private static final int MOST_PAGES = 1000, MOST_SITES = 60;
++    /** To begin with. Each was opened in Cue and a 360 or 3D video played there. */
++    private static final String[][] FIRST_SITES = {{"https://www.youtube.com/results?search_query=360+video", "YouTube 360\u00b0"}};
 +
 +    private static VrLibrary sLibrary;
 +
@@ -2576,6 +3286,8 @@ index 0000000..e7564f8
 +
 +    private final List<Folder> mFolders = new ArrayList<>();
 +    private Map<String, VrFilm> mFilms = new LinkedHashMap<>();
++    private final Map<String, VrFilm> mPages = new LinkedHashMap<>();
++    private final List<VrFilm> mSites = new ArrayList<>();
 +    private final Set<Listener> mListeners = new HashSet<>();
 +    private final Set<String> mAsked = new HashSet<>();
 +    private final LruCache<String, Bitmap> mPictures = new LruCache<String, Bitmap>(24 << 20) {
@@ -2613,6 +3325,8 @@ index 0000000..e7564f8
 +        } catch (JSONException broken) {
 +            mFolders.clear();
 +        }
++        readPages();
++        readSites();
 +    }
 +
 +    // ---- What may be written down
@@ -2842,7 +3556,7 @@ index 0000000..e7564f8
 +    private void recall(VrFilm aFilm, boolean aFolderKnown) {
 +        String[] file = mSaved.getString(FILE + aFilm.key, "").split("\\|", -1);
 +        try {
-+            if (file.length == 9) {
++            if (file.length == 9 || file.length == 10) {
 +                aFilm.added = Long.parseLong(file[2]);
 +                if (Long.parseLong(file[0]) == aFilm.size && Long.parseLong(file[1]) == aFilm.changed) {
 +                    aFilm.probed = "1".equals(file[3]);
@@ -2850,14 +3564,21 @@ index 0000000..e7564f8
 +                    aFilm.height = Integer.parseInt(file[5]);
 +                    aFilm.length = Long.parseLong(file[6]);
 +                    if (!file[7].isEmpty()) aFilm.stated = new VrShape(Integer.parseInt(file[7]), Integer.parseInt(file[8]), false, 1f);
++                    aFilm.flattened = file.length == 10 && "1".equals(file[9]);
 +                }
 +            } else if (aFolderKnown) {
 +                aFilm.added = System.currentTimeMillis();
 +            }
-+            String[] chosen = mSaved.getString(CHOSEN + aFilm.key, "").split("\\|", -1);
-+            if (chosen.length == 4) {
-+                aFilm.chosen = new VrShape(Integer.parseInt(chosen[0]), Integer.parseInt(chosen[1]), "1".equals(chosen[2]), Float.parseFloat(chosen[3]));
-+            }
++        } catch (NumberFormatException broken) {
++            // The rest of a damaged line is left out.
++        }
++        recallOwn(aFilm);
++    }
++
++    /** What somebody did with it, whether it is a file or a page. */
++    private void recallOwn(VrFilm aFilm) {
++        try {
++            aFilm.chosen = VrShape.read(mSaved.getString(CHOSEN + aFilm.key, ""));
 +            aFilm.favourite = mSaved.getBoolean(FAVOURITE + aFilm.key, false);
 +            String[] seen = mSaved.getString(SEEN + aFilm.key, "").split("\\|", -1);
 +            if (seen.length == 3) {
@@ -2873,7 +3594,7 @@ index 0000000..e7564f8
 +    private static void saveFile(SharedPreferences.Editor aEditor, VrFilm aFilm) {
 +        aEditor.putString(FILE + aFilm.key, aFilm.size + "|" + aFilm.changed + "|" + aFilm.added + "|" + (aFilm.probed ? 1 : 0) + "|"
 +                + aFilm.width + "|" + aFilm.height + "|" + aFilm.length + "|"
-+                + (aFilm.stated == null ? "|" : aFilm.stated.shape + "|" + aFilm.stated.packing));
++                + (aFilm.stated == null ? "|" : aFilm.stated.shape + "|" + aFilm.stated.packing) + "|" + (aFilm.flattened ? 1 : 0));
 +    }
 +
 +    /** Null goes back to what Cue makes of the file itself. In Vanish it holds for as long as the film is open. */
@@ -2883,7 +3604,7 @@ index 0000000..e7564f8
 +        aFilm.chosen = aShape;
 +        SharedPreferences.Editor editor = mSaved.edit().remove(OPTICS + aFilm.key);
 +        if (aShape == null) editor.remove(CHOSEN + aFilm.key);
-+        else editor.putString(CHOSEN + aFilm.key, aShape.shape + "|" + aShape.packing + "|" + (aShape.swapEyes ? 1 : 0) + "|" + aShape.lens);
++        else editor.putString(CHOSEN + aFilm.key, aShape.line());
 +        editor.apply();
 +        tell();
 +    }
@@ -2926,6 +3647,7 @@ index 0000000..e7564f8
 +        aFilm.position = VrMemory.keep(aPosition, aLength);
 +        aFilm.watched |= VrMemory.isWatched(aPosition, aLength);
 +        aFilm.seenAt = System.currentTimeMillis();
++        if (aLength > 0 && aFilm.kind == VrFilm.Kind.PAGE) aFilm.length = aLength;
 +        if (aFilm.position == 0 && !aFilm.watched) mSaved.edit().remove(SEEN + aFilm.key).apply();
 +        else mSaved.edit().putString(SEEN + aFilm.key, aFilm.position + "|" + aFilm.seenAt + "|" + (aFilm.watched ? 1 : 0)).apply();
 +        tell();
@@ -2941,18 +3663,20 @@ index 0000000..e7564f8
 +    public void forgetWatching(long aSince) {
 +        SharedPreferences.Editor editor = mSaved.edit();
 +        for (Map.Entry<String, ?> line : mSaved.getAll().entrySet()) {
-+            if (!line.getKey().startsWith(SEEN)) continue;
++            // Which websites somebody watched on is a trace as well, so the shapes chosen there go with it.
++            boolean site = line.getKey().startsWith(ON_SITE);
++            if (!site && !line.getKey().startsWith(SEEN)) continue;
 +            String[] seen = String.valueOf(line.getValue()).split("\\|", -1);
 +            long at = 0;
 +            try {
-+                at = seen.length == 3 ? Long.parseLong(seen[1]) : Long.MAX_VALUE;
++                at = site ? Long.parseLong(seen[0]) : seen.length == 3 ? Long.parseLong(seen[1]) : Long.MAX_VALUE;
 +            } catch (NumberFormatException broken) {
 +                at = Long.MAX_VALUE;
 +            }
 +            if (at >= aSince) editor.remove(line.getKey());
 +        }
 +        editor.apply();
-+        for (VrFilm film : mFilms.values()) {
++        for (VrFilm film : films()) {
 +            if (film.seenAt >= aSince) {
 +                film.position = film.seenAt = 0;
 +                film.watched = false;
@@ -2976,12 +3700,207 @@ index 0000000..e7564f8
 +    }
 +
 +    public Collection<VrFilm> films() {
-+        return new ArrayList<>(mFilms.values());
++        List<VrFilm> all = new ArrayList<>(mSites);
++        all.addAll(mPages.values());
++        all.addAll(mFilms.values());
++        return all;
++    }
++
++    /** How many of them are files. */
++    public int fileCount() {
++        return mFilms.size();
 +    }
 +
 +    @Nullable
 +    public VrFilm film(@Nullable String aKey) {
-+        return mFilms.get(aKey);
++        VrFilm film = mFilms.get(aKey);
++        return film != null ? film : mPages.get(aKey);
++    }
++
++    // ---- Videos saved from web pages, and the websites
++
++    private void readPages() {
++        List<VrFilm> pages = new ArrayList<>();
++        for (Map.Entry<String, ?> line : mSaved.getAll().entrySet()) {
++            if (!line.getKey().startsWith(SAVED)) continue;
++            try {
++                JSONObject about = new JSONObject(String.valueOf(line.getValue()));
++                VrFilm page = VrFilm.at(VrFilm.Kind.PAGE, about.getString("url"), about.optString("title"), about.optLong("added"));
++                page.length = about.optLong("length", -1);
++                page.stated = VrShape.read(about.optString("shape"));
++                if (VrAddress.isPage(page.uri) && (SAVED + page.key).equals(line.getKey())) pages.add(page);
++            } catch (JSONException broken) {
++                // One that cannot be read is left out.
++            }
++        }
++        java.util.Collections.sort(pages, (a, b) -> Long.compare(a.added, b.added));
++        for (VrFilm page : pages) {
++            recallOwn(page);
++            mPages.put(page.key, page);
++        }
++    }
++
++    /** The video somebody saved from this page, or null. */
++    @UiThread
++    @Nullable
++    public VrFilm page(@Nullable String aAddress) {
++        return mPages.get("page:" + VrAddress.key(aAddress));
++    }
++
++    /**
++     * Keeps a web page's video. Only the page's address is kept, with its title, a small picture and its shape.
++     *
++     * @param aPicture a small JPEG, or null
++     */
++    @UiThread
++    public boolean savePage(@NonNull String aAddress, @Nullable String aTitle, @Nullable byte[] aPicture, @Nullable VrShape aShape,
++                            boolean aChosen, long aPosition, long aLength) {
++        if (!mayWrite() || !VrAddress.isPage(aAddress) || page(aAddress) == null && mPages.size() >= MOST_PAGES) return false;
++        VrFilm page = VrFilm.at(VrFilm.Kind.PAGE, aAddress.replaceFirst("#(?![!/]).*$", ""), aTitle, System.currentTimeMillis());
++        page.stated = aShape;
++        page.length = aLength > 0 ? aLength : -1;
++        try {
++            JSONObject about = new JSONObject().put("url", page.uri).put("title", page.title).put("added", page.added).put("length", page.length);
++            if (aShape != null) about.put("shape", aShape.line());
++            mSaved.edit().putString(SAVED + page.key, about.toString()).apply();
++        } catch (JSONException impossible) {
++            return false;
++        }
++        recallOwn(page);
++        mPages.remove(page.key);
++        mPages.put(page.key, page);
++        if (aChosen && aShape != null) setShape(page, aShape);
++        if (aPosition > 0) watched(page, aPosition, page.length);
++        File file = savedPicture(page);
++        String name = file.getName();
++        Bitmap picture = aPicture == null ? null : BitmapFactory.decodeByteArray(aPicture, 0, aPicture.length);
++        if (picture != null) {
++            mPictures.put(name, picture);
++            mReader.execute(() -> {
++                File folder = file.getParentFile();
++                if (folder == null || !folder.isDirectory() && !folder.mkdirs()) return;
++                try (FileOutputStream out = new FileOutputStream(file)) {
++                    out.write(aPicture);
++                } catch (java.io.IOException full) {
++                    file.delete();
++                }
++            });
++        }
++        tell();
++        return true;
++    }
++
++    /** Takes a saved video out, with everything kept about it. */
++    @UiThread
++    public void forgetPage(@NonNull VrFilm aPage) {
++        if (!mayWrite() || mPages.remove(aPage.key) == null) return;
++        mSaved.edit().remove(SAVED + aPage.key).remove(CHOSEN + aPage.key).remove(OPTICS + aPage.key)
++                .remove(FAVOURITE + aPage.key).remove(SEEN + aPage.key).apply();
++        File file = savedPicture(aPage);
++        mPictures.remove(file.getName());
++        mReader.execute(file::delete);
++        tell();
++    }
++
++    private File savedPicture(VrFilm aPage) {
++        return new File(new File(mContext.getFilesDir(), "vr-saved"), hash(aPage.key) + ".jpg");
++    }
++
++    private void readSites() {
++        try {
++            String saved = mSaved.getString(SITES, null);
++            if (saved == null) {
++                for (String[] site : FIRST_SITES) mSites.add(VrFilm.at(VrFilm.Kind.SITE, site[0], site[1], 0));
++                return;
++            }
++            JSONArray sites = new JSONArray(saved);
++            for (int i = 0; i < sites.length(); i++) {
++                JSONObject site = sites.getJSONObject(i);
++                if (VrAddress.isPage(site.getString("url"))) {
++                    mSites.add(VrFilm.at(VrFilm.Kind.SITE, site.getString("url"), site.optString("name"), 0));
++                }
++            }
++        } catch (JSONException broken) {
++            mSites.clear();
++        }
++    }
++
++    private void saveSites() {
++        JSONArray sites = new JSONArray();
++        try {
++            for (VrFilm site : mSites) sites.put(new JSONObject().put("url", site.uri).put("name", site.title));
++        } catch (JSONException impossible) {
++            return;
++        }
++        mSaved.edit().putString(SITES, sites.toString()).apply();
++    }
++
++    public boolean hasSite(@Nullable String aAddress) {
++        String key = "site:" + VrAddress.key(aAddress);
++        for (VrFilm site : mSites) {
++            if (site.key.equals(key)) return true;
++        }
++        return false;
++    }
++
++    /** Adds the page as one of the websites, by the name in its title. */
++    @UiThread
++    public boolean addSite(@NonNull String aAddress, @Nullable String aTitle) {
++        if (!mayWrite() || !VrAddress.isPage(aAddress) || mSites.size() >= MOST_SITES) return false;
++        if (hasSite(aAddress)) return true;
++        mSites.add(VrFilm.at(VrFilm.Kind.SITE, aAddress, aTitle, 0));
++        saveSites();
++        tell();
++        return true;
++    }
++
++    @UiThread
++    public void removeSite(@NonNull VrFilm aSite) {
++        if (!mayWrite() || !mSites.remove(aSite)) return;
++        saveSites();
++        tell();
++    }
++
++    private static String onSite(String aAddress, String aGuess) {
++        return ON_SITE + VrAddress.host(aAddress) + "|" + aGuess;
++    }
++
++    /**
++     * Somebody showed a website's video in another shape than Cue made of it. The next one from there that Cue
++     * makes the same of is shown that way at once.
++     *
++     * @param aGuess what Cue made of it: two numbers
++     */
++    @UiThread
++    public void setSiteShape(@NonNull String aAddress, @NonNull String aGuess, @NonNull VrShape aShape) {
++        if (!mayRemember() || !VrAddress.isPage(aAddress) || !aGuess.matches("\\d-\\d")) return;
++        mSaved.edit().putString(onSite(aAddress, aGuess), System.currentTimeMillis() + "|" + aShape.line()).apply();
++    }
++
++    /** What was chosen on a website before, by what Cue made of the video. */
++    @NonNull
++    public Map<String, VrShape> siteShapes(@Nullable String aAddress) {
++        Map<String, VrShape> shapes = new LinkedHashMap<>();
++        if (!mayRemember() || !VrAddress.isPage(aAddress)) return shapes;
++        String start = onSite(aAddress, "");
++        for (Map.Entry<String, ?> line : mSaved.getAll().entrySet()) {
++            if (!line.getKey().startsWith(start)) continue;
++            VrShape shape = VrShape.read(String.valueOf(line.getValue()).replaceFirst("^\\d*\\|", ""));
++            if (shape != null) shapes.put(line.getKey().substring(start.length()), shape);
++        }
++        return shapes;
++    }
++
++    /** What the player read in a file of a kind that Cue does not look into itself. */
++    @UiThread
++    public void setStated(@NonNull VrFilm aFilm, @NonNull VrStated.Found aFound) {
++        aFilm.stated = aFound.shape;
++        aFilm.flattened = aFound.flattened;
++        if (!mayWrite()) return;
++        SharedPreferences.Editor editor = mSaved.edit();
++        saveFile(editor, aFilm);
++        editor.apply();
++        tell();
 +    }
 +
 +    /** Only a film of the library itself is ever played as a file. */
@@ -3068,7 +3987,7 @@ index 0000000..e7564f8
 +    private void read(VrFilm aFilm) {
 +        int width = 0, height = 0;
 +        long length = -1;
-+        VrShape stated = null;
++        VrStated.Found stated = null;
 +        Uri uri = Uri.parse(aFilm.uri);
 +        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
 +        try {
@@ -3089,19 +4008,20 @@ index 0000000..e7564f8
 +        }
 +        if (aFilm.name.toLowerCase(java.util.Locale.ROOT).matches(".*\\.(mp4|m4v|mov)")) {
 +            try (ParcelFileDescriptor file = mContext.getContentResolver().openFileDescriptor(uri, "r")) {
-+                if (file != null) stated = VrStated.read(new FileInputStream(file.getFileDescriptor()).getChannel());
++                if (file != null) stated = VrStated.find(new FileInputStream(file.getFileDescriptor()).getChannel());
 +            } catch (java.io.IOException | RuntimeException unread) {
 +                // Then its name and its size decide.
 +            }
 +        }
 +        int w = width, h = height;
 +        long l = length > 0 ? length : -1;
-+        VrShape s = stated;
++        VrStated.Found s = stated == null ? null : stated.named(VrShape.guess(aFilm.name, aFilm.folder, w, h));
 +        mMain.post(() -> {
 +            aFilm.width = w;
 +            aFilm.height = h;
 +            aFilm.length = l;
-+            aFilm.stated = s;
++            aFilm.stated = s == null ? null : s.shape;
++            aFilm.flattened = s != null && s.flattened;
 +            aFilm.probed = true;
 +            if (mayWrite()) {
 +                SharedPreferences.Editor editor = mSaved.edit();
@@ -3122,6 +4042,10 @@ index 0000000..e7564f8
 +    private static String pictureName(VrFilm aFilm, VrShape aShape) {
 +        String about = aFilm.key + "|" + aFilm.size + "|" + aFilm.changed + "|" + aShape.packing + "|"
 +                + (VrShape.is180(aShape.shape) ? 1 : VrShape.is360(aShape.shape) ? 2 : 0);
++        return hash(about);
++    }
++
++    private static String hash(String about) {
 +        try {
 +            StringBuilder name = new StringBuilder();
 +            for (byte part : MessageDigest.getInstance("SHA-1").digest(about.getBytes(StandardCharsets.UTF_8))) {
@@ -3136,13 +4060,31 @@ index 0000000..e7564f8
 +    /** Whether a film's picture is ready to be shown, without asking for it. */
 +    @UiThread
 +    public boolean hasPicture(@NonNull VrFilm aFilm) {
-+        return aFilm.probed && mPictures.get(pictureName(aFilm, aFilm.shape())) != null;
++        return aFilm.kind != VrFilm.Kind.SITE && aFilm.probed
++                && mPictures.get(aFilm.kind == VrFilm.Kind.PAGE ? savedPicture(aFilm).getName() : pictureName(aFilm, aFilm.shape())) != null;
 +    }
 +
 +    /** The picture for a film's card when it is there already. Otherwise it is made, and the listeners hear of it. */
 +    @UiThread
 +    @Nullable
 +    public Bitmap picture(@NonNull VrFilm aFilm) {
++        if (aFilm.kind == VrFilm.Kind.SITE) return null;
++        if (aFilm.kind == VrFilm.Kind.PAGE) {
++            File kept = savedPicture(aFilm);
++            Bitmap picture = mPictures.get(kept.getName());
++            if (picture == null && mAsked.add(kept.getName())) {
++                mReader.execute(() -> {
++                    Bitmap read = BitmapFactory.decodeFile(kept.getPath());
++                    if (read == null) return;
++                    mMain.post(() -> {
++                        mPictures.put(kept.getName(), read);
++                        mAsked.remove(kept.getName());
++                        tell();
++                    });
++                });
++            }
++            return picture;
++        }
 +        if (!aFilm.probed) {
 +            // A film somebody is looking at is read before the others.
 +            if (mAsked.add(FILE + aFilm.key)) {
@@ -3303,10 +4245,10 @@ index 0000000..4b32bfc
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrShape.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrShape.java
 new file mode 100644
-index 0000000..28c24bd
+index 0000000..0f77f28
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrShape.java
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,278 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3342,6 +4284,7 @@ index 0000000..28c24bd
 +    private static final Pattern SAYS_FISHEYE = word("fisheye ?(180|190|200|220)?|f180|mkx ?200|vrca ?220|rf ?5\\.?2|190 ?deg|200 ?deg");
 +    private static final Pattern SAYS_180 = word("vr ?180|180x180|180 ?(\u00b0|deg|degrees?|vr)?");
 +    private static final Pattern SAYS_360 = word("vr ?360|fb ?360|360x180|360 ?(\u00b0|deg|degrees?|vr|video)?");
++    private static final Pattern SAYS_ALPHA = Pattern.compile("_alpha(?![a-z0-9])", Pattern.CASE_INSENSITIVE);
 +    private static final Pattern EYES_SWAPPED = word("rl");
 +    private static final Pattern WIDER_LENS = word("mkx ?200|vrca ?220|fisheye ?(190|200|220)|rf ?5\\.?2|190 ?deg|200 ?deg");
 +
@@ -3351,16 +4294,58 @@ index 0000000..28c24bd
 +    /** How far a fisheye picture reaches, as a part of 180 degrees. */
 +    public final float lens;
 +
++    /** What to leave out so that the room shows through, as the player's shader numbers it. 0 is nothing. */
++    public static final int CUT_NONE = 0, CUT_GREEN = 1, CUT_BLUE = 2, CUT_BLACK = 3, CUT_PACKED = 4, CUT_CORNERS = 6;
++    public final int cut;
++
 +    public VrShape(int aShape, int aPacking, boolean aSwapEyes, float aLens) {
++        this(aShape, aPacking, aSwapEyes, aLens, CUT_NONE);
++    }
++
++    public VrShape(int aShape, int aPacking, boolean aSwapEyes, float aLens, int aCut) {
 +        shape = aShape >= FLAT && aShape <= EAC ? aShape : FLAT;
 +        packing = !isStereo(shape) && shape != EAC ? MONO : Math.max(MONO, Math.min(TB, aPacking));
 +        swapEyes = aSwapEyes && packing != MONO;
 +        lens = aLens;
++        cut = aCut >= CUT_NONE && aCut <= CUT_CORNERS && aCut != 5 ? aCut : CUT_NONE;
 +    }
 +
 +    private static Pattern word(String aWords) {
 +        // Not \b on its own: a degree sign is no letter, and nothing may follow it.
 +        return Pattern.compile("(?<![a-z0-9])(" + aWords + ")(?![a-z0-9])");
++    }
++
++    /** The same shape with something left out of it. */
++    public VrShape cutting(int aCut) {
++        return new VrShape(shape, packing, swapEyes, lens, aCut);
++    }
++
++    private static int withEyes(int aShape, boolean aTwo) {
++        switch (aShape) {
++            case HALF:
++            case HALF_3D:
++                return aTwo ? HALF_3D : HALF;
++            case SPHERE:
++            case SPHERE_3D:
++                return aTwo ? SPHERE_3D : SPHERE;
++            case FISHEYE:
++            case FISHEYE_3D:
++                return aTwo ? FISHEYE_3D : FISHEYE;
++            default:
++                return aShape;
++        }
++    }
++
++    /**
++     * What a file states, with what only its name says: many files state how their two eyes lie and leave it
++     * to the name that they are 180. What is stated always wins where the two say different things.
++     */
++    public VrShape with(VrShape aNamed) {
++        if (shape <= FLAT_TB) {
++            return aNamed.shape <= FLAT_TB ? this : new VrShape(withEyes(aNamed.shape, packing != MONO), packing, aNamed.swapEyes, aNamed.lens, aNamed.cut);
++        }
++        boolean same = is180(shape) == is180(aNamed.shape) && aNamed.shape > FLAT_TB;
++        return same ? new VrShape(shape, packing, aNamed.swapEyes, aNamed.lens, aNamed.cut) : this;
 +    }
 +
 +    /** The words of a name, the way the rules read them. */
@@ -3382,6 +4367,8 @@ index 0000000..28c24bd
 +    public static VrShape guess(String aName, String aFolder, int aWidth, int aHeight) {
 +        String words = words(aName);
 +        VrShape shape = fromWords(words, aWidth, aHeight);
++        // DeoVR's mark for a fisheye film that carries its own cut-out in the corners.
++        if (is180(shape.shape) && shape.shape >= FISHEYE && aName != null && SAYS_ALPHA.matcher(aName).find()) return shape.cutting(CUT_CORNERS);
 +        float ratio = ratio(aWidth, aHeight);
 +        if (shape.shape != FLAT || says(SAYS_MONO, words)) return shape;
 +        if (aFolder != null && !aFolder.isEmpty()) {
@@ -3482,6 +4469,30 @@ index 0000000..28c24bd
 +        }
 +    }
 +
++    /** On a film's card. */
++    public String label() {
++        return cut == CUT_NONE ? label(shape) : isStereo(shape) ? "AR 3D" : "AR";
++    }
++
++    /** The five numbers the page's player and the library write a shape down with. */
++    public String line() {
++        return shape + "|" + packing + "|" + (swapEyes ? 1 : 0) + "|" + lens + "|" + cut;
++    }
++
++    /** Null for anything that is no such line. Version 0.9.0's first lines had no cut-out. */
++    public static VrShape read(String aLine) {
++        String[] part = aLine == null ? new String[0] : aLine.split("\\|", -1);
++        if (part.length != 4 && part.length != 5) return null;
++        try {
++            float lens = Float.parseFloat(part[3]);
++            if (!(lens >= 0.5f && lens <= 1.5f)) lens = 1f;
++            return new VrShape(Integer.parseInt(part[0]), Integer.parseInt(part[1]), "1".equals(part[2]), lens,
++                    part.length == 5 ? Integer.parseInt(part[4]) : CUT_NONE);
++        } catch (NumberFormatException broken) {
++            return null;
++        }
++    }
++
 +    /** The same shapes in words that tell them all apart, for choosing one. */
 +    public static String choice(int aShape) {
 +        return aShape == FLAT_SBS ? "3D side by side" : aShape == FLAT_TB ? "3D top and bottom" : label(aShape);
@@ -3518,10 +4529,10 @@ index 0000000..28c24bd
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrShelves.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrShelves.java
 new file mode 100644
-index 0000000..7cabef9
+index 0000000..08feee3
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrShelves.java
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,171 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3539,7 +4550,7 @@ index 0000000..7cabef9
 +
 +/** How the library is laid out: its sections, their order, and what a search finds. No Android in here. */
 +public final class VrShelves {
-+    public enum Section {CONTINUE, RECENT, HALF, SPHERE, FILMS_3D, FILMS, FAVOURITES, FOLDER}
++    public enum Section {CONTINUE, SAVED, SITES, RECENT, HALF, SPHERE, FILMS_3D, AR, FILMS, FAVOURITES, FOLDER}
 +
 +    public enum Sort {DATE, NAME, LENGTH}
 +
@@ -3578,15 +4589,24 @@ index 0000000..7cabef9
 +            if (finds(film, aSearch)) films.add(film);
 +        }
 +        List<VrFilm> going = new ArrayList<>(), recent = new ArrayList<>(), half = new ArrayList<>(), sphere = new ArrayList<>(),
-+                stereo = new ArrayList<>(), flat = new ArrayList<>(), favourite = new ArrayList<>();
++                stereo = new ArrayList<>(), flat = new ArrayList<>(), favourite = new ArrayList<>(),
++                saved = new ArrayList<>(), sites = new ArrayList<>(), room = new ArrayList<>();
 +        Map<String, List<VrFilm>> folders = new LinkedHashMap<>();
 +        Collections.sort(films, by(aSort));
++        // The websites stay in the order somebody has them in.
++        for (VrFilm film : aFilms) {
++            if (film.kind == VrFilm.Kind.SITE && finds(film, aSearch)) sites.add(film);
++        }
 +        for (VrFilm film : films) {
++            if (film.kind == VrFilm.Kind.SITE) continue;
++            boolean page = film.kind == VrFilm.Kind.PAGE;
++            if (page) saved.add(film);
 +            if (aRemember && film.position > 0) going.add(film);
-+            if (film.added > 0 && aNow - film.added < RECENT_MS) recent.add(film);
++            if (!page && film.added > 0 && aNow - film.added < RECENT_MS) recent.add(film);
 +            if (film.favourite) favourite.add(film);
 +            int shape = film.shape().shape;
-+            (VrShape.is180(shape) ? half : VrShape.is360(shape) ? sphere : VrShape.isStereo(shape) ? stereo : flat).add(film);
++            (film.shape().cut != VrShape.CUT_NONE ? room : VrShape.is180(shape) ? half : VrShape.is360(shape) ? sphere : VrShape.isStereo(shape) ? stereo : flat).add(film);
++            if (page) continue;
 +            List<VrFilm> folder = folders.get(film.path);
 +            if (folder == null) folders.put(film.path, folder = new ArrayList<>());
 +            folder.add(film);
@@ -3597,10 +4617,13 @@ index 0000000..7cabef9
 +
 +        List<Shelf> shelves = new ArrayList<>();
 +        add(shelves, Section.CONTINUE, "", first(going, CONTINUE_MOST));
++        add(shelves, Section.SAVED, "", saved);
++        add(shelves, Section.SITES, "", sites);
 +        add(shelves, Section.RECENT, "", first(recent, RECENT_MOST));
 +        add(shelves, Section.HALF, "", half);
 +        add(shelves, Section.SPHERE, "", sphere);
 +        add(shelves, Section.FILMS_3D, "", stereo);
++        add(shelves, Section.AR, "", room);
 +        add(shelves, Section.FILMS, "", flat);
 +        add(shelves, Section.FAVOURITES, "", favourite);
 +        List<String> names = new ArrayList<>(folders.keySet());
@@ -3620,7 +4643,8 @@ index 0000000..7cabef9
 +    /** Every word somebody types has to be in the title, the file's name, the folder or the shape. */
 +    static boolean finds(VrFilm aFilm, String aSearch) {
 +        if (aSearch == null || aSearch.trim().isEmpty()) return true;
-+        String in = (aFilm.title + " " + aFilm.name + " " + aFilm.path + " " + VrShape.label(aFilm.shape().shape)).toLowerCase(Locale.ROOT);
++        String in = (aFilm.title + " " + aFilm.name + " " + (aFilm.kind == VrFilm.Kind.FILE ? aFilm.path : aFilm.folder)
++                + (aFilm.kind == VrFilm.Kind.SITE ? "" : " " + aFilm.shape().label())).toLowerCase(Locale.ROOT);
 +        for (String word : aSearch.trim().toLowerCase(Locale.ROOT).split("\\s+")) {
 +            if (!in.contains(word)) return false;
 +        }
@@ -3682,10 +4706,10 @@ index 0000000..7cabef9
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrStated.java b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrStated.java
 new file mode 100644
-index 0000000..e9df7b7
+index 0000000..a64edac
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/vrlibrary/VrStated.java
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,266 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3701,7 +4725,7 @@ index 0000000..e9df7b7
 +
 +/**
 + * What an MP4 or MOV file states about its own shape: Google's spherical video marks, both kinds (the XML
-+ * one and the st3d and sv3d boxes), which cameras, YouTube's tool and most editors write.
++ * one and the st3d and sv3d boxes), which cameras, YouTube's tool and most editors write, and Apple's vexu.
 + * It reads the few boxes it needs and skips the picture and the sound. No Android in here.
 + */
 +public final class VrStated {
@@ -3712,18 +4736,113 @@ index 0000000..e9df7b7
 +    private int packing = -1;
 +    private int shape = -1;
 +    private int boxes;
++    private int eyesInside;
 +
 +    private VrStated() {}
 +
++    /** What was found: its shape, or null, and whether a second eye is in there that Cue cannot show yet. */
++    public static final class Found {
++        public final VrShape shape;
++        public final boolean flattened;
++        private final boolean eyesSaid;
++
++        Found(VrShape aShape, boolean aFlattened, boolean aEyesSaid) {
++            shape = aShape;
++            flattened = aFlattened;
++            eyesSaid = aEyesSaid;
++        }
++
++        /** The same, with the two eyes from its name where only the projection is stated. */
++        public Found named(VrShape aNamed) {
++            if (shape == null || eyesSaid || shape.packing != VrShape.MONO || aNamed.packing == VrShape.MONO) return this;
++            boolean same = VrShape.is180(shape.shape) ? VrShape.is180(aNamed.shape) : VrShape.is360(shape.shape) && VrShape.is360(aNamed.shape);
++            return same ? new Found(aNamed, flattened, true) : this;
++        }
++    }
++
++    // As Media3 numbers them.
++    private static final int PLAYER_TB = 1, PLAYER_SBS = 2, PLAYER_LEFT_INSIDE = 4, PLAYER_RIGHT_INSIDE = 5;
++
++    /**
++     * The same from the player, which has read any kind of file or stream.
++     *
++     * @param aEyes Media3's stereoMode
++     * @param aProjection its projectionData: a whole "proj" box, or the bare numbers of an "equi" one
++     */
++    public static Found fromPlayer(int aEyes, byte[] aProjection, boolean aEyesInside) {
++        VrStated stated = new VrStated();
++        if (aEyes == PLAYER_TB) stated.packing = VrShape.TB;
++        else if (aEyes == PLAYER_SBS) stated.packing = VrShape.SBS;
++        stated.eyesInside = aEyesInside || aEyes == PLAYER_LEFT_INSIDE || aEyes == PLAYER_RIGHT_INSIDE ? 3 : 0;
++        if (aProjection != null && aProjection.length == 20) stated.equi(ByteBuffer.wrap(aProjection));
++        else if (aProjection != null && aProjection.length > 8 && aProjection.length < MOST) {
++            try {
++                stated.walk(new Bytes(aProjection), 0, aProjection.length, 0);
++            } catch (IOException | RuntimeException broken) {
++                // Then its name and its size decide.
++            }
++        }
++        return stated.found();
++    }
++
++    private static final class Bytes implements SeekableByteChannel {
++        private final ByteBuffer mBytes;
++
++        Bytes(byte[] aBytes) {
++            mBytes = ByteBuffer.wrap(aBytes);
++        }
++
++        @Override public int read(ByteBuffer aInto) {
++            int count = Math.min(aInto.remaining(), mBytes.remaining());
++            for (int i = 0; i < count; i++) aInto.put(mBytes.get());
++            return count == 0 ? -1 : count;
++        }
++        @Override public int write(ByteBuffer aFrom) {
++            throw new UnsupportedOperationException();
++        }
++        @Override public long position() {
++            return mBytes.position();
++        }
++        @Override public SeekableByteChannel position(long aAt) {
++            mBytes.position((int) aAt);
++            return this;
++        }
++        @Override public long size() {
++            return mBytes.limit();
++        }
++        @Override public SeekableByteChannel truncate(long aSize) {
++            throw new UnsupportedOperationException();
++        }
++        @Override public boolean isOpen() {
++            return true;
++        }
++        @Override public void close() {}
++    }
++
++    private Found found() {
++        boolean both = eyesInside == 3 && packing <= VrShape.MONO;
++        VrShape is = result();
++        return new Found(is == null && both ? new VrShape(VrShape.FLAT, VrShape.MONO, false, 1f) : is, both, packing >= 0 || both);
++    }
++
++    private void equi(ByteBuffer aCut) {
++        long sides = (aCut.getInt(12) & 0xffffffffL) + (aCut.getInt(16) & 0xffffffffL);
++        shape = sides > 0x66666666L ? VrShape.HALF : VrShape.SPHERE; // more than 40% cut from its sides
++    }
++
 +    /** Null when the file states nothing, or is no MP4 at all. */
 +    public static VrShape read(SeekableByteChannel aFile) {
++        return find(aFile).shape;
++    }
++
++    public static Found find(SeekableByteChannel aFile) {
 +        VrStated stated = new VrStated();
 +        try {
 +            stated.walk(aFile, 0, aFile.size(), 0);
 +        } catch (IOException | RuntimeException broken) {
 +            // What was read before the damage still counts.
 +        }
-+        return stated.result();
++        return stated.found();
 +    }
 +
 +    private VrShape result() {
@@ -3731,7 +4850,7 @@ index 0000000..e9df7b7
 +        if (shape < 0) return new VrShape(packing == VrShape.TB ? VrShape.FLAT_TB : VrShape.FLAT_SBS, packing, false, 1f);
 +        int eyes = Math.max(VrShape.MONO, packing);
 +        if (eyes == VrShape.MONO) return new VrShape(shape, eyes, false, 1f);
-+        return new VrShape(shape == VrShape.HALF ? VrShape.HALF_3D : VrShape.SPHERE_3D, eyes, false, 1f);
++        return new VrShape(shape == VrShape.HALF ? VrShape.HALF_3D : shape == VrShape.FISHEYE ? VrShape.FISHEYE_3D : VrShape.SPHERE_3D, eyes, false, 1f);
 +    }
 +
 +    private static ByteBuffer bytes(SeekableByteChannel aFile, long aAt, int aCount) throws IOException {
@@ -3766,6 +4885,9 @@ index 0000000..e9df7b7
 +                case "minf":
 +                case "stbl":
 +                case "sv3d":
++                case "vexu":
++                case "eyes":
++                case "pack":
 +                case "proj":
 +                    walk(aFile, body, end, aDepth + 1);
 +                    break;
@@ -3789,10 +4911,24 @@ index 0000000..e9df7b7
 +                    packing = eyes == 1 ? VrShape.TB : eyes == 2 ? VrShape.SBS : VrShape.MONO;
 +                    break;
 +                }
-+                case "equi": {
-+                    ByteBuffer cut = bytes(aFile, body, 20);
-+                    long sides = (cut.getInt(12) & 0xffffffffL) + (cut.getInt(16) & 0xffffffffL);
-+                    shape = sides > 0x66666666L ? VrShape.HALF : VrShape.SPHERE; // more than 40% cut from its sides
++                case "equi":
++                    equi(bytes(aFile, body, 20));
++                    break;
++                // Apple's: which eyes are in the picture, how they are packed when they are, and its projection.
++                case "stri":
++                    eyesInside = bytes(aFile, body, 5).get(4) & 3;
++                    break;
++                case "pkin": {
++                    String eyes = four(aFile, body + 4);
++                    if ("side".equals(eyes)) packing = VrShape.SBS;
++                    else if ("over".equals(eyes)) packing = VrShape.TB;
++                    break;
++                }
++                case "prji": {
++                    String kind = four(aFile, body + 4);
++                    if ("hequ".equals(kind)) shape = VrShape.HALF;
++                    else if ("equi".equals(kind)) shape = VrShape.SPHERE;
++                    else if ("fish".equals(kind)) shape = VrShape.FISHEYE;
 +                    break;
 +                }
 +                case "uuid":
@@ -3806,6 +4942,10 @@ index 0000000..e9df7b7
 +            }
 +            at = end;
 +        }
++    }
++
++    private static String four(SeekableByteChannel aFile, long aAt) throws IOException {
++        return new String(bytes(aFile, aAt, 4).array(), StandardCharsets.ISO_8859_1);
 +    }
 +
 +    private static boolean isXml(ByteBuffer aId) {
@@ -4386,24 +5526,25 @@ index b63d4d7..10b9f08 100644
                          style="@style/libraryButtonMiddleTheme"
                          android:src="@drawable/ic_icon_addons"
 diff --git a/app/src/main/res/values/cue_tabs.xml b/app/src/main/res/values/cue_tabs.xml
-index 28664e0..3602e35 100644
+index 28664e0..1758574 100644
 --- a/app/src/main/res/values/cue_tabs.xml
 +++ b/app/src/main/res/values/cue_tabs.xml
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,9 @@
      <string name="cue_all_tabs" translatable="false">All tabs</string>
      <string name="cue_close_tab" translatable="false">Close tab</string>
      <string name="cue_vanish" translatable="false">Vanish on or off</string>
 +    <string name="cue_vr_library" translatable="false">VR Library</string>
-+    <string name="cue_vr_library_button" translatable="false">VR Library: your 180\u00b0, 360\u00b0 and 3D films</string>
++    <string name="cue_vr_library_button" translatable="false">VR Library: saved videos, VR sites and your films</string>
++    <string name="cue_vr_add_site" translatable="false">Add to My VR sites</string>
      <string name="cue_menu_forward" translatable="false">Forward</string>
      <string name="cue_menu_reload" translatable="false">Reload page</string>
      <string name="cue_menu_home" translatable="false">Home</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
 new file mode 100644
-index 0000000..e09740f
+index 0000000..b711f4c
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,781 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4634,6 +5775,7 @@ index 0000000..e09740f
 +        VrShelvesView page = new VrShelvesView(mContext, mLibrary, new VrShelvesView.Actions() {
 +            @Override public void play(VrFilm film, List<VrFilm> shelf) { aPlayed.add(film.title + " of " + shelf.size()); }
 +            @Override public void addFolder() { aPlayed.add("folder"); }
++            @Override public boolean canShowRoom() { return true; }
 +        });
 +        page.onShow();
 +        return page;
@@ -4691,12 +5833,28 @@ index 0000000..e09740f
 +        VrShelvesView page = page(pressed);
 +        lay(page, WIDE, 440);
 +        draw(page, "vr-library-empty", 0xFF202833);
-+        text(page, "Choose a folder").performClick();
++        assertNotNull(text(page, "Press Watch in VR"));
++        assertNotNull(text(page, "Add your own films"));
++        assertNotNull("somewhere to start", text(page, "My VR sites"));
++        lay(page, NARROW, 440);
++        draw(page, "vr-library-empty-narrow", 0xFF202833);
++        lay(page, WIDE, 440);
++        text(page, "Choose a folder of films").performClick();
 +        assertEquals(Arrays.asList("folder"), pressed);
++
++        // A folder with nothing in it yet.
++        Files.sFolders.put("primary:Movies", new ArrayList<>());
++        mLibrary.addFolder(tree("primary:Movies"));
++        settle(mLibrary);
++        lay(page, WIDE, 440);
++        draw(page, "vr-library-no-films", 0xFF202833);
++        assertNotNull(text(page, "No films in your folders yet"));
++        mLibrary.removeFolder(mLibrary.folders().get(0));
 +        mVanish = true;
 +        lay(page, WIDE, 440);
 +        page.onLibraryChanged();
-+        assertNull("a folder is not chosen in Vanish", text(page, "Choose a folder"));
++        assertNull("a folder is not chosen in Vanish", text(page, "Choose a folder of films"));
++        assertNull("a folder is not chosen in Vanish", text(page, "Add a folder of films"));
 +        assertFalse(mLibrary.addFolder(tree("primary:Movies")));
 +    }
 +
@@ -4705,7 +5863,7 @@ index 0000000..e09740f
 +        films();
 +        assertTrue(mLibrary.addFolder(tree("primary:Movies")));
 +        settle(mLibrary);
-+        assertEquals(9, mLibrary.films().size());
++        assertEquals(9, mLibrary.fileCount());
 +        assertEquals(VrShape.HALF_3D, film(mLibrary, "Reef Dive").shape().shape);
 +        assertEquals(VrShape.FISHEYE_3D, film(mLibrary, "Choir").shape().shape);
 +        assertEquals(1260_000, film(mLibrary, "Reef Dive").length);
@@ -4760,13 +5918,13 @@ index 0000000..e09740f
 +        assertNull(text(page, "Reef Dive"));
 +        page.setSearch("zebra");
 +        lay(page, WIDE, 600);
-+        assertNotNull(text(page, "No film matches \u201czebra\u201d"));
++        assertNotNull(text(page, "Nothing here matches \u201czebra\u201d"));
 +
 +        // Everything is still there after a restart.
 +        VrLibrary again = library();
 +        again.refresh();
 +        settle(again);
-+        assertEquals(9, again.films().size());
++        assertEquals(9, again.fileCount());
 +        assertEquals(1_700_000, film(again, "Bangalore").position);
 +        assertTrue(film(again, "Reef Dive").favourite);
 +        assertEquals(VrShape.SPHERE_3D, film(again, "Choir").shape().shape);
@@ -4797,7 +5955,7 @@ index 0000000..e09740f
 +        put("primary:Movies", "New_180_LR.mp4", 5760, 2880, 100, 0);
 +        mLibrary.refresh();
 +        settle(mLibrary);
-+        assertEquals(10, mLibrary.films().size());
++        assertEquals(10, mLibrary.fileCount());
 +        mLibrary.watched(film, 600_000, 1_260_000);
 +        mLibrary.setFavourite(film, true);
 +        mLibrary.setShape(film, new VrShape(VrShape.FLAT, 0, false, 1f));
@@ -4829,7 +5987,7 @@ index 0000000..e09740f
 +        for (int i = 0; i < 300; i++) put("primary:Movies/Clips " + i / 60, "Clip " + i + (i % 3 == 0 ? "_180_LR.mp4" : ".mp4"), 3840, 1920, 60 + i, 100 + i);
 +        mLibrary.addFolder(tree("primary:Movies"));
 +        settle(mLibrary);
-+        assertEquals(300, mLibrary.films().size());
++        assertEquals(300, mLibrary.fileCount());
 +        List<String> pressed = new ArrayList<>();
 +        VrShelvesView page = page(pressed);
 +        lay(page, WIDE, 440);
@@ -4847,7 +6005,7 @@ index 0000000..e09740f
 +        assertFalse("a film of a drive that is gone is not played", mLibrary.owns(first));
 +        Files.sGone = false;
 +        mLibrary.removeFolder(mLibrary.folders().get(0));
-+        assertEquals(0, mLibrary.films().size());
++        assertEquals(0, mLibrary.fileCount());
 +        assertTrue(RuntimeEnvironment.getApplication().getContentResolver().getPersistedUriPermissions().isEmpty());
 +    }
 +
@@ -4859,6 +6017,8 @@ index 0000000..e09740f
 +        VrFilm stranger = new VrFilm("x", "content://" + AUTHORITY + "/tree/other/document/other%2Fa.mp4", "a.mp4", "", "", 1, 1);
 +        assertFalse(mLibrary.owns(stranger));
 +        assertFalse("only a folder from the chooser", mLibrary.addFolder(Uri.parse("file:///sdcard/Movies")));
++        VrFilm page = VrFilm.at(VrFilm.Kind.PAGE, "https://example.org/a", "A", 1);
++        assertFalse("a web page is never played as a file", mLibrary.owns(page));
 +        // A page that goes to the library's address gets a page, not the library.
 +        assertEquals(Windows.ContentType.WEB_CONTENT, UrlUtils.getContentType(UrlUtils.ABOUT_VR_LIBRARY));
 +        assertTrue(Windows.ContentType.VR_LIBRARY.isLibraryContent());
@@ -4883,10 +6043,99 @@ index 0000000..e09740f
 +        assertTrue(new File(folder, "p19").exists());
 +    }
 +
++    private static byte[] jpeg() {
++        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
++        assertTrue(frame("Saved_180.mp4", 480, 270).compress(Bitmap.CompressFormat.JPEG, 80, out));
++        return out.toByteArray();
++    }
++
++    @Test
++    public void videosAndSitesFromTheWeb() throws Exception {
++        SharedPreferences saved = RuntimeEnvironment.getApplication().getSharedPreferences("cue_vr_library", Context.MODE_PRIVATE);
++        String reef = "https://www.example.org/watch?id=7&utm_source=mail";
++        VrShape half = VrShape.of(VrShape.HALF_3D, 5760, 2880);
++        assertTrue(mLibrary.savePage(reef, "Reef at dawn", jpeg(), half, false, 90_000, 600_000));
++        assertTrue(mLibrary.savePage("https://dance.example.org/solo", "Dancer in your room", jpeg(),
++                VrShape.of(VrShape.FISHEYE_3D, 8192, 4096).cutting(VrShape.CUT_CORNERS), false, 0, 200_000));
++        assertFalse("no file of the headset is kept as a page", mLibrary.savePage("content://x/y", "x", null, half, false, 0, 1));
++        assertFalse(mLibrary.savePage("file:///sdcard/a.mp4", "x", null, half, false, 0, 1));
++        assertNotNull("the same video from another link", mLibrary.page("https://example.org/watch?id=7#comments"));
++        assertTrue(mLibrary.addSite("https://zoo.example.org/", "Zoo in VR"));
++        assertTrue("once is enough", mLibrary.addSite("https://zoo.example.org", "Zoo in VR"));
++        assertTrue(mLibrary.hasSite("https://www.zoo.example.org/#top"));
++        films();
++        mLibrary.addFolder(tree("primary:Movies"));
++        settle(mLibrary);
++
++        List<String> pressed = new ArrayList<>();
++        VrShelvesView page = page(pressed);
++        for (int width : new int[]{WIDE, NARROW}) {
++            lay(page, width, 900);
++            draw(page, "vr-library-web-" + width, 0xFF202833);
++            for (String there : new String[]{"Continue watching", "Saved videos", "My VR sites", "AR and passthrough"}) assertNotNull(there + " at " + width, text(page, there));
++        }
++        text(page, "AR and passthrough").performClick();
++        lay(page, WIDE, 440);
++        assertNotNull(text(page, "Dancer in your room"));
++        assertNotNull(text(page, "AR 3D"));
++        assertNull(text(page, "Reef at dawn"));
++        assertTrue(page.onBack());
++        text(page, "Saved videos").performClick();
++        lay(page, WIDE, 440);
++        draw(page, "vr-library-saved", 0xFF202833);
++        ((View) text(page, "Reef at dawn").getParent()).performClick();
++        assertEquals(Arrays.asList("Reef at dawn of 2"), pressed);
++        assertTrue(page.onBack());
++        page.onHide();
++
++        // The shape somebody chose on a site, for the next video from there.
++        mLibrary.setSiteShape(reef, "0-0", half);
++        assertEquals(half.line(), mLibrary.siteShapes("https://example.org/watch?id=8").get("0-0").line());
++        assertTrue(mLibrary.siteShapes("https://other.org/").isEmpty());
++        mLibrary.setSiteShape(reef, "0-0|x", half);
++        assertEquals(1, mLibrary.siteShapes(reef).size());
++
++        VrLibrary again = library();
++        VrFilm film = again.page(reef);
++        assertEquals("Reef at dawn", film.title);
++        assertEquals(half.line(), film.shape().line());
++        assertEquals(90_000, film.position);
++        assertTrue(again.hasPicture(film));
++        assertEquals(VrShape.CUT_CORNERS, again.page("https://dance.example.org/solo").shape().cut);
++        assertTrue(again.hasSite("https://zoo.example.org/"));
++
++        // In Vanish nothing is saved, nothing is remembered and nothing of it is said to a page.
++        Map<String, ?> before = saved.getAll();
++        mVanish = true;
++        assertFalse(again.savePage("https://secret.example.org/", "Secret", jpeg(), half, true, 60_000, 600_000));
++        assertFalse(again.addSite("https://secret.example.org/", "Secret"));
++        again.setSiteShape("https://secret.example.org/", "0-0", half);
++        again.forgetPage(film);
++        again.removeSite(again.films().iterator().next());
++        again.watched(film, 300_000, 600_000);
++        assertTrue(again.siteShapes(reef).isEmpty());
++        assertEquals(before, saved.getAll());
++        mVanish = false;
++
++        // Remove history: the place and the sites' shapes go, what somebody saved stays.
++        again.forgetWatching(0);
++        assertEquals(0, again.page(reef).position);
++        assertTrue(again.siteShapes(reef).isEmpty());
++        assertNotNull(library().page(reef));
++        again.forgetPage(again.page(reef));
++        assertNull(library().page(reef));
++        for (String key : saved.getAll().keySet()) assertFalse(key, key.contains("example.org/watch"));
++
++        // The site that comes with Cue can be taken out, and stays out.
++        for (VrFilm site : new ArrayList<>(again.films())) if (site.kind == VrFilm.Kind.SITE) again.removeSite(site);
++        for (VrFilm site : library().films()) assertFalse(site.title, site.kind == VrFilm.Kind.SITE);
++    }
++
 +    // ---- The bar
 +
 +    private static class Now implements CueCinemaBarView.Film {
-+        boolean playing = true, muted, lying, many = true, room = true;
++        boolean playing = true, muted, lying, many = true, room = true, web, kept;
++        int cut = VrShape.CUT_NONE;
 +        int shape = VrShape.HALF_3D;
 +        long position = 724_000, length = 5_025_000;
 +        String title = "Bangalore String Quartet", note = "";
@@ -4901,6 +6150,9 @@ index 0000000..e09740f
 +        @Override public float volume() { return 0.8f; }
 +        @Override public int shape() { return shape; }
 +        @Override public int packing() { return VrShape.isStereo(shape) ? VrShape.SBS : VrShape.MONO; }
++        @Override public int cut() { return cut; }
++        @Override public boolean canSave() { return web; }
++        @Override public boolean isSaved() { return kept; }
 +        @Override public boolean isLying() { return lying; }
 +        @Override public boolean canPassthrough() { return room; }
 +        @Override public boolean isPassthrough() { return false; }
@@ -4918,6 +6170,8 @@ index 0000000..e09740f
 +        @Override public void shape(int shape) { now.shape = shape; did.add("shape " + shape); }
 +        @Override public void otherEyes() { did.add("eyes"); }
 +        @Override public void swapEyes() { did.add("swap"); }
++        @Override public void cut(int cut) { now.cut = cut; did.add("cut " + cut); }
++        @Override public void save() { now.kept = !now.kept; did.add("save"); }
 +        @Override public void lying() { now.lying = !now.lying; did.add("lying"); }
 +        @Override public void recentre() { did.add("recentre"); }
 +        @Override public void passthrough() { did.add("room"); }
@@ -4996,6 +6250,15 @@ index 0000000..e09740f
 +        text(bar, "Fisheye").performClick();
 +        assertEquals(Arrays.asList("shape " + VrShape.FISHEYE), did.did);
 +
++        // The room behind: which colour is left out.
++        did.did.clear();
++        text(bar, "Cut out").performClick();
++        lay(around, CueCinemaBarView.WIDTH, CueCinemaBarView.HEIGHT);
++        whole(bar);
++        draw(bar, "vr-bar-cut", 0xFF33506B);
++        text(bar, "Green").performClick();
++        assertEquals(Arrays.asList("cut " + VrShape.CUT_GREEN), did.did);
++
 +        // A slider that is dragged shows the nearest pictures on the way and the exact one at the end.
 +        did.did.clear();
 +        drag(named(bar, "Place in the film"), 0.2f, 0.6f);
@@ -5038,12 +6301,17 @@ index 0000000..e09740f
 +        assertEquals(Arrays.asList("cancel"), did.did);
 +        did.did.clear();
 +        bar.offerNext("Choir in the Round");
++        named(bar, "Back 10 seconds").performClick();
++        assertFalse("going back in this film calls the next one off", bar.isNextShown());
++        did.did.clear();
++        bar.offerNext("Choir in the Round");
 +        wait(CueCinemaBarView.NEXT_SECONDS * 1000 + 300);
 +        assertEquals("next", did.did.get(0));
 +        bar.stop();
 +
 +        // A film from a website: no others beside it, and perhaps no end.
 +        now.many = now.room = false;
++        now.web = true;
 +        now.title = "";
 +        now.length = -1;
 +        now.note = "No sound: the headset can\u2019t decode this film\u2019s sound";
@@ -5052,6 +6320,9 @@ index 0000000..e09740f
 +        whole(bar);
 +        draw(bar, "vr-bar-website", 0xFF33506B);
 +        assertNull(named(bar, "Next film"));
++        text(bar, "Save").performClick();
++        assertEquals("save", did.did.get(did.did.size() - 1));
++        assertNotNull(text(bar, "Saved"));
 +        assertNull(text(bar, "Room"));
 +    }
 +}

@@ -141,6 +141,8 @@ assert s.count(old) == 1
 s = s.replace(old, 'applicationId = "com.nathanielschool.cue.quest.audit"')
 open(p, 'w').write(s)
 PY
+  # A computer on the cable may drive this copy (quest/test/vr-gate.js). The real app has no such door.
+  python3 "$CUE/quest/audit/add.py"
 fi
 
 echo "== Build"
@@ -150,6 +152,7 @@ if [ "${CUE_FLAT:-}" = 1 ]; then
   # Wolvic's no-headset build of the same source (…quest.noapi): the same windows, bars and keyboard
   # drawn flat, to look at in an Android emulator. It has no hands, controllers or stereo.
   NAME=Cue-quest-flat
+  python3 "$CUE/quest/audit/add.py"
   TASK=assembleNoapiArm64GeckoGenericRelease
   OUTPUT='*noapi*arm64*release*.apk'
   # Pressing a phone's screen puts Android in touch mode, which takes the focus from the page and
@@ -184,6 +187,9 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
     sleep 20
   done
   mkdir -p "$WORK/out" && cp -R app/build/cue-pictures "$WORK/out/"
+fi
+if [ "$NAME" = Cue-quest ] && grep -q cueAudit app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java; then
+  echo "The audit door is in the real app"; exit 1
 fi
 APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }

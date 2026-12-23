@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cue gate</title>
+<style>
+  body { margin: 0; background: #1c2530; color: #fff; font: 16px sans-serif; }
+  video { position: absolute; left: 4%; top: 22%; width: 60%; height: 60%; background: #000; }
+  #typed { position: absolute; left: 70%; top: 22%; width: 24%; height: 8%; font-size: 18px; }
+  button { position: absolute; left: 70%; width: 24%; height: 10%; font-size: 18px; }
+  #count { top: 36%; } #own { top: 52%; } #said { position: absolute; left: 70%; top: 68%; width: 28%; font-size: 12px; white-space: pre; }
+</style>
+<input id="typed" value="typed before">
+<button id="count">0</button>
+<button id="own">The page's own VR</button>
+<div id="said"></div>
+<video id="film" playsinline></video>
+<script>
+// ?film=<address>  a video the app's own player can open   ?stream  the same shown by the page itself
+// ?name=<words>    the page's name, which says the shape   ?tone    only plays, as a second tab with sound
+const ask = new URLSearchParams(location.search), film = document.querySelector('#film'), count = document.querySelector('#count');
+document.title = ask.get('name') || 'Cue gate 180 LR';
+let pressed = 0, own = '';
+count.onclick = () => { count.textContent = ++pressed; tell(); };
+document.querySelector('#own').onclick = async () => {
+  // A site with its own VR player, which goes in and comes out by itself.
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr');
+    own = 'in'; tell();
+    const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl', { xrCompatible: true });
+    await gl.makeXRCompatible();
+    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    session.onend = () => { own = 'out'; tell(); };
+    const space = await session.requestReferenceSpace('local');
+    const draw = (now, frame) => {
+      if (own !== 'in') return;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+      gl.clearColor(0, 0.4, 0.2, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      frame.getViewerPose(space);
+      session.requestAnimationFrame(draw);
+    };
+    session.requestAnimationFrame(draw);
+    setTimeout(() => session.end().catch(() => {}), 3000);
+  } catch (error) { own = String(error); tell(); }
+};
+(async () => {
+  if (ask.has('stream')) film.src = URL.createObjectURL(await (await fetch('/clip.mp4')).blob());
+  else film.src = ask.get('film') || '/clip.mp4';
+  film.loop = ask.has('tone');
+})();
+// A press on the picture plays and pauses, as on any site.
+film.onclick = () => { film.paused ? film.play().catch(() => {}) : film.pause(); };
+function tell() {
+  const box = film.getBoundingClientRect(), middle = (e) => { const b = e.getBoundingClientRect(); return [(b.x + b.width / 2) / innerWidth, (b.y + b.height / 2) / innerHeight]; };
+  // Cue's button lies over the film's top left corner. The page cannot see into it, only that something is there.
+  const at = [box.left + 100, box.top + 16], there = document.elementFromPoint(...at);
+  const state = { who: ask.has('tone') ? 'tone' : 'film', wide: innerWidth, high: innerHeight, ready: film.readyState, error: film.error?.message || '', playing: !film.paused, muted: film.muted, volume: film.volume,
+    at: film.currentTime, long: film.duration || 0, pressed, own, typed: document.querySelector('#typed').value, focus: document.activeElement?.id || '',
+    scroll: Math.round(scrollY), extra: document.documentElement.children.length, full: !!document.fullscreenElement, hidden: document.hidden,
+    xr: !!navigator.xr, button: there && there !== film && !document.body.contains(there), watch: [at[0] / innerWidth, at[1] / innerHeight],
+    film: middle(film), count: middle(count), ownAt: middle(document.querySelector('#own')), box: middle(document.querySelector('#typed')) };
+  document.querySelector('#said').textContent = `${state.playing ? 'playing' : 'paused'} ${film.currentTime.toFixed(1)}\n${film.error?.message || ''}`;
+  navigator.sendBeacon('/state', JSON.stringify(state));
+}
+setInterval(tell, 400);
+for (const what of ['play', 'pause', 'seeked', 'ended', 'error', 'loadeddata']) film.addEventListener(what, tell);
+</script>
