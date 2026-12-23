@@ -20,7 +20,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  .../igalia/wolvic/ui/views/CueLetterIcon.java |  75 ++++
  .../wolvic/ui/views/CustomKeyboardView.java   |  20 +-
  .../igalia/wolvic/ui/views/TabsBarItem.java   |  68 +++-
- .../wolvic/ui/widgets/AbstractTabsBar.java    |  85 ++++-
+ .../wolvic/ui/widgets/AbstractTabsBar.java    | 104 +++++-
  .../wolvic/ui/widgets/HorizontalTabsBar.java  |  27 +-
  .../wolvic/ui/widgets/KeyboardWidget.java     | 345 ++++++++++++------
  .../ui/widgets/NavigationBarWidget.java       |  23 +-
@@ -47,7 +47,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
  .../com/igalia/wolvic/ui/CueBarsTest.java     | 145 ++++++++
- 42 files changed, 1819 insertions(+), 460 deletions(-)
+ 42 files changed, 1838 insertions(+), 460 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -984,19 +984,21 @@ index 7fead7f..a0cc0cb 100644
      }
  }
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
-index ac8bd0f..7e8223c 100644
+index ac8bd0f..ed0ba2d 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
-@@ -1,6 +1,8 @@
+@@ -1,6 +1,10 @@
  package com.igalia.wolvic.ui.widgets;
  
  import android.content.Context;
++import android.graphics.SurfaceTexture;
 +import android.os.Handler;
 +import android.os.Looper;
++import android.view.Surface;
  
  import androidx.annotation.NonNull;
  import androidx.annotation.Nullable;
-@@ -24,11 +26,13 @@ import mozilla.components.concept.sync.AuthType;
+@@ -24,11 +28,13 @@ import mozilla.components.concept.sync.AuthType;
  import mozilla.components.concept.sync.OAuthAccount;
  import mozilla.components.concept.sync.Profile;
  
@@ -1011,7 +1013,7 @@ index ac8bd0f..7e8223c 100644
      protected WindowWidget mAttachedWindow;
      protected WindowViewModel mWindowViewModel;
      protected MutableLiveData<Boolean> mSyncAccountEnabled = new MutableLiveData<>(false);
-@@ -52,7 +56,6 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+@@ -52,7 +58,6 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
          detachFromWindow();
          mAttachedWindow = window;
  
@@ -1019,7 +1021,7 @@ index ac8bd0f..7e8223c 100644
          mWidgetManager.addUpdateListener(this);
          mWindowViewModel = new ViewModelProvider(
                  (VRBrowserActivity) getContext(),
-@@ -64,11 +67,12 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+@@ -64,11 +69,12 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
          mSyncAccountEnabled.postValue(mAccounts.isSignedIn());
  
          updateWidgetPlacement();
@@ -1033,7 +1035,7 @@ index ac8bd0f..7e8223c 100644
          if (mWindowViewModel != null) {
              mWindowViewModel.getIsTabsBarVisible().removeObserver(mIsTabsBarVisibleObserver);
              mWindowViewModel = null;
-@@ -77,19 +81,35 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+@@ -77,19 +83,52 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
          mAttachedWindow = null;
      }
  
@@ -1053,12 +1055,15 @@ index ac8bd0f..7e8223c 100644
 +    private void updateBar(boolean aForce) {
 +        if (mAttachedWindow == null || mWindowViewModel == null) {
 +            return;
-         }
--    };
++        }
 +        WidgetPlacement before = mWidgetPlacement.clone();
 +        updateWidgetPlacement();
 +        ObservableBoolean wanted = mWindowViewModel.getIsTabsBarVisible().getValue();
 +        mWidgetPlacement.visible = wanted != null && wanted.get() && isNeeded();
++        // updateWidget() leaves the view alone until its surface exists. A bar first needed in that gap,
++        // as the kept tabs are when Cue starts, would otherwise never be drawn.
++        int visibility = mWidgetPlacement.visible ? VISIBLE : GONE;
++        if (getVisibility() != visibility) setVisibility(visibility);
 +        if (aForce || before.visible != mWidgetPlacement.visible
 +                || before.parentHandle != mWidgetPlacement.parentHandle
 +                || before.width != mWidgetPlacement.width
@@ -1066,7 +1071,21 @@ index ac8bd0f..7e8223c 100644
 +                || before.worldWidth != mWidgetPlacement.worldWidth
 +                || before.cylinder != mWidgetPlacement.cylinder) {
 +            mWidgetManager.updateWidget(this);
-+        }
+         }
+-    };
++    }
++
++    // The surface is made at the size the bar had when it was added; it may have grown since.
++    @Override
++    public void setSurfaceTexture(SurfaceTexture aTexture, int aWidth, int aHeight, Runnable aFirstDrawCallback) {
++        super.setSurfaceTexture(aTexture, aWidth, aHeight, aFirstDrawCallback);
++        resizeSurface(mWidgetPlacement.textureWidth(), mWidgetPlacement.textureHeight());
++    }
++
++    @Override
++    public void setSurface(Surface aSurface, int aWidth, int aHeight, Runnable aFirstDrawCallback) {
++        super.setSurface(aSurface, aWidth, aHeight, aFirstDrawCallback);
++        resizeSurface(mWidgetPlacement.textureWidth(), mWidgetPlacement.textureHeight());
 +    }
  
      @Override
@@ -1078,7 +1097,7 @@ index ac8bd0f..7e8223c 100644
      }
  
      @Override
-@@ -106,6 +126,7 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+@@ -106,6 +145,7 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
          if (mWindowViewModel != null) {
              mWindowViewModel.getIsTabsBarVisible().removeObserver(mIsTabsBarVisibleObserver);
          }
@@ -1086,17 +1105,15 @@ index ac8bd0f..7e8223c 100644
          SessionStore.get().removeSessionChangeListener(this);
          super.releaseWidget();
      }
-@@ -114,12 +135,46 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+@@ -114,12 +154,46 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
      @Override
      public void onWidgetUpdate(Widget aWidget) {
          if (aWidget == mAttachedWindow && !mAttachedWindow.isResizing()) {
 -            updateWidgetPlacement();
 +            updateBar(false);
-         }
-     }
- 
--    // TODO Use more fine-grained updates.
--    public abstract void refreshTabs();
++        }
++    }
++
 +    private final Handler mHandler = new Handler(Looper.getMainLooper());
 +    private final Runnable mShowTabs = this::showTabs;
 +
@@ -1109,7 +1126,7 @@ index ac8bd0f..7e8223c 100644
 +    private void showTabs() {
 +        if (mAttachedWindow == null || !(getContext() instanceof VRBrowserActivity)) {
 +            return;
-+        }
+         }
 +        Windows windows = ((VRBrowserActivity) getContext()).getWindows();
 +        if (windows == null) {
 +            return;
@@ -1126,8 +1143,10 @@ index ac8bd0f..7e8223c 100644
 +        }
 +        onTabsReady(tabs, looks, active);
 +        updateBar(false);
-+    }
-+
+     }
+ 
+-    // TODO Use more fine-grained updates.
+-    public abstract void refreshTabs();
 +    /** The kept tabs, or the just-for-now ones. */
 +    protected abstract boolean showsKeptTabs();
 +
