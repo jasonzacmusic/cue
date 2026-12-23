@@ -39,8 +39,8 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../main/res/drawable/cue_film_previous.xml   |   13 +
  app/src/main/res/layout/library.xml           |    6 +
  app/src/main/res/values/cue_tabs.xml          |    3 +
- .../igalia/wolvic/ui/CueVrLibraryTest.java    |  799 +++++++++++++
- 36 files changed, 5623 insertions(+), 90 deletions(-)
+ .../igalia/wolvic/ui/CueVrLibraryTest.java    |  806 +++++++++++++
+ 36 files changed, 5630 insertions(+), 90 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrShelvesView.java
@@ -5811,10 +5811,10 @@ index 28664e0..1758574 100644
      <string name="cue_menu_home" translatable="false">Home</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
 new file mode 100644
-index 0000000..d0b51ab
+index 0000000..66a0e5b
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/ui/CueVrLibraryTest.java
-@@ -0,0 +1,799 @@
+@@ -0,0 +1,806 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6465,16 +6465,23 @@ index 0000000..d0b51ab
 +        for (TextView text : texts(aBar, new ArrayList<>())) {
 +            if (text.getText().length() == 0) continue;
 +            assertFalse(text.getText() + " is shortened", shortened(text));
-+            int[] at = new int[2];
-+            text.getLocationInWindow(at);
++            int[] at = place(text);
 +            assertTrue(text.getText() + " is past the edge", at[0] >= 0 && at[0] + text.getWidth() <= aBar.getWidth());
 +        }
 +    }
 +
++    /** Where a view is on the page. Android itself answers 0, 0 for a view that is in no window, as here. */
++    private static int[] place(View aView) {
++        int x = 0, y = 0;
++        for (View view = aView; view.getParent() instanceof View; view = (View) view.getParent()) {
++            x += view.getLeft() - ((View) view.getParent()).getScrollX();
++            y += view.getTop() - ((View) view.getParent()).getScrollY();
++        }
++        return new int[]{x, y};
++    }
++
 +    private static int top(View aView) {
-+        int[] at = new int[2];
-+        aView.getLocationInWindow(at);
-+        return at[1];
++        return place(aView)[1];
 +    }
 +
 +    private void wait(int aMillis) {

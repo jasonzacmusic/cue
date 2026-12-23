@@ -143,9 +143,10 @@ async function look() {
   } };
 }
 
-async function openPage(query) {
+async function openPage(query, front = true) {
   page = null;
-  clear();
+  // A message of Cue's own, such as the Terms, is in the way of a press but not of a page being drawn.
+  if (front) clear(); else if (blocked()) throw new Error(blocked());
   ask('open', `http://localhost:${PORT}/?${query}`);
   let shown = Date.now();
   await until('the page opens', () => {
@@ -299,20 +300,36 @@ async function streamed() {
 /** Cue opened anew, and at once a website where the New Tab page was: a window is told twice that it has been drawn. */
 async function openedAnew() {
   console.log('\n== Opened anew, and straight to a website, ten times');
+  const count = { stayed: 0, crashed: 0, neverStarted: 0 };
+  const tell = () => `${count.stayed} stayed open, ${count.crashed} crashed, ${count.neverStarted} never started`;
   for (let index = 1; index <= 10; index++) {
     started = '';
+    page = null;
     adb('shell', `am force-stop ${PACKAGE}`);
     adb('shell', `am start -n ${PACKAGE}/com.igalia.wolvic.VRBrowserActivity`);
-    for (const end = Date.now() + 40000; ;) {
-      await wait(1000);
-      try { if (ask('state').windows.length) break; } catch (error) { if (Date.now() > end) throw error; }
+    for (const end = Date.now() + 15000; !started && Date.now() < end;) { await wait(400); started = process_(); }
+    if (!started) { // The headset took the order and did nothing with it. Cue has not run, so this says nothing about Cue.
+      count.neverStarted++;
+      throw new Error(`headset blocked: opening ${index} never started (tracking lost, or one of the headset's own messages in front?). So far ${tell()}.`);
     }
-    started = process_();
-    await openPage('film=/clip.mp4');
-    await wait(3000);
-    ask('state');
-    check(`opened ${index}: Cue is still there after the page is drawn`, process_() === started);
+    try {
+      for (const end = Date.now() + 40000; ;) {
+        try { if (ask('state').windows.length) break; } catch (error) { if (gone() || Date.now() > end) throw error; }
+        if (Date.now() > end) throw new Error(blocked() || `opening ${index}: no window within 40 s`);
+        await wait(700);
+      }
+      await openPage('film=/clip.mp4', false);
+      await wait(3000);
+      ask('state');
+      count.stayed++;
+      check(`opened ${index}: Cue is still there after the page is drawn`, true);
+    } catch (error) {
+      if (!/^Cue crashed/.test(error.message)) throw new Error(`${error.message}\nSo far ${tell()}.`);
+      count.crashed++;
+      check(`opened ${index}: Cue is still there after the page is drawn`, false, error.message);
+    }
   }
+  console.log(`Opened anew: ${tell()}.`);
 }
 
 (async () => {
@@ -323,9 +340,11 @@ async function openedAnew() {
   await new Promise((go) => { server.listen(PORT, '127.0.0.1', go); });
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`);
   try {
-    started = process_();
-    if (!started) throw new Error(gone());
-    ask('state');
+    if (['native', 'page'].includes(what)) { // The others open it themselves.
+      started = process_();
+      if (!started) throw new Error(gone());
+      ask('state');
+    }
     if (['gate', 'fresh'].includes(what)) await openedAnew();
     if (['gate', 'native'].includes(what)) await native();
     if (['gate', 'page'].includes(what)) await streamed();
