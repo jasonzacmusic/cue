@@ -287,6 +287,7 @@ function render() {
   renderLive();
   renderDownloads();
   renderShelf();
+  renderPayBar();
   renderPreviewHead();
   renderExtras();
   const a = S.agent;
@@ -1282,6 +1283,8 @@ function renderBar() {
   $('#back').disabled = !(a && a.canBack);
   $('#fwd').disabled = !(a && a.canFwd);
   if (!editingOmni) $('#omnibox').value = a ? a.url : '';
+  const open = !!a && /^http:\/\//i.test(a.url) && !/^http:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|[^/.]+(?:[:/]|$)|[^/:]+\.local(?:[:/]|$))/i.test(a.url);
+  $('#notsafe').hidden = !open;
   const oid = $('#omni-id');
   const idKey = a ? a.identity : S.folder;
   const idInfo = S.identities[idKey];
@@ -1639,6 +1642,20 @@ function fileChip(d) {
   return chip;
 }
 const dragFile = (n, id) => { n.draggable = true; n.ondragstart = (e) => { e.preventDefault(); send('download-drag', { id }); }; };
+function renderPayBar() {
+  const p = S.paying; const box = $('#paybar');
+  box.hidden = !p; if (!p) return;
+  place(box, p.rect); box.dataset.level = p.where.level;
+  $('#pb-name').textContent = p.name;
+  let sum = ''; if (p.amount != null) { try { sum = new Intl.NumberFormat(undefined, { style: 'currency', currency: p.currency }).format(p.amount); } catch { sum = `${p.currency} ${p.amount}`; } }
+  const day = p.renews ? new Date(`${p.renews}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+  $('#pb-due').textContent = [sum, day && `due ${day}`].filter(Boolean).join(' · ');
+  $('#pb-where').textContent = p.done ? 'This page says the payment went through. Check it, then mark it paid.' : p.where.text;
+  $('#pb-done').classList.toggle('main', p.done);
+}
+$('#pb-done').onclick = () => send('pay-done');
+$('#pb-x').onclick = () => send('pay-close');
+tip($('#pb-done'), 'Mark this bill as paid', 'Cue never pays for you. A monthly bill comes back next month.');
 let shelfSig = '';
 function renderShelf() {
   const box = $('#shelf'); const s = S.shelf;

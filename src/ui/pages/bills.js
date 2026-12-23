@@ -40,8 +40,11 @@
       inbox = r.inbox; bills = r.bills || []; if (r.usdToInr > 0) rate = r.usdToInr; if (r.currency) currency = r.currency;
     } catch (e) { inbox = null; bills = []; toast('Could not load your bills.'); }
     try { alerts = (await call('alerts.list')) || []; } catch (e) { alerts = []; }
+    const draft = await call('bills.draft').catch(() => null);
+    if (draft) { editing = 'new'; blank = { ...draft, repeat: 'monthly' }; }
     render();
   }
+  let blank = {};
 
   function status(b) {
     const d = b.daysUntil;
@@ -153,6 +156,10 @@
     return f;
   }
 
+  async function payNow(b) {
+    const r = await call('bills.pay', { id: b.id }).catch(() => ({ error: 'Could not open that page.' }));
+    if (r && r.error) toast(r.error);
+  }
   async function open(url) { try { await call('open', { url }); } catch (e) { toast('Could not open that page.'); } }
 
   function renderBill(b) {
@@ -167,7 +174,8 @@
     li.appendChild(el('span', 'badge ' + s.cls, s.text));
     li.appendChild(el('div', 'sub', (b.renews ? (reviewing ? 'Date found ' : 'Due ') + nice(b.renews) : 'No due date') + (b.repeat === 'monthly' ? ' · Monthly' : '')));
     const acts = el('div', 'acts');
-    if (b.url) { const o = el('button', 'btn small', 'Open payment page'); o.type = 'button'; o.addEventListener('click', () => open(b.url)); acts.appendChild(o); }
+    if (b.url && !reviewing && b.status !== 'paid') { const o = el('button', 'btn small primary', 'Pay now'); o.type = 'button'; o.addEventListener('click', () => payNow(b)); acts.appendChild(o); }
+    else if (b.url) { const o = el('button', 'btn small', 'Open the page'); o.type = 'button'; o.addEventListener('click', () => open(b.url)); acts.appendChild(o); }
     if (b.status !== 'paid' && !reviewing) {
       const p = el('button', 'btn small', 'Mark paid'); p.type = 'button';
       p.addEventListener('click', async () => { try { if (!await call('bills.save', { bill: { ...b, status: 'paid' } })) throw new Error('Bill unavailable'); toast('Marked ' + b.name + ' as paid'); } catch (e) { toast('Could not save.'); } load(); });
@@ -184,7 +192,7 @@
 
   function renderBills() {
     const ul = $('bills'); ul.textContent = '';
-    if (editing === 'new') { const li = el('li'); li.appendChild(renderForm({})); ul.appendChild(li); }
+    if (editing === 'new') { const li = el('li'); li.appendChild(renderForm(blank)); ul.appendChild(li); }
     if (!bills.length && editing !== 'new') {
       const li = el('li'); const e = el('div', 'empty'); e.append(el('b', null, 'No bills yet'), el('p', null, 'Add each subscription or card payment with the button above and Cue will count down to the day it renews.')); li.appendChild(e); ul.appendChild(li); return;
     }
@@ -242,7 +250,9 @@
         li.appendChild(button);
       }
       if (a.body) li.appendChild(el('div', 'body', a.body));
-      if (a.url) { const g = el('button', 'btn small go', 'Open'); g.type = 'button'; g.addEventListener('click', () => open(a.url)); li.appendChild(g); }
+      const owed = a.billId && bills.find((b) => b.id === a.billId && b.url && b.status !== 'paid' && b.status !== 'review');
+      if (owed) { const g = el('button', 'btn small primary go', 'Pay now'); g.type = 'button'; g.addEventListener('click', () => payNow(owed)); li.appendChild(g); }
+      else if (a.url) { const g = el('button', 'btn small go', 'Open'); g.type = 'button'; g.addEventListener('click', () => open(a.url)); li.appendChild(g); }
       ul.appendChild(li);
     }
   }
@@ -324,7 +334,7 @@
 
   function render() { renderInbox(); renderStrip(); renderBills(); renderAlerts(); }
 
-  $('addBtn').addEventListener('click', () => { editing = 'new'; confirmDel = null; render(); });
+  $('addBtn').addEventListener('click', () => { editing = 'new'; blank = {}; confirmDel = null; render(); });
   $('clearAlerts').addEventListener('click', async () => {
     try { await call('alerts.clear'); toast('Alerts cleared'); } catch (e) { toast('Could not clear the alerts.'); }
     load();
@@ -336,7 +346,11 @@
   $('readAlerts').onclick = async () => {
     await call('alerts.read', { ids: visibleAlerts().filter(isUnread).map(a => a.id) }); await refreshAlerts();
   };
-  const onDataChange = () => editing === null ? load() : refreshAlerts();
+  const onDataChange = async () => {
+    if (editing === null) { load(); return; }
+    const draft = await call('bills.draft').catch(() => null);
+    if (draft) { editing = 'new'; blank = { ...draft, repeat: 'monthly' }; render(); } else refreshAlerts();
+  };
   window.addEventListener('cue-alerts-updated', onDataChange);
   window.addEventListener('focus', onDataChange);
   load();

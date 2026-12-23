@@ -43,6 +43,7 @@ const presets = require('./presets');
 const { liveContents, refreshPointer } = require('./view-contents');
 const { changeZoom, wireZoom, createZoomControls } = require('./zoom');
 const { Icons } = require('./icons');
+const pay = require('./pay');
 const { Preview, previewKind, exists: fileThere } = require('./preview');
 
 app.setName('Cue');
@@ -79,6 +80,7 @@ const AI_MIN = 320; const AI_MAX = 720; const AI_GRIP = 8;
 const AI_HEAD = 38;
 let stripHeight = 44;
 const SHELF = 52;        // the downloads bar along the bottom of the page
+const PAYBAR = 44;       // the bar over a payment page
 const PREVIEW_HEAD = 40; // the preview pane's own title row
 const PREVIEW_GRIP = 8;
 // A plain install has one Space, and you can add more and call them anything you like. A starting
@@ -2037,6 +2039,8 @@ function wireTab(t) {
   wc.on('did-finish-load', () => { if (!t.iconKey) learnIcon(t, wc, [t.favicon]); });
   wc.on('did-navigate', () => { t.landed = true; });
   wc.on('dom-ready', () => { if (t.openedBy) besideOpener(t, wc); });
+  wc.on('did-finish-load', () => readPaying(t, wc));
+  wc.on('did-navigate-in-page', () => { if (t.paying) setTimeout(() => { if (liveContents(t.view) === wc) readPaying(t, wc); }, 1200); });
   wc.on('did-navigate', () => { t.holdAwake = false; t.dirty = false; t.crashed = false; if (shield) shield.reset(wc.id); });
   watchGoogleRefusal(wc, () => t.identity);
   wc.on('did-navigate', (_e, u) => sayProtected(u));
@@ -2524,9 +2528,44 @@ function persist() {
 // ---------------------------------------------------------------- layout
 function contentRect() {
   const [w, h] = mainWin.getContentSize();
-  const top = chromeTop() + (stripOpen ? stripHeight : 0); const x = sideSpace();
+  const top = chromeTop() + (stripOpen ? stripHeight : 0) + (payingHere() ? PAYBAR : 0); const x = sideSpace();
   const room = Math.max(0, w - x - (aiView ? aiWidth() + AI_GRIP : 0));
   return { x, y: top, width: Math.max(0, room - previewSpace(room)), height: Math.max(0, h - top - (shelfUp() ? SHELF : 0)) };
+}
+
+// ---------------------------------------------------------------- paying a bill
+// Pay now on the Bills page opens the payment page with a bar over it: which bill, how much, and
+// whether this is the site you saved. Cue never pays: you do, and then one press marks it paid.
+function payingHere() {
+  const t = byId(activeId);
+  return t && t.paying && t.host === 'main' && !live && !isLocked(t.identity) ? t.paying : null;
+}
+function payBill(id, folder, after) {
+  const b = store.data.bills.find((x) => x.id === id && billFolder(x) === folder);
+  if (!b || bills.reviewRequired(b)) return { error: 'Check this bill first.' };
+  if (!/^https?:/i.test(b.url || '')) return { error: 'Add the address where you pay it. Press Edit.' };
+  let url = b.url;
+  if (/^http:/i.test(url)) url = secureVersion(url) || url;
+  const t = openTab({ url, identity: folder, after, temp: topTabs() });
+  t.paying = { id: b.id, name: b.name, amount: b.amountINR, renews: b.renews || '', saved: b.url, done: false };
+  layout(); pushState();
+  return { ok: true };
+}
+// The page's own words, read once it has loaded. They only change which button is offered.
+async function readPaying(t, wc) {
+  if (!t.paying || t.paying.done) return;
+  const text = await wc.executeJavaScript('document.body ? document.body.innerText.slice(0, 6000) : ""', true).catch(() => '');
+  if (t.paying && pay.looksPaid(text)) { t.paying.done = true; pushState(); }
+}
+function markPaid(id, folder) {
+  const b = store.data.bills.find((x) => x.id === id && billFolder(x) === folder);
+  if (!b || bills.reviewRequired(b)) return false;
+  b.status = 'paid';
+  if (b.repeat === 'monthly' && b.renews && !b.monthDay) b.monthDay = Number(b.renews.slice(-2));
+  for (const t of tabs) if (t.paying && t.paying.id === id) t.paying = null;
+  checkBills(); billAlertChanged(folder);
+  layout(); pushState();
+  return b;
 }
 
 // ---------------------------------------------------------------- downloads bar and file preview
@@ -3335,6 +3374,7 @@ function tabMenuItems(t) {
   const items = [
     { label: t.pinned ? 'Unpin' : 'Pin', click: () => { t.pinned = !t.pinned; if (t.pinned) { delete t.temp; delete t.tempAt; } pushState(); persist(); } },
     // The two tiers: a tab is kept until you close it, or it is just for now.
+    ...(isFolder(t.identity) && /^https?:/.test(t.url) ? [{ label: 'Remind Me to Pay This…', click: () => uiCommand('bill-from-tab', { id: t.id }) }] : []),
     ...(isFolder(t.identity) && t.agent ? [{ label: 'Keep this tab as mine', click: () => keepAiTab(t) }] : []),
     ...(isFolder(t.identity) && !t.agent ? [t.temp
       ? { label: 'Keep this tab', click: () => setTemp(t, false) }
@@ -3533,6 +3573,7 @@ function sendState() {
     settings: { ...s, identityLabels: undefined, presetUndo: undefined, quickKeys: shut ? [] : quickKeysFor(here), sharedPairs: undefined, obs: { ...s.obs, password: s.obs.password ? '••••' : '' } },
     recordHistory: !folderById(here)?.historyOff, collapsed: store.data.collapsed, obs: obs.status, downloads: shut ? [] : downloads.filter((d) => d.folder === here).slice(0, RECENT_DOWNLOAD_LIMIT).map(({ stop, ...d }) => ({ ...d, look: d.state === 'completed' ? previewKind(d.file, d.total || d.received) : '' })),
     shelf: shelfUp() && mainWin ? { ids: shelfRows().map((d) => d.id), rect: (() => { const r = contentRect(); return { x: r.x, y: r.y + r.height, width: r.width, height: SHELF }; })() } : null,
+    paying: (() => { const p = payingHere(); if (!p || !mainWin) return null; const c = contentRect(); return { ...p, currency: store.data.currency || 'USD', where: pay.where(byId(activeId).url, p.saved), rect: { x: c.x, y: c.y - PAYBAR, width: c.width, height: PAYBAR } }; })(),
     preview: preview.open && mainWin ? { id: preview.open.id, name: preview.open.name, kind: preview.open.kind, failed: preview.open.failed, rect: previewRect() } : null,
     agent: { port: AGENT_PORT, on: doorOpen, listening: s.agentPort !== false, last: (() => { const l = agentLog[agentLog.length - 1]; return l ? { agent: l.agent, tool: l.tool, ok: l.ok } : null; })(),
       sites: Object.entries(AGENT_SITES).map(([id, v]) => ({ id, name: v.name, what: v.what })) },
@@ -4097,6 +4138,19 @@ function uiCommandRaw(cmd, a = {}) {
     }
     case 'download-preview': { const d = myDownload(a.id); if (d) openPreview(d); break; }
     case 'download-cancel': { const d = downloads.find((x) => x.id === a.id && x.folder === openFolder() && x.state === 'progressing'); if (d) d.stop?.(); break; }
+    case 'pay-done': {
+      const p = t && t.paying; if (!p) break;
+      const b = markPaid(p.id, t.identity);
+      if (b) sendEvent('toast', `${b.name} is marked as paid.${b.repeat === 'monthly' ? ' Cue will remind you next month.' : ''}`);
+      break;
+    }
+    case 'pay-close': if (t && t.paying) { t.paying = null; layout(); pushState(); } break;
+    case 'bill-from-tab': {
+      if (!t || !/^https?:/.test(t.url) || !isFolder(t.identity)) break;
+      billDrafts.set(t.identity, { name: tabName(t).slice(0, 80), url: t.url });
+      openCuePage('bills', t.identity); billAlertChanged(t.identity);
+      break;
+    }
     case 'shelf-close': shelfClear(a.id); break;
     case 'preview-close': closePreview(); break;
     case 'preview-width': settings().previewWidth = Math.max(300, Math.round(Number(a.w) || 0)); store.save(); layout(); pushState(); break;
@@ -5150,6 +5204,7 @@ function putAwayAiTabs({ now = Date.now(), folder, all = false } = {}) {
 
 // ---------------------------------------------------------------- Cue's own pages
 // One Library, one Boards, one Bills per folder: go back to the page this folder already has open.
+const billDrafts = new Map(); // a page you asked to be reminded about, waiting for the Bills form
 function openCuePage(page, identity) {
   const who = isFolder(identity) ? identity : openFolder();
   const open = tabs.filter((x) => x.url.startsWith(`cue://${page}`) && x.identity === who);
@@ -5225,6 +5280,8 @@ const internal = {
     for (const alert of alertsOf(f)) if (alert.billId === id) alert.seen = true;
     billAlertChanged(f);
   }),
+  'bills.pay': inPage(({ id }, f, from) => payBill(id, f, from), { error: 'Not here.' }),
+  'bills.draft': inPage((_a, f) => { const d = billDrafts.get(f) || null; billDrafts.delete(f); return d; }, null),
   'bills.setRate': inPage(({ usdToInr }) => {
     const rate = Number(usdToInr);
     if (!Number.isFinite(rate) || rate <= 0) throw new Error('Invalid exchange rate');
@@ -6250,7 +6307,7 @@ setInterval(() => {
   pushState();
 }, 60000);
 
-setInterval(() => { if (store) { archiveOldTabs(); checkBills(); tidyInstallers(); loadRepos(); trimCaches(); } }, 3600000);
+setInterval(() => { if (store) { archiveOldTabs(); checkBills(); tidyInstallers(); loadRepos(); trimCaches(); shield?.refreshDangerIfOld().catch(() => {}); } }, 3600000);
 // Folders with a passcode lock again after a spell of not being used (settings().lockMinutes).
 setInterval(() => { if (store && mainWin) { try { lockSweep(); } catch (e) { logProblem('lock', e); } } }, 30000);
 
@@ -6331,7 +6388,7 @@ function createMain() {
     if (store.data.welcome === 'pending' && !process.env.CUE_TEST && !process.env.CUE_SMOKE && !isLocked(openFolder())) sendEvent('welcome', welcomeData());
     if (process.env.CUE_SMOKE) { console.log('CUE_SMOKE_OK'); app.quit(); }
   });
-  mainWin.on('resize', () => { layout(); if (preview.open || shelfUp()) pushState(); if (!mainWin.isFullScreen() && !mainWin.isSimpleFullScreen()) { store.data.bounds = mainWin.getBounds(); store.save(); } });
+  mainWin.on('resize', () => { layout(); if (preview.open || shelfUp() || payingHere()) pushState(); if (!mainWin.isFullScreen() && !mainWin.isSimpleFullScreen()) { store.data.bounds = mainWin.getBounds(); store.save(); } });
   mainWin.on('enter-full-screen', () => { const t = byId(activeId); if (t && t.fullscreen) settleAfterFullScreen(t, true); });
   mainWin.on('move', () => { if (!mainWin.isFullScreen() && !mainWin.isSimpleFullScreen()) { store.data.bounds = mainWin.getBounds(); store.save(); } });
   // Leaving full screen by the green button, Escape or a Mac swipe tells the WINDOW

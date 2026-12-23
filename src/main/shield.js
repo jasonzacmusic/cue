@@ -24,7 +24,9 @@ const fs = require('fs');
 const path = require('path');
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
-const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
+// Scam sites live for hours, so the lists are asked for twice a day, also while Cue stays open. A
+// list that has not changed costs a few hundred bytes.
+const HALF_DAY = 12 * 60 * 60 * 1000;
 
 // abuse.ch's URLhaus (live malware & Trojan distribution), abuse.ch Feodo Tracker
 // (active banking-Trojan & botnet C2 servers), PUP/scareware hosts, and the
@@ -160,6 +162,40 @@ const CONFUSABLE_MAP = {
 const PROTECTED_BRANDS = /^(google|gmail|youtube|apple|icloud|netflix|primevideo|amazon|hotstar|jiohotstar|jiocinema|whatsapp|instagram|facebook|microsoft|outlook|github|paypal|paytm|razorpay|phonepe|hdfcbank|icicibank|onlinesbi|axisbank|kotak|nathanielschool)$/;
 const CRED_LURE_RE = /(google|gmail|youtube|apple|icloud|netflix|primevideo|amazon|hotstar|jiohotstar|whatsapp|instagram|facebook|microsoft|paypal|paytm|razorpay|hdfc|icici|sbi|axis|bank|login|signin|account|verify|secure)/i;
 
+// Money sites and the addresses they really use. A page that wears one of these names at another
+// address is stopped before it loads: the lists only learn about it after somebody has lost money.
+const MONEY_SITES = {
+  paypal: ['paypal.com', 'paypal.me', 'paypalobjects.com', 'paypal-corp.com', 'paypal-community.com'],
+  paytm: ['paytm.com', 'paytm.in', 'paytmbank.com', 'paytmmoney.com', 'paytmpayments.com', 'paytmmall.com', 'paytminsurance.co.in'],
+  razorpay: ['razorpay.com', 'razorpay.in', 'rzp.io'], phonepe: ['phonepe.com'], stripe: ['stripe.com', 'stripe.network', 'stripe.dev'],
+  hdfcbank: ['hdfcbank.com', 'hdfcbank.net', 'hdfcbank.bank.in'], icicibank: ['icicibank.com', 'icicibank.co.in', 'icicibank.bank.in'],
+  onlinesbi: ['onlinesbi.sbi', 'onlinesbi.com', 'sbi.co.in', 'onlinesbi.sbi.bank.in'], axisbank: ['axisbank.com', 'axisbank.co.in', 'axis.bank.in'],
+  kotak: ['kotak.com', 'kotak.bank.in'], chase: ['chase.com'], wellsfargo: ['wellsfargo.com'], bankofamerica: ['bankofamerica.com', 'bofa.com'],
+  barclays: ['barclays.co.uk', 'barclays.com', 'barclays.in'], hsbc: ['hsbc.com', 'hsbc.co.in', 'hsbc.co.uk', 'hsbcnet.com'],
+};
+const LURES = new Set(['login', 'signin', 'logon', 'secure', 'security', 'verify', 'verification', 'kyc', 'update', 'account', 'accounts', 'support', 'netbanking', 'refund', 'customer', 'care', 'helpdesk', 'help', 'reward', 'rewards', 'alert', 'unlock', 'pay', 'payment', 'payments', 'billing', 'invoice', 'online', 'service']);
+const LOOKS_LIKE = { 0: 'o', 1: 'l', 3: 'e', 5: 's', 7: 't', 8: 'b' };
+const plainLetters = (w) => w.replace(/rn/g, 'm').replace(/vv/g, 'w').replace(/[013578]/g, (d) => LOOKS_LIKE[d]);
+// "paypa1.com", "hdfcbank-login.xyz" and "www.paypal.com.check-id.ru", and nothing that merely has
+// one of the names inside a longer word.
+function lookalike(host) {
+  for (const [brand, real] of Object.entries(MONEY_SITES)) {
+    if (real.some((r) => host === r || host.endsWith('.' + r))) return null;
+  }
+  const labels = host.split('.');
+  for (const brand of Object.keys(MONEY_SITES)) {
+    const asOne = `${brand}.com.`;
+    const at = `.${host}.`.indexOf(`.${asOne}`);
+    if (at >= 0 && `.${host}`.slice(at + asOne.length + 1).split('.').filter(Boolean).length >= 2) return brand;
+    for (const label of labels.slice(0, -1)) {
+      if (label !== brand && /[013578]|rn|vv/.test(label) && (plainLetters(label) === brand || plainLetters(label) === plainLetters(brand))) return brand;
+      const words = label.split('-');
+      if (words.length > 1 && words.some((w) => w === brand || (w !== plainLetters(w) && plainLetters(w) === brand)) && words.every((w) => w === brand || plainLetters(w) === brand || LURES.has(w))) return brand;
+    }
+  }
+  return null;
+}
+
 // Catches zero-hour phishing tricks before a list ever hears about the domain:
 //   1. "https://accounts.google.com@evil.site/login" (@ authority credential spoofing)
 //   2. "https://xn--pple-43d.com" (Cyrillic/Greek IDN homograph impersonation)
@@ -186,7 +222,7 @@ function deceptiveUrl(url) {
       if (PROTECTED_BRANDS.test(skeleton)) return 'phishing';
     }
   }
-  return null;
+  return lookalike(host) ? 'lookalike' : null;
 }
 
 const BIDI_SPOOF_RE = /[\u202A-\u202E\u2066-\u2069]/;
@@ -461,7 +497,7 @@ function createShield({ dir, fetchImpl, log }) {
       feedDangerToEngine();
     } catch (e) { note({ tool: 'shield', error: e.message }); }
     const dangerAge = Date.now() - (stamp().dangerAt || 0);
-    if (dangerAge > THREE_DAYS) fetchDanger().catch((e) => note({ tool: 'shield', error: e.message }));
+    if (dangerAge > HALF_DAY) fetchDanger().catch((e) => note({ tool: 'shield', error: e.message }));
   }
 
   return {
@@ -495,6 +531,7 @@ function createShield({ dir, fetchImpl, log }) {
       allowed: [...allowed],
     }),
     refreshDanger: () => fetchDanger(),
+    refreshDangerIfOld: () => (Date.now() - (stamp().dangerAt || 0) > HALF_DAY ? fetchDanger() : Promise.resolve()),
     refreshAds,
     hostOf,
     deceptiveUrl,
@@ -502,4 +539,4 @@ function createShield({ dir, fetchImpl, log }) {
   };
 }
 
-module.exports = { createShield, parseHosts, combineFeeds, deceptiveUrl, downloadThreat, decodePunycode, NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS }; // shared with the Quest build (quest/shield)
+module.exports = { lookalike, createShield, parseHosts, combineFeeds, deceptiveUrl, downloadThreat, decodePunycode, NEVER_TOUCH, COSMETIC_OFF, DANGER_LISTS }; // shared with the Quest build (quest/shield)
