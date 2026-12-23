@@ -194,6 +194,14 @@ if [ "$NAME" = Cue-quest ] && grep -rqi cueAudit app/src --include="*.java" --in
 fi
 APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }
+# Nothing in it may write to Android's log: libraries name pages there, also those open in Vanish.
+mkdir -p "$WORK/dex"
+unzip -qo "$APK" 'classes*.dex' -d "$WORK/dex"
+DUMP="$(ls "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/*/dexdump | tail -1)"
+TALK="$(for one in $(zipinfo -1 "$APK" 'classes*.dex'); do "$DUMP" -d "$WORK/dex/$one"; done | awk '/Class descriptor/ { c = $4 } /invoke.*(Landroid\/util\/Log;\.(v|d|i|w|e|wtf|println):|;\.printStackTrace:\(\)V)/ { print c, $0 }')"
+echo "== Calls that write to the log: $(printf '%s' "$TALK" | grep -c . || true)"
+printf '%s\n' "$TALK" | cut -c1-200 | sed -n 1,20p
+if printf '%s' "$TALK" | grep -q 'Landroid/util/Log;'; then echo "Something in the app still writes to the log"; exit 1; fi
 mkdir -p "$WORK/out"
 cp "$APK" "$WORK/out/$NAME-unsigned.apk"
 ( cd "$WORK/out" && shasum -a 256 "$NAME-unsigned.apk" | tee "$NAME-unsigned.apk.sha256" )

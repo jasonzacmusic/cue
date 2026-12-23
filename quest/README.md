@@ -4,6 +4,15 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Cue Quest 0.8.2 · faults only · 23 December 2026
+
+Patch 0024, and nothing new to use. versionCode 203444003.
+
+- **Leaving a website's film could close Cue.** Closing the player also closed its secure connections, which writes to the network, and Android ends an app that does that on its main thread. It is now done on a thread of its own, once, after the player has let go (`CueCinemaPlayer.shut`).
+- **Cue could lose its shield for a whole session.** The shield starts twice when Cue opens. If the first connection was reported closed after the second had opened, Cue threw the second away. Every film in VR was then refused, the shield's switch for a site did nothing, and a dangerous site opened with "Open it anyway" in Vanish opened without a warning in the next Vanish, until Cue was closed. A connection's end now only ends that connection (`LivePorts`). Cue sends the whole state each time it changes and whenever the shield connects, so nothing waits in a queue or is dropped, and the shield also forgets Vanish by itself when the last Vanish tab closes.
+- **Vanish left two traces.** The address of a site's icon went into the ordinary cache on disk and stayed there, and Mozilla's icon helper wrote each page's address to Android's log. The icon is now fetched as part of Vanish. All log calls are taken out of the app and its libraries, for ordinary tabs too.
+- The privacy page now says what is on disk while Vanish is open.
+
 ## Cue Quest 0.8.1 · one fault fixed · 23 December 2026
 
 Patch 0023, and nothing else new. versionCode 203444002.
@@ -296,13 +305,23 @@ trademark, so the app is called Cue, and Cue is not endorsed by Igalia, Mozilla 
 
 What it does:
 - Separate private Gecko context: nothing from normal tabs (cookies, sign-ins, storage) is visible
-  inside it, and nothing from it reaches normal tabs.
+  inside it, and nothing from it reaches normal tabs. Pages, cookies and the cache are in memory only,
+  and so are the site icons fetched for its tabs (since 0.8.2; before, an icon was cached on disk).
+- What a site stores for itself (IndexedDB, the Cache API) is on disk **while Vanish is open**: Gecko
+  encrypts it with a key it holds only in memory, but the folder beside it names the site. It is deleted
+  when Vanish ends.
 - Closing the last Vanish tab, or choosing End Vanish, ends it: the private windows and sessions are
   destroyed, its thumbnails (kept only in memory) dropped, its site switches forgotten.
 - No history, no bookmarks offered, no saved logins, no remembered permissions, no address-bar
   suggestions from history, no "send tab", no installing a page as an app.
-- Gecko's private storage folder and crash dumps are deleted at every start, so a crash or a forced
-  stop cannot leave a Vanish session to come back.
+- After a crash or a forced stop with Vanish open, that folder is still there until Cue is next
+  opened: Gecko's private storage and crash dumps are deleted at every start. The session cannot come back.
+- The Java side of Cue, with every library in it, writes nothing to Android's log (since 0.8.2; before, Mozilla's icon
+  helper wrote the address of every page there, in Vanish too). `build.sh` stops if a call that does is left.
+- `test/vr-gate.js quiet` visits a page, a redirect, two pages that fail, a search and a film in Vanish,
+  all with a made-up word in them, then looks for the word in every log buffer, in what Android tells of
+  its apps and Recents, and in every file, with Vanish open, ended, Cue closed and opened again. The same
+  in a normal tab shows that the search finds it.
 - Vanish tabs never come back after a restart; the app always starts in normal browsing.
 - The window is marked secure while Vanish is open, which keeps it out of Android's Recents
   thumbnails and ordinary screenshots. Whether Horizon OS's own capture respects that in the
