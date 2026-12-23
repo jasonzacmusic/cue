@@ -6,7 +6,7 @@ Mac, Windows and Linux.
 
 ## Cue Quest 0.8.0 · signed, not yet tried on a headset · 23 December 2026
 
-Patch 0021. The headset was not connected while this was made, so everything here is proved by building it, by tests on a computer and by using a flat copy of it in an Android emulator, never by wearing it. The Store build and listing are untouched.
+Patches 0021 and 0022. The headset was not connected while this was made, so everything here is proved by building it, by tests on a computer and by using a flat copy of it in an Android emulator, never by wearing it. The Store build and listing are untouched.
 
 ### Tabs: just for now, or kept
 
@@ -42,13 +42,25 @@ What was wrong in 0.7.0 (line numbers are in Wolvic with patches 0001-0020):
 
 A Bluetooth keyboard still goes straight to the field, and reconnects after a change of tab.
 
+### Whose app it is
+
+Patch 0002 had put Cue's name in place of Wolvic's inside the credit itself, so the first-run licence and privacy pages said Cue was built "from Cue by Igalia" and was Igalia's trademark. They now say: made by Nathaniel School of Music, built on Wolvic by Igalia under the Mozilla Public License 2.0, Wolvic is a trademark of Igalia, and Cue is not made or endorsed by Igalia, Mozilla or Meta. "Wolvic" as this app's own name is also gone from the certificate warning page and the Japanese, Korean, Tamil and Chinese words, and the home page choice named wolvic.com now says google.com, which is what it opens. `quest/test/wording.py` keeps it so.
+
+Not changed: the background called City, which is the one a new install starts with, has billboards showing a wolf's head like Wolvic's logo. It is a picture inside Wolvic's own files.
+
+### New Tab page
+
+Its card was 860 dp wide (908 with its margins) whatever the window was, and a window is 800 dp wide unless it is resized. So 54 dp was cut from each side of the card, on the headset as much as in the flat copy: a window's own pages are laid out at its width in dp times the display's density, and so is the card, so the density cancels out. The card, the sites and the experiences now fit the window. Below about 700 dp the account and search buttons go under the title and the search box. `CueStartPageTest` lays the page out at every width a window can have, 400 to 1200 dp, at three densities, growing and shrinking the same page.
+
 ### Checks
 
-Shield parity passed 75/75 and the ten cinema checks passed. Patches 0001-0021 apply in order to the pinned Wolvic. `quest/test/run.sh <patched Wolvic>` tests the app's own files without Android: when a key counts as pressed (26 checks), which tabs clear and when (19), where the keyboard sits (85) and two-handed typing (8). The same two-handed test fails on 0.7.0's code. Run the app workflow with `tests` on to repeat them, together with Wolvic's own tests of saved tabs, which now cover a tab saved by an older Cue, and to draw the tab bars from their real layouts.
+Shield parity passed 75/75 and the ten cinema checks passed. Patches 0001-0022 apply in order to the pinned Wolvic. `quest/test/run.sh <patched Wolvic>` tests the app's own files without Android: when a key counts as pressed (26 checks), which tabs clear and when (19), where the keyboard sits (85) and two-handed typing (8). The same two-handed test fails on 0.7.0's code. Run the app workflow with `tests` on to repeat them, together with Wolvic's own tests of saved tabs, which now cover a tab saved by an older Cue, and to draw the tab bars and the New Tab page from their real layouts.
 
-The same source built flat (the workflow's `flat` option) was used in an Android emulator, at about 25 frames a second: tabs saved the way 0.7.0 saves them came back as kept, a just-for-now tab last used 25 hours earlier was gone after a restart, Keep and Just for now moved a tab both ways, both bars stayed joined to the window, and the keyboard opened clear of the field, closed on a change of tab and typed into the address and into a page's own search box. That run found four faults, now fixed: the kept list was not drawn after a restart, a quick hop to a key close by typed the one before, and quick typing in a page came out of order, which 0.7.0 does too; the fourth was only in the flat copy. Letters are lost there when the gap between two presses is shorter than one of its frames. It has no hands, controllers, stereo or OpenXR, so none of this shows how the headset behaves. The 0.7.0 headset file updated to an earlier 0.8.0 build in the emulator with its data in place, but neither can start there.
+The same source built flat (the workflow's `flat` option) was used in an Android emulator, at about 25 frames a second: tabs saved the way 0.7.0 saves them came back as kept, a just-for-now tab last used 25 hours earlier was gone after a restart, Keep and Just for now moved a tab both ways, both bars stayed joined to the window, and the keyboard opened clear of the field, closed on a change of tab and typed into the address and into a page's own search box. That run found four faults, now fixed: the kept list was not drawn after a restart, a quick hop to a key close by typed the one before, and quick typing in a page came out of order, which 0.7.0 does too; the fourth was only in the flat copy. Letters are lost there when the gap between two presses is shorter than one of its frames. It has no hands, controllers, stereo or OpenXR, so none of this shows how the headset behaves.
 
-Built from commit `fb6d7fc` in run `51283950595` with the engine from run `47630041267`: version code `203444000`, no Meta entitlement ID, so for installing by cable and not for the Store. Signed APK SHA-256 `535ce204d775e7ab0b21e3c8225582502cfca0b418d281c2f93b621f27a2c4fa`, with the same certificate as 0.7.0.
+The signed 0.7.0 headset file was updated to this signed file in the emulator with `install -r`, holding 169 files of real browser data (saved tabs, bookmarks, cookies, settings, a pinned site): every file was byte for byte the same afterwards. Neither headset file can start there, because there is no OpenXR. So the flat copy built from the same commit was started on the same data, with the tabs saved the way 0.7.0 saves them: all three came back as kept, and the bookmark, cookies and pinned site were there. The New Tab page fitted at the usual size, and after making the window smaller twice and larger again.
+
+Built from commit `e8a4acb` in run `51287667924` (flat copy: `51287689328`) with the engine from run `47630041267`: version code `203444001`, no Meta entitlement ID, so for installing by cable and not for the Store. Signed APK SHA-256 `e1946a85e5551a229d34446b2b524de97560a5c6a8710102b26363903dd696e7`, with the same certificate as 0.7.0. It replaces version code `203444000`, which was never installed on a headset.
 
 ### Only somebody wearing the headset can confirm
 
