@@ -20,16 +20,16 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  .../igalia/wolvic/ui/views/CueLetterIcon.java |  75 ++++
  .../wolvic/ui/views/CustomKeyboardView.java   |  20 +-
  .../igalia/wolvic/ui/views/TabsBarItem.java   |  68 +++-
- .../wolvic/ui/widgets/AbstractTabsBar.java    | 104 +++++-
+ .../wolvic/ui/widgets/AbstractTabsBar.java    | 104 ++++-
  .../wolvic/ui/widgets/HorizontalTabsBar.java  |  27 +-
- .../wolvic/ui/widgets/KeyboardWidget.java     | 345 ++++++++++++------
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 359 ++++++++++++------
  .../ui/widgets/NavigationBarWidget.java       |  23 +-
  .../igalia/wolvic/ui/widgets/TabDelegate.java |   2 +
  .../igalia/wolvic/ui/widgets/TabsWidget.java  |  10 +-
  .../wolvic/ui/widgets/TopBarWidget.java       |  22 +-
  .../igalia/wolvic/ui/widgets/TrayWidget.java  |  15 +-
  .../wolvic/ui/widgets/VerticalTabsBar.java    |  58 ++-
- .../com/igalia/wolvic/ui/widgets/Windows.java | 187 +++++++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 187 ++++++++-
  .../ui/widgets/menus/HamburgerMenuWidget.java |  53 ++-
  app/src/main/cpp/BrowserWorld.cpp             | 219 ++++++++---
  app/src/main/cpp/CuePress.h                   | 180 +++++++++
@@ -41,13 +41,13 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  .../main/res/layout/tabs_bar_horizontal.xml   |  58 +--
  .../res/layout/tabs_bar_item_horizontal.xml   |  96 ++---
  .../res/layout/tabs_bar_item_vertical.xml     |  64 ++--
- app/src/main/res/layout/tabs_bar_vertical.xml |  82 ++---
+ app/src/main/res/layout/tabs_bar_vertical.xml |  82 ++--
  app/src/main/res/values/cue_ids.xml           |   5 +
  app/src/main/res/values/cue_tabs.xml          |  24 ++
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
- .../com/igalia/wolvic/ui/CueBarsTest.java     | 145 ++++++++
- 42 files changed, 1856 insertions(+), 460 deletions(-)
+ .../com/igalia/wolvic/ui/CueBarsTest.java     | 145 +++++++
+ 42 files changed, 1857 insertions(+), 473 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -1233,7 +1233,7 @@ index ff6e5d4..b8b4737 100644
      }
  }
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
-index 1e1205e..c942bcc 100644
+index 1e1205e..618afa0 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
 @@ -50,6 +50,7 @@ import com.igalia.wolvic.audio.AudioEngine;
@@ -1757,7 +1757,7 @@ index 1e1205e..c942bcc 100644
      }
  
      // Must be called in the input thread, see postInputCommand.
-@@ -1900,28 +1999,49 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -1900,41 +1999,50 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
  
      @Override
      public void restartInput(@NonNull WSession session, int reason) {
@@ -1808,11 +1808,25 @@ index 1e1205e..c942bcc 100644
      @Override
      public void updateSelection(@NonNull WSession session, final int selStart, final int selEnd, final int compositionStart, final int compositionEnd) {
 -        if (mFocusedView != mAttachedWindow || mInputConnection == null) {
-+        if (!cueIsOurPage(session) || mFocusedView != mAttachedWindow || mInputConnection == null) {
-             return;
-         }
+-            return;
+-        }
+-
+-        final InputConnection connection = mInputConnection;
+-        postInputCommand(new Runnable() {
+-            @Override
+-            public void run() {
+-                if (compositionStart >= 0 && compositionEnd >= 0) {
+-                    connection.setComposingRegion(compositionStart, compositionEnd);
+-                }
+-                connection.setSelection(selStart, selEnd);
+-            }
+-        });
++        // The page saying where its cursor was. It comes late, and the next letter is often typed by
++        // then. This used to set the cursor there again, so fast typing came out in the wrong order.
+     }
  
-@@ -2025,8 +2145,27 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     // FocusChangeListener
+@@ -2025,8 +2133,27 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
  
      @Override
      public void onSessionChanged(@NonNull Session aOldSession, @NonNull Session aSession) {
