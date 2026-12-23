@@ -65,9 +65,9 @@ module.exports = async (c) => {
     // The guide's first steps, as somebody new would do them: an address, the + button, another address, Side by side.
     for (const t of [...c.tabs]) c.closeTab(t.id);
     c.command('pay-close'); await sleep(500);
-    const go = async (host) => { const id = c.getState().activeId; c.command('navigate', { id, url: `https://${host}/` }); await until(() => c.tabs.find((t) => t.id === id && t.url.includes(host) && !t.view.webContents.isLoading())); return id; };
-    if (!c.tabs.length) c.command('new-tab', {});
-    await sleep(500); await go('printfair.example');
+    const go = async (host) => { const id = c.getState().activeId; c.command('navigate', { text: `https://${host}/` }); await sleep(400); await until(() => c.tabs.find((t) => t.id === id && t.url.includes(host) && !t.view.webContents.isLoading())); return id; };
+    if (!c.tabs.length) c.command('new-tab', { temp: false });
+    await until(() => c.tabs.length && c.tabs.some((t) => t.id === c.getState().activeId)); await go('printfair.example');
     await c.ui().webContents.executeJavaScript(`document.getElementById('newtab').click()`, true); await sleep(700);
     await go('chat.example'); await sleep(300);
     c.command('split', { mode: 'cols2' }); await sleep(1200);
