@@ -11,7 +11,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  .../browser/components/BrowserIconsHelper.kt  |  14 +-
  .../wolvic/browser/engine/CueTabRules.java    |  76 ++++
  .../igalia/wolvic/browser/engine/Session.java |  12 +
- .../wolvic/browser/engine/SessionState.java   |  15 +-
+ .../wolvic/browser/engine/SessionState.java   |  20 +-
  .../wolvic/browser/engine/SessionStore.java   |   2 +
  .../igalia/wolvic/input/CueKeyboardDock.java  |  69 ++++
  .../wolvic/input/MotionEventGenerator.java    |  47 ++-
@@ -46,7 +46,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  app/src/main/res/values/cue_tabs.xml          |  24 ++
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
- 41 files changed, 1658 insertions(+), 460 deletions(-)
+ 41 files changed, 1663 insertions(+), 460 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -319,7 +319,7 @@ index 4679b12..f547a85 100644
          return mState;
      }
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java
-index 8410b3b..cfc91e4 100644
+index 8410b3b..e11afd0 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java
 +++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java
 @@ -61,6 +61,9 @@ public class SessionState {
@@ -340,7 +340,19 @@ index 8410b3b..cfc91e4 100644
          result.mRegion = mRegion;
          result.mId = mId;
          result.mParentId = mParentId;
-@@ -135,11 +139,13 @@ public class SessionState {
+@@ -82,6 +86,11 @@ public class SessionState {
+         return result;
+     }
+ 
++    /** Cue: a Vanish tab, which is neither kept nor just for now. */
++    public boolean cueIsVanish() {
++        return mSettings != null && mSettings.isPrivateBrowsingEnabled();
++    }
++
+     // GeckoView reports the state periodically, so the saved state can be older than mUri.
+     public boolean isSessionStateOutdated() {
+         return mSessionState != null && mUri != null && !mUri.equals(mSessionState.getCurrentUri());
+@@ -135,11 +144,13 @@ public class SessionState {
                              out.name("mCanGoBack").value(session.mCanGoBack);
                              out.name("mCanGoForward").value(session.mCanGoForward);
                              out.name("mIsLoading").value(session.mIsLoading);
@@ -355,7 +367,7 @@ index 8410b3b..cfc91e4 100644
                              out.name("mRegion").value(session.mRegion);
                              out.name("mId").value(session.mId);
                              out.name("mParentId").value(session.mParentId);
-@@ -170,7 +176,12 @@ public class SessionState {
+@@ -170,7 +181,12 @@ public class SessionState {
  
                  public T read(JsonReader in) throws IOException {
                      try {
@@ -2116,7 +2128,7 @@ index 30ae40f..09c4076 100644
      }
  }
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
-index b11c90a..533cf0c 100644
+index b11c90a..1657607 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
 @@ -27,6 +27,7 @@ import com.igalia.wolvic.browser.adapter.ComponentsAdapter;
@@ -2207,7 +2219,7 @@ index b11c90a..533cf0c 100644
 +            if (tab == null) {
 +                cleared[i] = true;
 +            } else {
-+                boolean vanish = tab.mSettings != null && tab.mSettings.isPrivateBrowsingEnabled();
++                boolean vanish = tab.cueIsVanish();
 +                switch (CueTabRules.judge(tab.mCueJustForNow, vanish, false, false, tab.mLastUse, now)) {
 +                    case CLEAR:
 +                        cleared[i] = true;
