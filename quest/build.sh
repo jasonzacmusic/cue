@@ -13,6 +13,8 @@
 #
 # Output: <work-dir>/out/Cue-quest-unsigned.apk and a .sha256 beside it.
 # CUE_AUDIT=1 makes Cue-quest-audit-unsigned.apk instead: see the audit block below.
+# CUE_TESTS=1 also tests Cue's own rules against the patched source (quest/test/run.sh) and runs
+# Wolvic's tests of what a saved tab says.
 set -euo pipefail
 
 CUE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -150,6 +152,12 @@ if [ -n "${META_HORIZON_APP_ID:-}" ]; then
   GRADLE_ARGS+=("-PMETA_HORIZON_APP_ID=${META_HORIZON_APP_ID}")
 fi
 ./gradlew "${GRADLE_ARGS[@]}"
+if [ "${CUE_TESTS:-}" = 1 ]; then
+  echo "== Tests"
+  "$CUE/quest/test/run.sh" "$PWD"
+  ./gradlew --no-daemon :app:testOculusvrArm64GeckoGenericReleaseUnitTest \
+    --tests '*SessionStateTest' --tests '*WindowsStateStoreTest'
+fi
 APK="$(find app/build/outputs/apk -name '*oculusvr*arm64*release*.apk' | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }
 mkdir -p "$WORK/out"

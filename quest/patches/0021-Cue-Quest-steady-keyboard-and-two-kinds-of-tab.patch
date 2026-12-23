@@ -1,0 +1,3709 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cue <cue@localhost>
+Date: Wed, 23 Dec 2026 11:48:30 +0530
+Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
+ for now or kept
+
+---
+ app/build.gradle                              |   2 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  43 +--
+ .../igalia/wolvic/browser/SettingsStore.java  |   4 +-
+ .../browser/components/BrowserIconsHelper.kt  |  14 +-
+ .../wolvic/browser/engine/CueTabRules.java    |  76 ++++
+ .../igalia/wolvic/browser/engine/Session.java |  12 +
+ .../wolvic/browser/engine/SessionState.java   |  15 +-
+ .../wolvic/browser/engine/SessionStore.java   |   2 +
+ .../igalia/wolvic/input/CueKeyboardDock.java  |  69 ++++
+ .../wolvic/input/MotionEventGenerator.java    |  47 ++-
+ .../wolvic/ui/adapters/TabsBarAdapter.java    |  28 +-
+ .../wolvic/ui/viewmodel/TrayViewModel.java    |   9 +-
+ .../igalia/wolvic/ui/views/CueLetterIcon.java |  75 ++++
+ .../wolvic/ui/views/CustomKeyboardView.java   |  20 +-
+ .../igalia/wolvic/ui/views/TabsBarItem.java   |  65 +++-
+ .../wolvic/ui/widgets/AbstractTabsBar.java    |  85 ++++-
+ .../wolvic/ui/widgets/HorizontalTabsBar.java  |  27 +-
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 345 ++++++++++++------
+ .../ui/widgets/NavigationBarWidget.java       |  23 +-
+ .../igalia/wolvic/ui/widgets/TabDelegate.java |   2 +
+ .../igalia/wolvic/ui/widgets/TabsWidget.java  |  10 +-
+ .../wolvic/ui/widgets/TopBarWidget.java       |  22 +-
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  |  15 +-
+ .../wolvic/ui/widgets/VerticalTabsBar.java    |  58 ++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 187 +++++++++-
+ .../ui/widgets/menus/HamburgerMenuWidget.java |  53 ++-
+ app/src/main/cpp/BrowserWorld.cpp             | 219 ++++++++---
+ app/src/main/cpp/CuePress.h                   | 154 ++++++++
+ .../main/res/drawable/ic_cue_just_for_now.xml |  11 +
+ app/src/main/res/drawable/ic_cue_keep.xml     |   8 +
+ app/src/main/res/layout/hamburger_menu.xml    |   6 +-
+ .../res/layout/navigation_bar_navigation.xml  |  47 ++-
+ app/src/main/res/layout/options_display.xml   |   1 +
+ .../main/res/layout/tabs_bar_horizontal.xml   |  58 +--
+ .../res/layout/tabs_bar_item_horizontal.xml   |  96 ++---
+ .../res/layout/tabs_bar_item_vertical.xml     |  64 ++--
+ app/src/main/res/layout/tabs_bar_vertical.xml |  82 ++---
+ app/src/main/res/values/cue_ids.xml           |   5 +
+ app/src/main/res/values/cue_tabs.xml          |  24 ++
+ app/src/main/res/values/dimen.xml             |   8 +-
+ .../browser/engine/SessionStateTest.java      |  27 ++
+ 41 files changed, 1658 insertions(+), 460 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
+ create mode 100644 app/src/main/cpp/CuePress.h
+ create mode 100644 app/src/main/res/drawable/ic_cue_just_for_now.xml
+ create mode 100644 app/src/main/res/drawable/ic_cue_keep.xml
+ create mode 100644 app/src/main/res/values/cue_ids.xml
+ create mode 100644 app/src/main/res/values/cue_tabs.xml
+
+diff --git a/app/build.gradle b/app/build.gradle
+index ceef519..fd2af62 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.7.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.8.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 2ef976b..fdc6193 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -226,7 +226,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     RootWidget mRootWidget;
+     KeyboardWidget mKeyboard;
+     NavigationBarWidget mNavigationBar;
+-    AbstractTabsBar mTabsBar;
++    AbstractTabsBar mTabsBar; // just for now, above the page
++    AbstractTabsBar mKeptBar; // kept, at its left edge
+     TrayWidget mTray;
+     WhatsNewWidget mWhatsNewWidget = null;
+     WebXRInterstitialWidget mWebXRInterstitial;
+@@ -531,18 +532,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mTray.addListeners(mWindows);
+         mTray.setAddWindowVisible(mWindows.canOpenNewWindow());
+ 
+-        // Create Tabs bar widget
+-        if (mSettings.getTabsLocation() == SettingsStore.TABS_LOCATION_HORIZONTAL) {
+-            mTabsBar = new HorizontalTabsBar(this, mWindows);
+-        } else if (mSettings.getTabsLocation() == SettingsStore.TABS_LOCATION_VERTICAL) {
+-            mTabsBar = new VerticalTabsBar(this, mWindows);
+-        } else {
+-            mTabsBar = null;
+-        }
++        // Cue: both tab bars, always, each joined to an edge of the window
++        mTabsBar = new HorizontalTabsBar(this, mWindows);
++        mKeptBar = new VerticalTabsBar(this, mWindows);
+ 
+         attachToWindow(mWindows.getFocusedWindow(), null);
+ 
+-        addWidgets(Arrays.asList(mRootWidget, mNavigationBar, mKeyboard, mTray, mTabsBar, mWebXRInterstitial));
++        addWidgets(Arrays.asList(mRootWidget, mNavigationBar, mKeyboard, mTray, mTabsBar, mKeptBar, mWebXRInterstitial));
+ 
+         // Create the platform plugin after widgets are created to be extra safe.
+         mPlatformPlugin = createPlatformPlugin(this);
+@@ -566,6 +562,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         if (mTabsBar != null) {
+             mTabsBar.attachToWindow(aWindow);
++            mKeptBar.attachToWindow(aWindow);
+         }
+         mWindows.adjustWindowOffsets();
+ 
+@@ -575,6 +572,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             updateWidget(mTray);
+             if (mTabsBar != null) {
+                 updateWidget(mTabsBar);
++                updateWidget(mKeptBar);
+             }
+         }
+     }
+@@ -582,6 +580,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void refreshTabsBar() {
+         if (mTabsBar != null) {
+             mTabsBar.refreshTabs();
++            mKeptBar.refreshTabs();
+         }
+     }
+ 
+@@ -875,30 +874,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             setLockMode(isHeadLockEnabled ? WidgetManagerDelegate.HEAD_LOCK : WidgetManagerDelegate.NO_LOCK);
+             if (!isHeadLockEnabled)
+                 recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
+-        } else if (Objects.equals(key, getString(R.string.settings_key_tabs_location))) {
+-            // remove the previous widget
+-            if (mTabsBar != null) {
+-                removeWidget(mTabsBar);
+-                mTabsBar.releaseWidget();
+-            }
+-
+-            switch (mSettings.getTabsLocation()) {
+-                case SettingsStore.TABS_LOCATION_HORIZONTAL:
+-                    mTabsBar = new HorizontalTabsBar(this, mWindows);
+-                    break;
+-                case SettingsStore.TABS_LOCATION_VERTICAL:
+-                    mTabsBar = new VerticalTabsBar(this, mWindows);
+-                    break;
+-                case SettingsStore.TABS_LOCATION_TRAY:
+-                default:
+-                    mTabsBar = null;
+-                    mWindows.adjustWindowOffsets();
+-                    return;
+-            }
+-            addWidget(mTabsBar);
+-            mTabsBar.attachToWindow(mWindows.getFocusedWindow());
+-            updateWidget(mTabsBar);
+-            mWindows.adjustWindowOffsets();
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index dfca68f..fc6888b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -486,8 +486,8 @@ public class SettingsStore {
+ 
+     @TabsLocation
+     public int getTabsLocation() {
+-        return mPrefs.getInt(
+-                mContext.getString(R.string.settings_key_tabs_location), TABS_LOCATION_DEFAULT);
++        // Cue: just-for-now tabs are always above the page and kept ones always at its left edge.
++        return TABS_LOCATION_HORIZONTAL;
+     }
+ 
+     public void setTabsLocation(@TabsLocation int tabsLocation) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt b/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt
+index 54fa415..5bc46f3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/components/BrowserIconsHelper.kt
+@@ -4,7 +4,9 @@ import android.content.Context
+ import android.widget.ImageView
+ import com.igalia.wolvic.R
+ import com.igalia.wolvic.browser.engine.EngineProvider
++import com.igalia.wolvic.ui.views.CueLetterIcon
+ import com.igalia.wolvic.utils.UrlUtils
++import kotlinx.coroutines.Job
+ import mozilla.components.browser.icons.BrowserIcons
+ import mozilla.components.browser.icons.IconRequest
+ import mozilla.components.browser.state.store.BrowserStore
+@@ -27,11 +29,21 @@ class BrowserIconsHelper(context: Context, engine: Engine, store: BrowserStore)
+         url: String,
+         size: IconRequest.Size = IconRequest.Size.DEFAULT
+     ) {
++        // Cue: a row that moved on to another tab must not receive the previous tab's logo.
++        (view.getTag(R.id.cue_icon_job) as? Job)?.cancel()
++        view.setTag(R.id.cue_icon_job, null)
+         if (UrlUtils.isAboutPage(url)) {
++            view.setTag(R.id.cue_icon_host, null)
+             view.setImageResource(aboutPageFavicon)
+         } else {
++            val host = UrlUtils.stripCommonSubdomains(UrlUtils.getHost(url)) ?: ""
++            val letter = CueLetterIcon(host)
++            // While a site's logo is looked up again, what is already shown for that site stays.
++            val sameSite = host == view.getTag(R.id.cue_icon_host)
++            val placeholder = (if (sameSite) view.drawable else null) ?: letter
++            view.setTag(R.id.cue_icon_host, host)
+             val request = IconRequest(url, size, emptyList(), null, com.igalia.wolvic.vanish.Vanish.isActive())
+-            browserIcons.loadIntoView(view, request, null, null)
++            view.setTag(R.id.cue_icon_job, browserIcons.loadIntoView(view, request, placeholder, placeholder))
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
+new file mode 100644
+index 0000000..f6985c7
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
+@@ -0,0 +1,76 @@
++package com.igalia.wolvic.browser.engine;
++
++/**
++ * Cue's two kinds of tab, as plain rules with no Android in them so they can be tested on any
++ * computer (quest/test/CueTabRulesTest.java).
++ *
++ * "Just for now": every tab you open. Cleared 24 hours after it was last used.
++ * "Kept": stays until you close it. Every tab saved by a Cue older than 0.8.0 counts as kept,
++ * because those files do not say which kind a tab is.
++ * Vanish tabs are neither: these rules never touch them and they are never saved.
++ */
++public final class CueTabRules {
++
++    public static final long CLEAR_AFTER_MS = 24L * 60 * 60 * 1000;
++
++    // A headset whose battery ran flat can start with its clock years in the past.
++    static final long CLOCK_IS_SET_AFTER = 1577836800000L; // 1 January 2020
++
++    public enum Verdict {
++        /** Leave the tab as it is. */
++        LEAVE,
++        /** Leave the tab and note that it was used now. */
++        STAMP,
++        /** Its 24 hours are over. */
++        CLEAR
++    }
++
++    private CueTabRules() {
++    }
++
++    /**
++     * @param aHeld     the tab belongs to an open window, seen or not
++     * @param aInUse    the tab is in a window on show, or is playing something
++     * @param aLastUse  when the tab was last used, 0 when that was never written down
++     */
++    public static Verdict judge(boolean aJustForNow, boolean aPrivate, boolean aHeld, boolean aInUse,
++                                long aLastUse, long aNow) {
++        if (aPrivate || !aJustForNow) {
++            return Verdict.LEAVE;
++        }
++        if (aNow < CLOCK_IS_SET_AFTER) {
++            return Verdict.LEAVE; // the clock is wrong: decide when it is right
++        }
++        if (aInUse || aLastUse < CLOCK_IS_SET_AFTER) {
++            return Verdict.STAMP; // in use, or no usable time: its 24 hours start now
++        }
++        if (aHeld || aLastUse > aNow) {
++            return Verdict.LEAVE;
++        }
++        return aNow - aLastUse >= CLEAR_AFTER_MS ? Verdict.CLEAR : Verdict.LEAVE;
++    }
++
++    /** Where each saved tab ends up once the cleared ones are gone, or -1 for a cleared one. */
++    public static int[] positionsAfterClearing(boolean[] aCleared) {
++        int[] positions = new int[aCleared.length];
++        int next = 0;
++        for (int i = 0; i < aCleared.length; i++) {
++            positions[i] = aCleared[i] ? -1 : next++;
++        }
++        return positions;
++    }
++
++    /** The letter drawn for a site that has no logo (yet). */
++    public static String letterFor(String aHost) {
++        if (aHost != null) {
++            for (int i = 0; i < aHost.length(); ) {
++                int c = aHost.codePointAt(i);
++                if (Character.isLetterOrDigit(c)) {
++                    return new String(Character.toChars(Character.toUpperCase(c)));
++                }
++                i += Character.charCount(c);
++            }
++        }
++        return "?";
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 4679b12..f547a85 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1071,6 +1071,18 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         return mState.mLastUse;
+     }
+ 
++    /** Cue: opened "just for now", as every new tab is. Vanish and add-on pages are neither kind. */
++    public boolean cueIsJustForNow() {
++        return mState.mCueJustForNow && !isPrivateMode() && !isWebExtensionSession();
++    }
++
++    public void cueSetJustForNow(boolean aJustForNow) {
++        mState.mCueJustForNow = aJustForNow && !isPrivateMode() && !isWebExtensionSession();
++        if (mState.mCueJustForNow) {
++            updateLastUse(); // its 24 hours start now
++        }
++    }
++
+     public @NonNull SessionState getSessionState() {
+         return mState;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java
+index 8410b3b..cfc91e4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionState.java
+@@ -61,6 +61,9 @@ public class SessionState {
+     @JsonAdapter(SessionState.ISessionStateAdapter.class)
+     public WSessionState mSessionState;
+     public long mLastUse;
++    // Cue: "just for now" (cleared 24 hours after its last use) or, when false, kept until closed.
++    // Files saved before 0.8.0 have no such field, so every tab in them comes back as kept.
++    public boolean mCueJustForNow = false;
+     public String mRegion;
+     public String mId = UUID.randomUUID().toString();
+     public String mParentId; // Parent session stack Id.
+@@ -74,6 +77,7 @@ public class SessionState {
+         result.mSettings = mSettings;
+         result.mSessionState = mSessionState;
+         result.mLastUse = mLastUse;
++        result.mCueJustForNow = mCueJustForNow;
+         result.mRegion = mRegion;
+         result.mId = mId;
+         result.mParentId = mParentId;
+@@ -135,11 +139,13 @@ public class SessionState {
+                             out.name("mCanGoBack").value(session.mCanGoBack);
+                             out.name("mCanGoForward").value(session.mCanGoForward);
+                             out.name("mIsLoading").value(session.mIsLoading);
+-                            out.name("mIsInputActive").value(session.mIsInputActive);
++                            // Never "a text field is open": no field is, after a restart.
++                            out.name("mIsInputActive").value(false);
+                             out.name("mUri").value(session.mUri);
+                             out.name("mPreviousUri").value(session.mPreviousUri);
+                             out.name("mTitle").value(session.mTitle);
+                             out.name("mLastUse").value(session.mLastUse);
++                            out.name("mCueJustForNow").value(session.mCueJustForNow);
+                             out.name("mRegion").value(session.mRegion);
+                             out.name("mId").value(session.mId);
+                             out.name("mParentId").value(session.mParentId);
+@@ -170,7 +176,12 @@ public class SessionState {
+ 
+                 public T read(JsonReader in) throws IOException {
+                     try {
+-                        return delegate.read(in);
++                        T value = delegate.read(in);
++                        if (value instanceof SessionState) {
++                            // Older files say so, and the keyboard would then open for no field at all.
++                            ((SessionState) value).mIsInputActive = false;
++                        }
++                        return value;
+                     } catch (Exception e) {
+                         in.skipValue();
+                         return null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 475b6f4..2940d70 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -269,6 +269,7 @@ public class SessionStore implements
+     @NonNull
+     Session createSession(@NonNull SessionSettings aSettings, @Session.SessionOpenModeFlags int aOpenMode) {
+         Session session = Session.createSession(mContext, mRuntime, aSettings, aOpenMode, this);
++        session.cueSetJustForNow(true);
+         return addSession(session);
+     }
+ 
+@@ -284,6 +285,7 @@ public class SessionStore implements
+         state.mUri = aUri;
+         state.mSettings = new SessionSettings(new SessionSettings.Builder().withDefaultSettings(mContext).withPrivateBrowsing(aPrivateMode));
+         Session session = Session.createSuspendedSession(mContext, mRuntime, state, this);
++        session.cueSetJustForNow(true);
+         return addSession(session);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java b/app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
+new file mode 100644
+index 0000000..80dfb81
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.input;
++
++/**
++ * Where Cue's keyboard sits when it belongs to a window: in front of the window and lower, so that
++ * neither the page nor the bar under the window (where the address is typed) is behind it.
++ * Metres and radians. No Android here: tested by quest/test/CueKeyboardDockTest.java in the Cue
++ * repository.
++ */
++public final class CueKeyboardDock {
++    /** Height of the eyes in the scene, kAverageHeight in OpenXRHelpers.h. */
++    public static final float EYE = 1.7f;
++    /** From the window's lower edge to the bottom of the bar under it. */
++    public static final float BAR_BELOW_WINDOW = 0.68f;
++    /** Width of the English keyboard at NEAREST_TOP, about 52 degrees. */
++    static final float WIDTH = 2.8f;
++    static final float NEAREST_TOP = 2.9f;
++    static final double TILT = Math.toRadians(40);
++    static final double GAP = Math.toRadians(2);
++    static final double HIGHEST = Math.toRadians(24);
++    static final double LOWEST = Math.toRadians(50);
++
++    /** Offset of the keyboard's lower edge from the window's lower edge, in the window's own frame. */
++    public float y;
++    public float z;
++    public float rotation;
++    public float worldWidth;
++
++    private CueKeyboardDock() {}
++
++    /**
++     * @param windowBottom height of the window's lower edge in the scene
++     * @param distance     from the eyes to the window, horizontally
++     * @param windowTilt   how far the window leans over the viewer (0, or 36 degrees lying down)
++     * @param widthRatio   this layout's width against the English one
++     * @param aspect       the keyboard's height divided by its width
++     * @param size         1 is the normal size
++     */
++    public static CueKeyboardDock place(float windowBottom, float distance, double windowTilt,
++                                        float widthRatio, float aspect, float size) {
++        final double cos = Math.cos(windowTilt);
++        final double sin = Math.sin(windowTilt);
++        // The lowest thing that has to stay visible.
++        final double barY = windowBottom - BAR_BELOW_WINDOW * cos;
++        final double barDistance = Math.max(0.5, distance + BAR_BELOW_WINDOW * sin);
++        final double below = Math.max(HIGHEST, Math.min(LOWEST, Math.atan2(EYE - barY, barDistance) + GAP));
++
++        // The keyboard hangs down from that line of sight, leaning back like a music stand.
++        final double topDistance = Math.min(NEAREST_TOP, 0.7 * distance);
++        final double topY = EYE - topDistance * Math.tan(below);
++        final double width = WIDTH * size * topDistance / NEAREST_TOP;
++        final double height = width * widthRatio * aspect;
++        final double bottomY = topY - height * Math.cos(TILT);
++        final double bottomDistance = topDistance - height * Math.sin(TILT);
++
++        // From the scene into the frame of the (possibly tilted) window.
++        final double up = bottomY - windowBottom;
++        final double nearer = distance - bottomDistance;
++        final CueKeyboardDock dock = new CueKeyboardDock();
++        dock.y = (float) (up * cos + nearer * sin);
++        dock.z = (float) (-up * sin + nearer * cos);
++        dock.rotation = (float) (-TILT - windowTilt);
++        dock.worldWidth = (float) (width * widthRatio);
++        return dock;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/input/MotionEventGenerator.java b/app/src/common/shared/com/igalia/wolvic/input/MotionEventGenerator.java
+index aeb78fc..51b8479 100644
+--- a/app/src/common/shared/com/igalia/wolvic/input/MotionEventGenerator.java
++++ b/app/src/common/shared/com/igalia/wolvic/input/MotionEventGenerator.java
+@@ -105,7 +105,10 @@ public class MotionEventGenerator {
+         }
+         if (!aPressed && (device.mPreviousWidget != null) && (device.mPreviousWidget != aWidget)) {
+             if (device.mWasPressed) {
+-                generateEvent(device.mPreviousWidget, device, aFocused, MotionEvent.ACTION_CANCEL, false);
++                // mTouchStartWidget is null when this press was already finished by the other hand.
++                if (device.mTouchStartWidget != null) {
++                    generateEvent(device.mPreviousWidget, device, aFocused, MotionEvent.ACTION_CANCEL, false);
++                }
+                 device.mTouchStartWidget = null;
+                 device.mWasPressed = false;
+             }
+@@ -126,26 +129,39 @@ public class MotionEventGenerator {
+         if (aPressed && !device.mWasPressed) {
+             device.mDownTime = SystemClock.uptimeMillis();
+             device.mWasPressed = true;
++            // Two hands typing: a key is often pressed before the other hand has let go of the last
++            // one. Android views follow one touch at a time, so finish the first key now.
++            if (aWidget.supportsMultipleInputDevices()) {
++                finishOtherPress(aWidget, device, aFocused);
++            }
+             if (!isOtherDeviceDown(device.mDevice)) {
+                 generateEvent(aWidget, device, aFocused, MotionEvent.ACTION_HOVER_EXIT, true);
+                 generateEvent(aWidget, device, aFocused, MotionEvent.ACTION_DOWN, false);
+                 device.mHoverStartWidget = null;
+             }
+             for (int i=0; i<devices.size(); i++) {
+-                if (devices.get(i) != null && devices.get(i) != device && devices.get(i).mHoverStartWidget != null) {
+-                    generateEvent(devices.get(i).mHoverStartWidget, devices.get(i), aFocused, MotionEvent.ACTION_HOVER_EXIT, true);
++                final Device other = devices.valueAt(i);
++                if (other != device && other.mHoverStartWidget != null) {
++                    generateEvent(other.mHoverStartWidget, other, aFocused, MotionEvent.ACTION_HOVER_EXIT, true);
+                 }
+             }
+             device.mTouchStartWidget = aWidget;
+         } else if (!aPressed && device.mWasPressed) {
+             device.mWasPressed = false;
+-            if (!isOtherDeviceDown(device.mDevice)) {
++            if (device.mTouchStartWidget == null) {
++                generateEvent(aWidget, device, aFocused, MotionEvent.ACTION_HOVER_ENTER, true);
++                device.mHoverStartWidget = aWidget;
++            } else if (!isOtherDeviceDown(device.mDevice)) {
+                 generateEvent(device.mTouchStartWidget, device, aFocused, MotionEvent.ACTION_UP, false);
+                 generateEvent(aWidget, device, aFocused, MotionEvent.ACTION_HOVER_ENTER, true);
+                 widgetManager.triggerHapticFeedback(aDevice);
+                 device.mHoverStartWidget = aWidget;
+             }
+             device.mTouchStartWidget = null;
++        } else if (aPressed && device.mTouchStartWidget == null) {
++            // This press was finished by the other hand; nothing more until it is let go.
++            device.mPreviousWidget = aWidget;
++            return;
+         } else if (moving && aPressed) {
+             generateEvent(aWidget, device, aFocused, MotionEvent.ACTION_MOVE, false);
+         } else if (moving) {
+@@ -157,6 +173,19 @@ public class MotionEventGenerator {
+         device.mPreviousWidget = aWidget;
+     }
+ 
++    /**
++     * Lets go of whatever another hand is holding on the same widget, so that it counts now.
++     */
++    private static void finishOtherPress(Widget aWidget, Device aDevice, boolean aFocused) {
++        for (int i=0; i<devices.size(); i++) {
++            final Device other = devices.valueAt(i);
++            if (other != aDevice && other.mTouchStartWidget == aWidget) {
++                generateEvent(aWidget, other, aFocused, MotionEvent.ACTION_UP, false);
++                other.mTouchStartWidget = null;
++            }
++        }
++    }
++
+     /**
+      * Checks if any other device has an ongoing touch down event.
+      * Android throw away all previous state when starting a new touch gesture
+@@ -167,16 +196,14 @@ public class MotionEventGenerator {
+      * @return true if any other device has a button down, false otherwise
+      */
+     private static boolean isOtherDeviceDown(int deviceId) {
+-        boolean result = false;
+         for (int i=0; i<devices.size(); i++) {
+-            if (i != deviceId) {
+-                if (devices.get(i) != null) {
+-                    result |= devices.get(i).mTouchStartWidget != null;
+-                }
++            // Compare the device's own id: its place in the list is not the same number.
++            if (devices.keyAt(i) != deviceId && devices.valueAt(i).mTouchStartWidget != null) {
++                return true;
+             }
+         }
+ 
+-        return result;
++        return false;
+     }
+ 
+     public static void dispatchScroll(Widget aWidget, int aDevice, boolean aFocused, float aX, float aY) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java
+index 97dfa99..da28fb1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java
+@@ -14,7 +14,9 @@ import com.igalia.wolvic.ui.widgets.TabDelegate;
+ 
+ import java.util.ArrayList;
+ import java.util.Collections;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ public class TabsBarAdapter extends RecyclerView.Adapter<TabsBarAdapter.ViewHolder> {
+ 
+@@ -23,6 +25,8 @@ public class TabsBarAdapter extends RecyclerView.Adapter<TabsBarAdapter.ViewHold
+     private final TabDelegate mTabDelegate;
+     private final Orientation mOrientation;
+     private final List<Session> mTabs = new ArrayList<>();
++    private final List<String> mShown = new ArrayList<>();
++    private final Map<String, Long> mRowIds = new HashMap<>();
+ 
+     static class ViewHolder extends RecyclerView.ViewHolder {
+         TabsBarItem mTabBarItem;
+@@ -36,20 +40,35 @@ public class TabsBarAdapter extends RecyclerView.Adapter<TabsBarAdapter.ViewHold
+     public TabsBarAdapter(@NonNull TabDelegate tabDelegate, Orientation orientation) {
+         mTabDelegate = tabDelegate;
+         mOrientation = orientation;
++        setHasStableIds(true);
+     }
+ 
+     @Override
+     public long getItemId(int position) {
+-        return (position == 0) ? 0 : mTabs.get(position - 1).getId().hashCode();
++        return mRowIds.computeIfAbsent(mTabs.get(position).getId(), id -> (long) mRowIds.size());
+     }
+ 
+-    public void updateTabs(List<Session> aTabs) {
++    /**
++     * Redraws only when something on show changed, so rows do not blink or move under the pointer.
++     * @param aLooks one entry per tab: everything about its row that the tab itself does not announce
++     */
++    public void updateTabs(List<Session> aTabs, List<String> aLooks) {
++        if (mShown.equals(aLooks)) {
++            return;
++        }
+         mTabs.clear();
+         mTabs.addAll(aTabs);
++        mShown.clear();
++        mShown.addAll(aLooks);
+ 
+         notifyDataSetChanged();
+     }
+ 
++    @Override
++    public void onViewRecycled(@NonNull ViewHolder holder) {
++        holder.mTabBarItem.attachToSession(null);
++    }
++
+     @NonNull
+     @Override
+     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+@@ -86,5 +105,10 @@ public class TabsBarAdapter extends RecyclerView.Adapter<TabsBarAdapter.ViewHold
+         public void onClose(TabsBarItem item) {
+             mTabDelegate.onTabsClose(Collections.singletonList(item.getSession()));
+         }
++
++        @Override
++        public void onKeep(TabsBarItem item) {
++            mTabDelegate.onTabKeep(item.getSession(), item.getSession().cueIsJustForNow());
++        }
+     };
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+index 21f932e..3c0023b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+@@ -17,6 +17,7 @@ public class TrayViewModel extends AndroidViewModel {
+     private MutableLiveData<ObservableBoolean> isMaxWindows;
+     private MutableLiveData<ObservableBoolean> shouldBeVisible;
+     private MutableLiveData<ObservableBoolean> isKeyboardVisible;
++    private MutableLiveData<ObservableBoolean> cueWanted; // Cue: hidden until the menu asks for it
+     private MutableLiveData<ObservableInt> downloadsNumber;
+     private MediatorLiveData<ObservableBoolean> isVisible;
+     private MutableLiveData<ObservableBoolean> isTabsWidgetVisible;
+@@ -38,10 +39,12 @@ public class TrayViewModel extends AndroidViewModel {
+         isMaxWindows = new MutableLiveData<>(new ObservableBoolean(true));
+         shouldBeVisible = new MutableLiveData<>(new ObservableBoolean(true));
+         isKeyboardVisible = new MutableLiveData<>(new ObservableBoolean(false));
++        cueWanted = new MutableLiveData<>(new ObservableBoolean(false));
+         downloadsNumber = new MutableLiveData<>(new ObservableInt(0));
+         isVisible = new MediatorLiveData<>();
+         isVisible.addSource(shouldBeVisible, mIsVisibleObserver);
+         isVisible.addSource(isKeyboardVisible, mIsVisibleObserver);
++        isVisible.addSource(cueWanted, mIsVisibleObserver);
+         isVisible.setValue(new ObservableBoolean(false));
+         isTabsWidgetVisible = new MutableLiveData<>(new ObservableBoolean(false));
+         time = new MutableLiveData<>();
+@@ -60,7 +63,7 @@ public class TrayViewModel extends AndroidViewModel {
+     Observer<ObservableBoolean> mIsVisibleObserver = new Observer<ObservableBoolean>() {
+         @Override
+         public void onChanged(ObservableBoolean observableBoolean) {
+-            boolean shouldShow = shouldBeVisible.getValue().get() && !isKeyboardVisible.getValue().get();
++            boolean shouldShow = cueWanted.getValue().get() && shouldBeVisible.getValue().get() && !isKeyboardVisible.getValue().get();
+             if (shouldShow != isVisible.getValue().get()) {
+                 isVisible.setValue(new ObservableBoolean(shouldShow));
+             }
+@@ -98,6 +101,10 @@ public class TrayViewModel extends AndroidViewModel {
+         this.shouldBeVisible.setValue(new ObservableBoolean(shouldBeVisible));
+     }
+ 
++    public void setCueWanted(boolean wanted) {
++        this.cueWanted.setValue(new ObservableBoolean(wanted));
++    }
++
+     public void setIsKeyboardVisible(boolean isVisible) {
+         this.isKeyboardVisible.setValue(new ObservableBoolean(isVisible));
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
+new file mode 100644
+index 0000000..f3a1f0a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
+@@ -0,0 +1,75 @@
++package com.igalia.wolvic.ui.views;
++
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.ColorFilter;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.RectF;
++import android.graphics.Typeface;
++import android.graphics.drawable.Drawable;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.browser.engine.CueTabRules;
++
++/** Cue: the first letter of a site's name on a plain tile, shown until (or instead of) its logo. */
++public class CueLetterIcon extends Drawable {
++
++    private static final int[] TILES = {
++            0xFF2563EB, 0xFF0F766E, 0xFFB45309, 0xFFBE123C, 0xFF7C3AED, 0xFF047857, 0xFF475569, 0xFFA21CAF
++    };
++
++    private final String mLetter;
++    private final Paint mTile = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mText = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF mRect = new RectF();
++
++    public CueLetterIcon(@Nullable String aHost) {
++        mLetter = CueTabRules.letterFor(aHost);
++        mTile.setColor(TILES[Math.floorMod(aHost == null ? 0 : aHost.hashCode(), TILES.length)]);
++        mText.setColor(Color.WHITE);
++        mText.setTextAlign(Paint.Align.CENTER);
++        mText.setTypeface(Typeface.DEFAULT_BOLD);
++    }
++
++    @Override
++    public void draw(@NonNull Canvas canvas) {
++        mRect.set(getBounds());
++        float size = Math.min(mRect.width(), mRect.height());
++        canvas.drawRoundRect(mRect, size * 0.2f, size * 0.2f, mTile);
++        mText.setTextSize(size * 0.62f);
++        float baseline = mRect.centerY() - (mText.ascent() + mText.descent()) / 2f;
++        canvas.drawText(mLetter, mRect.centerX(), baseline, mText);
++    }
++
++    @Override
++    public int getIntrinsicWidth() {
++        return 64;
++    }
++
++    @Override
++    public int getIntrinsicHeight() {
++        return 64;
++    }
++
++    @Override
++    public void setAlpha(int alpha) {
++        mTile.setAlpha(alpha);
++        mText.setAlpha(alpha);
++        invalidateSelf();
++    }
++
++    @Override
++    public void setColorFilter(@Nullable ColorFilter colorFilter) {
++        mTile.setColorFilter(colorFilter);
++        mText.setColorFilter(colorFilter);
++        invalidateSelf();
++    }
++
++    @Override
++    public int getOpacity() {
++        return PixelFormat.TRANSLUCENT;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java
+index e6169fe..417dbfc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java
+@@ -40,7 +40,6 @@ import android.view.Gravity;
+ import android.view.LayoutInflater;
+ import android.view.MotionEvent;
+ import android.view.View;
+-import android.view.ViewConfiguration;
+ import android.view.ViewGroup.LayoutParams;
+ import android.view.accessibility.AccessibilityEvent;
+ import android.widget.PopupWindow;
+@@ -248,9 +247,11 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+     private Drawable mKeyCapEndBackground = null;
+     private Drawable mKeySingleBackground = null;
+ 
+-    private static final int REPEAT_INTERVAL = 50; // ~20 keys per second
+-    private static final int REPEAT_START_DELAY = 400;
+-    private static final int LONGPRESS_TIMEOUT = ViewConfiguration.getLongPressTimeout();
++    private static final int REPEAT_INTERVAL = 80; // ~12 keys per second: 20 cannot be stopped in time in a headset
++    private static final int REPEAT_START_DELAY = 600;
++    // Android's 400 ms is for a finger on glass. A pinch or a finger in the air often holds a key that
++    // long, and a long press opens the accents instead of typing the letter.
++    private static final int LONGPRESS_TIMEOUT = 850;
+ 
+     private static int MAX_NEARBY_KEYS = 12;
+     private int[] mDistances = new int[MAX_NEARBY_KEYS];
+@@ -1340,7 +1341,14 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+         mPossiblePoly = possiblePoly;
+ 
+         if (keyIndex != NOT_A_KEY && !((CustomKeyboard)mKeyboard).isKeyEnabled(keyIndex)) {
+-            return true;
++            if (action == MotionEvent.ACTION_DOWN) {
++                mAbortKey = true; // This press types nothing, wherever it ends.
++                return true;
++            }
++            // A press that began on another key still has to end, or backspace keeps repeating.
++            if (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL) {
++                return true;
++            }
+         }
+ 
+         // Track the last few movements to look for spurious swipes.
+@@ -1368,6 +1376,7 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+         switch (action) {
+             case MotionEvent.ACTION_DOWN:
+                 mAbortKey = false;
++                mRepeatKeyIndex = NOT_A_KEY; // left set by an aborted backspace, it swallowed the next letter
+                 mStartX = touchX;
+                 mStartY = touchY;
+                 mLastCodeX = touchX;
+@@ -1467,6 +1476,7 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+                 mAbortKey = true;
+                 showPreview(NOT_A_KEY);
+                 invalidateKey(mCurrentKey);
++                mRepeatKeyIndex = NOT_A_KEY;
+                 break;
+         }
+         mLastX = touchX;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+index 7fead7f..9e79fb6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+@@ -14,6 +14,7 @@ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.lifecycle.ViewModel;
+ 
++import com.google.android.material.button.MaterialButton;
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.browser.SessionChangeListener;
+ import com.igalia.wolvic.browser.api.WSession;
+@@ -37,6 +38,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+     protected TextView mSubtitle;
+     protected TextView mTitle;
+     protected Button mCloseButton;
++    protected MaterialButton mKeepButton;
+     protected Delegate mDelegate;
+     protected Session mSession;
+     protected ViewModel mViewModel;
+@@ -45,6 +47,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+         void onClick(TabsBarItem aSender);
+ 
+         void onClose(TabsBarItem aSender);
++
++        /** Cue: moves the tab between "just for now" and "kept". */
++        void onKeep(TabsBarItem aSender);
+     }
+ 
+     public TabsBarItem(Context context) {
+@@ -73,6 +78,14 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+             }
+         });
+ 
++        mKeepButton = findViewById(R.id.tab_keep_button);
++        mKeepButton.setOnClickListener(v -> {
++            v.requestFocusFromTouch();
++            if (mDelegate != null && mSession != null) {
++                mDelegate.onKeep(this);
++            }
++        });
++
+         mFavicon = findViewById(R.id.tab_favicon);
+         mTitle = findViewById(R.id.tab_title);
+         mSubtitle = findViewById(R.id.tab_subtitle);
+@@ -107,19 +120,12 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+             mTitle.setText(getWindowPrefixedTitle(uri, title));
+             mSubtitle.setText(UrlUtils.isAboutPage(uri) ? "" : UrlUtils.stripProtocol(uri));
+ 
+-            SessionStore.get().getBrowserIcons().loadIntoView(
+-                    mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
+-
+-            if (getContext() instanceof WidgetManagerDelegate) {
+-                WidgetManagerDelegate widgetManager = (WidgetManagerDelegate) getContext();
+-                WindowWidget focusedWindow = widgetManager.getFocusedWindow();
+-                if (focusedWindow != null && focusedWindow.getSession() != null) {
+-                    setActive(mSession.isActive() && Objects.equals(mSession.getId(), focusedWindow.getSession().getId()));
+-                }
+-            } else {
+-                setActive(mSession.isActive());
+-            }
++            loadLogo();
++            // A Vanish tab is never kept, so it offers no such thing.
++            mKeepButton.setVisibility(mSession.isPrivateMode() ? GONE : VISIBLE);
++            refreshActive();
+         } else {
++            removeCallbacks(mLoadLogo);
+             // Null session
+             mTitle.setText(null);
+             mSubtitle.setText(null);
+@@ -127,6 +133,26 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+         }
+     }
+ 
++    /** Only the tab in the focused window is the active one, whichever windows are open. */
++    public void refreshActive() {
++        if (mSession == null) return;
++        boolean active = mSession.isActive();
++        if (getContext() instanceof WidgetManagerDelegate) {
++            WindowWidget focused = ((WidgetManagerDelegate) getContext()).getFocusedWindow();
++            active = focused != null && focused.getSession() != null
++                    && Objects.equals(mSession.getId(), focused.getSession().getId());
++        }
++        setActive(active);
++    }
++
++    private final Runnable mLoadLogo = this::loadLogo;
++
++    private void loadLogo() {
++        if (mSession == null) return;
++        SessionStore.get().getBrowserIcons().loadIntoView(
++                mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
++    }
++
+     public Session getSession() {
+         return mSession;
+     }
+@@ -141,6 +167,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+             return;
+         }
+         mTitle.setText(getWindowPrefixedTitle(mSession.getCurrentUri(), title));
++        // A page names its logo while it loads, after the address is known: look again once it has.
++        removeCallbacks(mLoadLogo);
++        postDelayed(mLoadLogo, 1500);
+     }
+ 
+     @Override
+@@ -156,8 +185,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+         } else {
+             mSubtitle.setText(UrlUtils.stripProtocol(url));
+         }
+-        SessionStore.get().getBrowserIcons().loadIntoView(
+-                mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
++        loadLogo();
+     }
+ 
+     private String getWindowPrefixedTitle(String url, String title) {
+@@ -184,15 +212,14 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+ 
+     @Override
+     public void onSessionStateChanged(Session aSession, boolean aActive) {
+-        // TODO this should only apply to the session in the focused window
+         if (Objects.equals(mSession, aSession)) {
+-            setActive(aActive);
++            refreshActive();
+         }
+     }
+ 
+     @Override
+     public void onCloseRequest(@NonNull WSession aSession) {
+-        if (mSession.getWSession() == aSession) {
++        if (mSession != null && mDelegate != null && mSession.getWSession() == aSession) {
+             mDelegate.onClose(this);
+         }
+     }
+@@ -202,5 +229,9 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+         if (mTitle != null) {
+             mTitle.setTypeface(null, isActive ? Typeface.BOLD : Typeface.NORMAL);
+         }
++        // The strip spells it out on the tab in use; the others carry the pin alone.
++        if (mKeepButton != null && mSession != null && mSession.cueIsJustForNow()) {
++            mKeepButton.setText(isActive ? getContext().getString(R.string.cue_keep) : "");
++        }
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
+index ac8bd0f..7e8223c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
+@@ -1,6 +1,8 @@
+ package com.igalia.wolvic.ui.widgets;
+ 
+ import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+@@ -24,11 +26,13 @@ import mozilla.components.concept.sync.AuthType;
+ import mozilla.components.concept.sync.OAuthAccount;
+ import mozilla.components.concept.sync.Profile;
+ 
++import java.util.ArrayList;
++import java.util.List;
++
+ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeListener, WidgetManagerDelegate.UpdateListener, AccountObserver {
+ 
+     protected final String LOGTAG = SystemUtils.createLogtag(this.getClass());
+ 
+-    protected boolean mPrivateMode;
+     protected WindowWidget mAttachedWindow;
+     protected WindowViewModel mWindowViewModel;
+     protected MutableLiveData<Boolean> mSyncAccountEnabled = new MutableLiveData<>(false);
+@@ -52,7 +56,6 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+         detachFromWindow();
+         mAttachedWindow = window;
+ 
+-        mPrivateMode = mAttachedWindow.getSession() != null && mAttachedWindow.getSession().isPrivateMode();
+         mWidgetManager.addUpdateListener(this);
+         mWindowViewModel = new ViewModelProvider(
+                 (VRBrowserActivity) getContext(),
+@@ -64,11 +67,12 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+         mSyncAccountEnabled.postValue(mAccounts.isSignedIn());
+ 
+         updateWidgetPlacement();
+-        refreshTabs();
++        showTabs();
+     }
+ 
+     @Override
+     public void detachFromWindow() {
++        mWidgetManager.removeUpdateListener(this);
+         if (mWindowViewModel != null) {
+             mWindowViewModel.getIsTabsBarVisible().removeObserver(mIsTabsBarVisibleObserver);
+             mWindowViewModel = null;
+@@ -77,19 +81,35 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+         mAttachedWindow = null;
+     }
+ 
+-    Observer<? super ObservableBoolean> mIsTabsBarVisibleObserver = isTabsVisible -> {
+-        if (isTabsVisible.get()) {
+-            show(CLEAR_FOCUS);
+-        } else {
+-            hide(KEEP_WIDGET);
++    Observer<? super ObservableBoolean> mIsTabsBarVisibleObserver = isTabsVisible -> updateBar(true);
++
++    /** False while the bar has nothing to show; it then stays out of the way. */
++    protected boolean isNeeded() {
++        return true;
++    }
++
++    /** Puts the bar where its window is now, and tells the renderer only if something changed. */
++    private void updateBar(boolean aForce) {
++        if (mAttachedWindow == null || mWindowViewModel == null) {
++            return;
+         }
+-    };
++        WidgetPlacement before = mWidgetPlacement.clone();
++        updateWidgetPlacement();
++        ObservableBoolean wanted = mWindowViewModel.getIsTabsBarVisible().getValue();
++        mWidgetPlacement.visible = wanted != null && wanted.get() && isNeeded();
++        if (aForce || before.visible != mWidgetPlacement.visible
++                || before.parentHandle != mWidgetPlacement.parentHandle
++                || before.width != mWidgetPlacement.width
++                || before.height != mWidgetPlacement.height
++                || before.worldWidth != mWidgetPlacement.worldWidth
++                || before.cylinder != mWidgetPlacement.cylinder) {
++            mWidgetManager.updateWidget(this);
++        }
++    }
+ 
+     @Override
+     public void show(@ShowFlags int aShowFlags) {
+-        updateWidgetPlacement();
+-        mWidgetPlacement.visible = true;
+-        mWidgetManager.updateWidget(this);
++        updateBar(true);
+     }
+ 
+     @Override
+@@ -106,6 +126,7 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+         if (mWindowViewModel != null) {
+             mWindowViewModel.getIsTabsBarVisible().removeObserver(mIsTabsBarVisibleObserver);
+         }
++        mHandler.removeCallbacks(mShowTabs);
+         SessionStore.get().removeSessionChangeListener(this);
+         super.releaseWidget();
+     }
+@@ -114,12 +135,46 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+     @Override
+     public void onWidgetUpdate(Widget aWidget) {
+         if (aWidget == mAttachedWindow && !mAttachedWindow.isResizing()) {
+-            updateWidgetPlacement();
++            updateBar(false);
+         }
+     }
+ 
+-    // TODO Use more fine-grained updates.
+-    public abstract void refreshTabs();
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final Runnable mShowTabs = this::showTabs;
++
++    /** Opening or closing one tab announces itself many times over: one redraw answers them all. */
++    public final void refreshTabs() {
++        mHandler.removeCallbacks(mShowTabs);
++        mHandler.post(mShowTabs);
++    }
++
++    private void showTabs() {
++        if (mAttachedWindow == null || !(getContext() instanceof VRBrowserActivity)) {
++            return;
++        }
++        Windows windows = ((VRBrowserActivity) getContext()).getWindows();
++        if (windows == null) {
++            return;
++        }
++        WindowWidget focused = windows.getFocusedWindow();
++        Session current = focused == null ? null : focused.getSession();
++        List<Session> tabs = windows.cueTabs(showsKeptTabs());
++        List<String> looks = new ArrayList<>();
++        int active = -1;
++        for (Session tab : tabs) {
++            if (tab == current) active = looks.size();
++            String slot = windows.getWindowsCount() > 1 ? windows.getWindowSlotBadgeForSession(tab) : null;
++            looks.add(tab.getId() + "|" + (tab == current) + "|" + slot + "|" + tab.cueIsJustForNow());
++        }
++        onTabsReady(tabs, looks, active);
++        updateBar(false);
++    }
++
++    /** The kept tabs, or the just-for-now ones. */
++    protected abstract boolean showsKeptTabs();
++
++    /** @param aActive the row of the tab in use, or -1 when it is in the other bar */
++    protected abstract void onTabsReady(List<Session> aTabs, List<String> aLooks, int aActive);
+ 
+     // SessionChangeListener
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
+index ff6e5d4..b8b4737 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
+@@ -3,7 +3,6 @@ package com.igalia.wolvic.ui.widgets;
+ import android.content.Context;
+ import android.view.LayoutInflater;
+ 
+-import androidx.annotation.NonNull;
+ import androidx.databinding.DataBindingUtil;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+@@ -11,16 +10,20 @@ import androidx.recyclerview.widget.RecyclerView;
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.browser.SettingsStore;
+-import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.databinding.TabsBarHorizontalBinding;
+ import com.igalia.wolvic.ui.adapters.TabsBarAdapter;
+ 
++import java.util.List;
++
++/** Cue: the strip above the page, holding the just-for-now tabs (and in Vanish, all of its tabs). */
+ public class HorizontalTabsBar extends AbstractTabsBar {
+ 
+     private TabsBarHorizontalBinding mBinding;
+     protected LinearLayoutManager mLayoutManager;
+     protected TabsBarAdapter mAdapter;
+     protected final TabDelegate mTabDelegate;
++    private String mActiveTab;
+ 
+     public HorizontalTabsBar(Context aContext, TabDelegate aDelegate) {
+         super(aContext);
+@@ -35,9 +38,6 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         mBinding = DataBindingUtil.inflate(inflater, R.layout.tabs_bar_horizontal, this, true);
+         mBinding.setLifecycleOwner((VRBrowserActivity) getContext());
+         mBinding.setSyncAccountEnabled(mSyncAccountEnabled);
+-        mBinding.setViewModel(mWindowViewModel);
+-
+-        mBinding.addTab.setOnClickListener(v -> mTabDelegate.onTabAdd());
+ 
+         mBinding.syncTabs.setOnClickListener(v -> mTabDelegate.onTabSync());
+ 
+@@ -46,6 +46,7 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         mBinding.tabsRecyclerView.setLayoutManager(mLayoutManager);
+         mAdapter = new TabsBarAdapter(mTabDelegate, TabsBarAdapter.Orientation.HORIZONTAL);
+         mBinding.tabsRecyclerView.setAdapter(mAdapter);
++        mBinding.tabsRecyclerView.setItemAnimator(null);
+     }
+ 
+     @Override
+@@ -72,13 +73,19 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         }
+     }
+ 
+-    public void refreshTabs() {
+-        mAdapter.updateTabs(SessionStore.get().getSessions(mPrivateMode));
++    @Override
++    protected boolean showsKeptTabs() {
++        return false;
+     }
+ 
+     @Override
+-    public void attachToWindow(@NonNull WindowWidget window) {
+-        super.attachToWindow(window);
+-        mBinding.setViewModel(mWindowViewModel);
++    protected void onTabsReady(List<Session> aTabs, List<String> aLooks, int aActive) {
++        mAdapter.updateTabs(aTabs, aLooks);
++        mBinding.tabsEmpty.setVisibility(aTabs.isEmpty() ? VISIBLE : GONE);
++        String active = aActive < 0 ? null : aTabs.get(aActive).getId();
++        if (active != null && !active.equals(mActiveTab)) {
++            mBinding.tabsRecyclerView.scrollToPosition(aActive);
++        }
++        mActiveTab = active;
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 1e1205e..c942bcc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -50,6 +50,7 @@ import com.igalia.wolvic.audio.AudioEngine;
+ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.input.CueKeyboardDock;
+ import com.igalia.wolvic.input.CustomKeyboard;
+ import com.igalia.wolvic.input.Keyboard;
+ import com.igalia.wolvic.speech.SpeechRecognizer;
+@@ -123,10 +124,19 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private ViewGroup mKeyboardMoveBar;
+     private ImageButton mKeyboardVoiceButton;
+     private HorizontalScrollView mCueQuickTypeScroll;
+-    // Cue touch keyboard: near the hands, pressed with a fingertip, size and place remembered.
++    // Where the keyboard is. Normally it belongs to the window you type in: below and in front of it,
++    // fixed, worked by ray and pinch or by a controller. "Finger typing" (mCueNear) brings it within
++    // arm's reach instead, where a fingertip can press it too. Size and place are remembered.
+     private static final String CUE_KB_PREFS = "cue_touch_keyboard";
++    // 8: 0.8.0 made the window the normal place. Earlier versions always saved "near".
++    private static final int CUE_KB_PREFS_VERSION = 8;
++    // Moving from one field to the next closes and opens the keyboard within a few milliseconds.
++    private static final int CUE_HIDE_DELAY = 250;
+     private static final float CUE_KB_BASE_WIDTH = 0.60f; // metres, at size 1.0
+-    private boolean mCueNear = true;
++    private boolean mCueNear = false;
++    private float mCueDockSize = 1.0f;
++    // Where it was dragged to, relative to its normal place under the window. Placement units.
++    private float mCueDockX, mCueDockY, mCueDockZ, mCueDockTilt;
+     private float mCueSize = 1.15f;
+     private float mCueOffsetX;
+     private float mCueLarge = 1.15f;
+@@ -135,10 +145,12 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private float mCueDistance = 0.42f; // metres in front of the eyes
+     private float mCueTilt = -38.0f;  // degrees; more negative = flatter, like a desk
+     private boolean mCueAdjusting = false;
+-    private boolean mCueFollow = true; // re-centre in front of you after a change of posture
++    private boolean mCueFollow = false; // re-centre in front of you after a change of posture
+     private LinearLayout mCueQuickTypeRow;
+     private TextView mCueTypingPreview;
+     private final Runnable mCueRefreshPreview = this::cueRefreshPreviewNow;
++    private final Handler mCueHandler = new Handler(android.os.Looper.getMainLooper());
++    private final Runnable mCueHide = this::cueClose;
+     private boolean mIsLongPress;
+     private boolean mIsMultiTap;
+     private boolean mIsCapsLock;
+@@ -408,8 +420,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+         setOnClickListener(view -> hideOverlays());
+         setOnTouchListener((v, event) -> {
+-            v.performClick();
+-            dismiss();
++            // Between two keys. Only the accent, language and .com pop-ups close; it used to close
++            // the whole keyboard, so missing a key by a few millimetres ended the typing.
++            if (event.getAction() == MotionEvent.ACTION_DOWN) {
++                v.performClick();
++            }
+             return true;
+         });
+ 
+@@ -434,6 +449,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void releaseWidget() {
++        mCueHandler.removeCallbacks(mCueHide);
+         detachFromWindow();
+         mWidgetManager.removeFocusChangeListener(this);
+         mAutoCompletionView.setDelegate(null);
+@@ -469,7 +485,13 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     private void loadCueKeyboardPrefs() {
+         android.content.SharedPreferences p = getContext().getSharedPreferences(CUE_KB_PREFS, Context.MODE_PRIVATE);
+-        mCueNear = p.getBoolean("near", true);
++        final boolean older = p.getInt("version", 0) < CUE_KB_PREFS_VERSION;
++        mCueNear = !older && p.getBoolean("near", false);
++        mCueDockSize = p.getFloat("dockSize", 1.0f);
++        mCueDockX = p.getFloat("dockX", 0);
++        mCueDockY = p.getFloat("dockY", 0);
++        mCueDockZ = p.getFloat("dockZ", 0);
++        mCueDockTilt = p.getFloat("dockTilt", 0);
+         mCueOffsetX = p.getFloat("x", 0);
+         mCueLarge = p.getFloat("large", 1.15f);
+         mCueSize = p.getFloat("size", mCueSize);
+@@ -477,13 +499,22 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mCueDrop = p.getFloat("drop", mCueDrop);
+         mCueDistance = p.getFloat("distance", mCueDistance);
+         mCueTilt = p.getFloat("tilt", mCueTilt);
+-        mCueFollow = p.getBoolean("follow", true);
++        mCueFollow = !older && p.getBoolean("follow", false);
++        if (older) {
++            saveCueKeyboardPrefs();
++        }
+     }
+ 
+     // Only the keyboard's size and place are kept; nothing that is typed is ever stored.
+     private void saveCueKeyboardPrefs() {
+         getContext().getSharedPreferences(CUE_KB_PREFS, Context.MODE_PRIVATE).edit()
++                .putInt("version", CUE_KB_PREFS_VERSION)
+                 .putBoolean("near", mCueNear)
++                .putFloat("dockSize", mCueDockSize)
++                .putFloat("dockX", mCueDockX)
++                .putFloat("dockY", mCueDockY)
++                .putFloat("dockZ", mCueDockZ)
++                .putFloat("dockTilt", mCueDockTilt)
+                 .putFloat("x", mCueOffsetX)
+                 .putFloat("large", mCueLarge)
+                 .putFloat("size", mCueSize)
+@@ -503,9 +534,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         return defaultKeyboardWidth > 0 ? (float) mWidgetPlacement.width / (float) defaultKeyboardWidth : 1.0f;
+     }
+ 
+-    // Near me: the keyboard floats at arm's reach in front of the face, in the head's own frame at
++    // Finger typing: the keyboard is at arm's reach in front of the face, in the head's own frame at
+     // the moment it opened (see BrowserWorld::CueAnchorKeyboard), so it works lying down too.
+-    // Under the window: Wolvic's original place, for controller rays.
++    // Otherwise it is a child of the window: it moves with the window and with nothing else.
+     private void applyCuePlacement() {
+         WidgetPlacement pl = mWidgetPlacement;
+         if (pl == null) {
+@@ -530,28 +561,40 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             pl.heightScale = 1.0f / mCueWidth;
+             pl.cylinder = false;
+         } else {
+-            pl.name = null;
++            pl.name = "CueDockedKeyboard"; // BrowserWorld::FindCueKeyboard
+             pl.heightScale = 1.0f;
++            float bottom = WidgetPlacement.floatDimension(context, R.dimen.window_world_y);
++            float distance = -WidgetPlacement.getWindowWorldZ(context);
++            double tilt = 0;
+             if (mAttachedWindow != null) {
+                 pl.parentHandle = mAttachedWindow.getHandle();
++                final WidgetPlacement window = mAttachedWindow.getPlacement();
++                final float units = WidgetPlacement.unitFromMeters(1);
++                if (window.translationZ != 0) {
++                    // Where this window really is: it may have been dragged nearer, further or lower.
++                    bottom = window.translationY / units;
++                    distance = Math.max(1.2f, (float) Math.hypot(window.translationX, window.translationZ) / units);
++                    tilt = window.rotationAxisX > 0 ? window.rotation : 0;
++                }
+             }
++            final float aspect = pl.width > 0 ? (float) pl.height / pl.width : 0.36f;
++            final CueKeyboardDock dock = CueKeyboardDock.place(bottom, distance, tilt,
++                    cueDefaultWidthRatio(), aspect, mCueDockSize);
+             pl.anchorX = 0.5f;
+             pl.anchorY = 0.0f;
++            pl.parentAnchorX = 0.5f;
+             pl.parentAnchorY = 0.0f;
+-            pl.translationX = WidgetPlacement.unitFromMeters(context, R.dimen.keyboard_x);
+-            if (mCurrentKeyboard != null) {
+-                pl.translationY = mCurrentKeyboard.getKeyboardTranslateYInWorld() -
+-                        WidgetPlacement.unitFromMeters(context, R.dimen.window_world_y);
+-                pl.worldWidth = mCurrentKeyboard.getKeyboardWorldWidth() * cueDefaultWidthRatio();
+-            } else {
+-                pl.translationY = WidgetPlacement.unitFromMeters(context, R.dimen.keyboard_y) - WidgetPlacement.unitFromMeters(context, R.dimen.window_world_y);
+-                pl.worldWidth = WidgetPlacement.floatDimension(context, R.dimen.keyboard_world_width);
+-            }
+-            pl.translationZ = WidgetPlacement.unitFromMeters(context, R.dimen.keyboard_z) - WidgetPlacement.getWindowWorldZMeters(context);
++            pl.horizontalOffset = 0.0f;
++            pl.verticalOffset = 0.0f;
++            pl.translationX = mCueDockX;
++            pl.translationY = WidgetPlacement.unitFromMeters(dock.y) + mCueDockY;
++            pl.translationZ = WidgetPlacement.unitFromMeters(dock.z) + mCueDockZ;
+             pl.rotationAxisX = 1.0f;
+             pl.rotationAxisY = 0.0f;
+             pl.rotationAxisZ = 0.0f;
+-            pl.rotation = (float) Math.toRadians(WidgetPlacement.floatDimension(context, R.dimen.keyboard_world_rotation));
++            pl.rotation = dock.rotation + mCueDockTilt;
++            pl.worldWidth = dock.worldWidth;
++            pl.cylinder = false;
+         }
+         if (mKeyboardMoveBar != null) {
+             mKeyboardMoveBar.setVisibility(View.VISIBLE);
+@@ -566,7 +609,13 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     @Override
+     public void handleMoveEvent(float x, float y, float z, float rotation) {
+         if (!mCueNear) {
++            // Dragged under the window: it opens there from now on.
++            mCueDockTilt += rotation - mWidgetPlacement.rotation;
++            mCueDockX += x;
++            mCueDockY += y;
++            mCueDockZ += z;
+             super.handleMoveEvent(x, y, z, rotation);
++            saveCueKeyboardPrefs();
+             return;
+         }
+         float units = WidgetPlacement.unitFromMeters(1);
+@@ -578,7 +627,10 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     public void cueScale(float step) {
+-        if (mCueNear) cueAdjust(() -> mCueSize += step);
++        cueAdjust(() -> {
++            if (mCueNear) mCueSize += step;
++            else mCueDockSize += step;
++        });
+     }
+ 
+     private void cueAnchorToHead() {
+@@ -590,6 +642,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private void cueAdjust(Runnable aChange) {
+         aChange.run();
+         mCueSize = Math.max(0.5f, Math.min(2.2f, mCueSize));
++        mCueDockSize = Math.max(0.7f, Math.min(1.3f, mCueDockSize));
+         mCueWidth = Math.max(0.7f, Math.min(1.5f, mCueWidth));
+         mCueDrop = Math.max(-0.15f, Math.min(0.65f, mCueDrop));
+         mCueDistance = Math.max(0.20f, Math.min(1.40f, mCueDistance));
+@@ -603,12 +656,17 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     public void detachFromWindow() {
+         if (mAttachedWindow != null) {
+             mAttachedWindow.removeWindowListener(this);
++            if (mFocusedView == mAttachedWindow) {
++                // Typing must never go on into the window that was left behind.
++                cueLeaveField();
++            }
+         }
+ 
+         if (mSession != null) {
+             mSession.removeTextInputListener(this);
+             mSession = null;
+         }
++        mAttachedWindow = null;
+     }
+ 
+     @Override
+@@ -616,6 +674,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         if (mAttachedWindow == aWindow) {
+             return;
+         }
++        // Leaves the previous window and its tab. They used to keep this keyboard as a listener, so a
++        // page in another window could open it, close it or move its cursor.
++        detachFromWindow();
+         mAttachedWindow = aWindow;
+         mAttachedWindow.addWindowListener(this);
+         mWidgetPlacement.parentHandle = aWindow.getHandle();
+@@ -627,6 +688,33 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         }
+     }
+ 
++    // The field is gone (its tab or window is no longer the one in front): finish the word there and
++    // stop sending keys to it.
++    private void cueLeaveField() {
++        finishComposingInPreviousField();
++        if (mFocusedView instanceof TextView) {
++            ((TextView) mFocusedView).removeTextChangedListener(this);
++        }
++        mFocusedView = null;
++        mInputConnection = null;
++        cueCloseSoon();
++    }
++
++    // Messages from a page count only if it is the page in the window this keyboard belongs to.
++    private boolean cueIsOurPage(WSession aSession) {
++        return mAttachedWindow != null && mAttachedWindow.getSession() != null &&
++                mAttachedWindow.getSession().getWSession() == aSession;
++    }
++
++    private void cueCloseSoon() {
++        mCueHandler.removeCallbacks(mCueHide);
++        mCueHandler.postDelayed(mCueHide, CUE_HIDE_DELAY);
++    }
++
++    private void cueKeepOpen() {
++        mCueHandler.removeCallbacks(mCueHide);
++    }
++
+     private int getKeyboardWidth(float aAlphabeticWidth) {
+         float width = aAlphabeticWidth;
+         width += WidgetPlacement.dpDimension(getContext(), R.dimen.keyboard_layout_padding) * 4;
+@@ -712,25 +800,23 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             mInputConnection = null;
+         }
+ 
+-        boolean showKeyboard = mInputConnection != null;
+-        boolean keyboardIsVisible = this.getVisibility() == View.VISIBLE;
+-        if (showKeyboard != keyboardIsVisible) {
+-            if (showKeyboard) {
++        final boolean showKeyboard = mInputConnection != null;
++        final boolean keyboardIsVisible = this.getVisibility() == View.VISIBLE;
++        if (showKeyboard) {
++            cueKeepOpen();
++            if (!keyboardIsVisible) {
+                 mWidgetManager.pushBackHandler(mBackHandler);
+                 handleShowKeyboard(mCurrentKeyboard.getAlphabeticKeyboard());
+-            } else {
+-                mWidgetManager.popBackHandler(mBackHandler);
+-                mWidgetManager.keyboardDismissed();
+-            }
+-            getPlacement().visible = showKeyboard;
+-            if (showKeyboard) {
++                getPlacement().visible = true;
+                 mCueAdjusting = false;
+                 applyCuePlacement();
+-            }
+-            mWidgetManager.updateWidget(this);
+-            if (showKeyboard) {
++                mWidgetManager.updateWidget(this);
+                 cueAnchorToHead();
+             }
++        } else if (keyboardIsVisible) {
++            // Not at once: going from one field to the next passes through "no field", and closing
++            // there made the keyboard blink and open in a new place.
++            cueCloseSoon();
+         }
+ 
+         mCurrentKeyboard.clear();
+@@ -742,6 +828,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         }
+     }
+ 
++    // The person closes it: an open pop-up first, then the keyboard.
+     public void dismiss() {
+         if (mPopupKeyboardLayer.getVisibility() == VISIBLE ||
+                 mAutocompletionLayer.getVisibility() == VISIBLE ||
+@@ -749,15 +836,26 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             hideOverlays();
+             return;
+         }
++        cueClose();
++    }
+ 
++    // Nothing to type into any more: everything closes.
++    private void cueClose() {
++        cueKeepOpen();
++        hideOverlays();
+         exitVoiceInputMode();
+         if (mFocusedView != null && mFocusedView != mAttachedWindow) {
+             mFocusedView.clearFocus();
++            cueKeepOpen(); // clearFocus() came back through updateFocusedView()
+         }
++        final boolean wasOpen = mWidgetPlacement.visible;
+         mWidgetPlacement.visible = false;
+         mWidgetManager.updateWidget(this);
+ 
+         mWidgetManager.popBackHandler(mBackHandler);
++        if (wasOpen) {
++            mWidgetManager.keyboardDismissed();
++        }
+ 
+         mIsCapsLock = false;
+         mIsLongPress = false;
+@@ -1625,7 +1723,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             shown = "\u2026" + shown.substring(shown.length() - 64);
+         }
+         if (shown.isEmpty()) {
+-            mCueTypingPreview.setText("✥  Drag to move keyboard");
++            mCueTypingPreview.setText("Drag to move keyboard");
+             mCueTypingPreview.setAlpha(0.55f);
+         } else {
+             mCueTypingPreview.setText(shown + "\u258F");
+@@ -1660,30 +1758,16 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             return;
+         }
+ 
+-        mCueQuickTypeRow.addView(makeCueChip(mCueNear && mCueSize <= 0.73f ? "Full" : "Mini",
+-                Color.rgb(33, 85, 151), Color.rgb(109, 179, 237), v -> {
+-            boolean docked = !mCueNear;
+-            cueAdjust(() -> {
+-                if (!docked && mCueSize <= 0.73f) mCueSize = mCueLarge;
+-                else {
+-                    if (mCueSize > 0.73f) mCueLarge = mCueSize;
+-                    mCueSize = 0.68f;
+-                }
+-                mCueNear = true;
+-            });
+-            if (docked) cueAnchorToHead();
+-            populateCueQuickTypeBar();
+-        }));
+-        // 0. Fit: make the keyboard bigger, smaller, wider, move it, tilt it
++        // 0. Size, place and finger typing
+         mCueQuickTypeRow.addView(makeCueChip(
+-                "⚙ Fit", Color.parseColor("#E6B45309"), Color.parseColor("#99FBBF24"), v -> {
++                "Keyboard", Color.parseColor("#CC334155"), Color.parseColor("#6694A3B8"), v -> {
+                     mCueAdjusting = true;
+                     populateCueQuickTypeBar();
+                 }));
+ 
+         // 1. Paste & Go / Paste
+         mCueQuickTypeRow.addView(makeCueChip(
+-                isUrlBar ? "📋 Paste & Go" : "📋 Paste",
++                isUrlBar ? "Paste & go" : "Paste",
+                 Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"), v -> {
+                     ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                     if (cm == null || !cm.hasPrimaryClip()) return;
+@@ -1702,24 +1786,26 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+         // 2. 1-Tap Clear
+         mCueQuickTypeRow.addView(makeCueChip(
+-                "⌫ Clear", Color.parseColor("#CC334155"), Color.parseColor("#6694A3B8"), v -> {
++                "Clear", Color.parseColor("#CC334155"), Color.parseColor("#6694A3B8"), v -> {
+                     if (isUrlBar && mFocusedView instanceof EditText) {
+                         ((EditText) mFocusedView).setText("");
+                     } else if (mInputConnection != null) {
++                        final InputConnection field = mInputConnection;
+                         postInputCommand(() -> postDisplayCommand(() -> {
+-                            ExtractedText et = mInputConnection.getExtractedText(new ExtractedTextRequest(), 0);
++                            ExtractedText et = field.getExtractedText(new ExtractedTextRequest(), 0);
+                             if (et != null && et.text != null) {
+-                                mInputConnection.setSelection(0, et.text.length());
+-                                mInputConnection.commitText("", 1);
++                                field.setSelection(0, et.text.length());
++                                field.commitText("", 1);
+                             }
+                         }));
+                     }
+                 }));
+ 
+         // 3. Fast Domain / URL / Email Chips
+-        String[] snippets = new String[]{
+-                ".com", ".in", ".org", "https://", "www.", "/", "@gmail.com", "@nathanielschool.com"
+-        };
++        final String[] snippets = isUrlBar
++                ? new String[]{ ".com", ".in", ".org", "/", "https://", "www." }
++                : cueIsSecretField() ? new String[0]
++                : new String[]{ ".com", "@gmail.com", "@nathanielschool.com" };
+         for (final String s : snippets) {
+             mCueQuickTypeRow.addView(makeCueChip(
+                     s, Color.parseColor("#D91E293B"), Color.parseColor("#5594A3B8"),
+@@ -1742,7 +1828,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+                     if (title == null || title.isEmpty()) continue;
+                     if (title.length() > 18) title = title.substring(0, 18) + "…";
+                     mCueQuickTypeRow.addView(makeCueChip(
+-                            "↹ " + title,
++                            title,
+                             Color.parseColor("#D9065F46"), Color.parseColor("#8034D399"),
+                             v -> {
+                                 dismiss();
+@@ -1756,47 +1842,60 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private void populateCueFitBar() {
+         final int adj = Color.parseColor("#D91E293B");
+         final int adjBorder = Color.parseColor("#7794A3B8");
+-        mCueQuickTypeRow.addView(makeCueChip("✓ Done", Color.parseColor("#E6065F46"), Color.parseColor("#9934D399"), v -> {
++        final int on = Color.parseColor("#E6065F46");
++        final int onBorder = Color.parseColor("#9934D399");
++        mCueQuickTypeRow.addView(makeCueChip("Done", on, onBorder, v -> {
+             mCueAdjusting = false;
+             populateCueQuickTypeBar();
+         }));
+-        if (mCueNear) {
+-            mCueQuickTypeRow.addView(makeCueChip("＋ Bigger", adj, adjBorder, v -> cueAdjust(() -> mCueSize *= 1.1f)));
+-            mCueQuickTypeRow.addView(makeCueChip("－ Smaller", adj, adjBorder, v -> cueAdjust(() -> mCueSize /= 1.1f)));
+-            mCueQuickTypeRow.addView(makeCueChip("⟷ Wider", adj, adjBorder, v -> cueAdjust(() -> mCueWidth += 0.08f)));
+-            mCueQuickTypeRow.addView(makeCueChip("→← Narrower", adj, adjBorder, v -> cueAdjust(() -> mCueWidth -= 0.08f)));
+-            mCueQuickTypeRow.addView(makeCueChip("▲ Up", adj, adjBorder, v -> cueAdjust(() -> mCueDrop -= 0.03f)));
+-            mCueQuickTypeRow.addView(makeCueChip("▼ Down", adj, adjBorder, v -> cueAdjust(() -> mCueDrop += 0.03f)));
+-            mCueQuickTypeRow.addView(makeCueChip("● Closer", adj, adjBorder, v -> cueAdjust(() -> mCueDistance -= 0.04f)));
+-            mCueQuickTypeRow.addView(makeCueChip("○ Farther", adj, adjBorder, v -> cueAdjust(() -> mCueDistance += 0.04f)));
+-            mCueQuickTypeRow.addView(makeCueChip("▱ Flatter", adj, adjBorder, v -> cueAdjust(() -> mCueTilt -= 6.0f)));
+-            mCueQuickTypeRow.addView(makeCueChip("▯ Upright", adj, adjBorder, v -> cueAdjust(() -> mCueTilt += 6.0f)));
+-            mCueQuickTypeRow.addView(makeCueChip(mCueFollow ? "↻ Follows me" : "📌 Stays put",
+-                    mCueFollow ? Color.parseColor("#E6065F46") : adj, mCueFollow ? Color.parseColor("#9934D399") : adjBorder, v -> {
+-                cueAdjust(() -> mCueFollow = !mCueFollow);
+-                populateCueQuickTypeBar();
+-            }));
+-            mCueQuickTypeRow.addView(makeCueChip("◎ Here", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"),
+-                    v -> { cueAdjust(() -> { mCueOffsetX = 0; mCueDrop = 0.26f; mCueDistance = 0.42f; }); cueAnchorToHead(); }));
+-            mCueQuickTypeRow.addView(makeCueChip("↺ Reset", adj, adjBorder, v -> cueAdjust(() -> {
+-                mCueSize = 1.15f;
+-                mCueWidth = 1.0f;
+-                mCueOffsetX = 0;
+-                mCueDrop = 0.26f;
+-                mCueDistance = 0.42f;
+-                mCueTilt = -38.0f;
++        mCueQuickTypeRow.addView(makeCueChip(mCueNear ? "Finger typing: on" : "Finger typing: off",
++                mCueNear ? on : adj, mCueNear ? onBorder : adjBorder, v -> {
++            cueAdjust(() -> mCueNear = !mCueNear);
++            cueAnchorToHead();
++            populateCueQuickTypeBar();
++        }));
++        mCueQuickTypeRow.addView(makeCueChip("Bigger", adj, adjBorder, v -> cueScale(0.1f)));
++        mCueQuickTypeRow.addView(makeCueChip("Smaller", adj, adjBorder, v -> cueScale(-0.1f)));
++        if (!mCueNear) {
++            mCueQuickTypeRow.addView(makeCueChip("Reset", adj, adjBorder, v -> cueAdjust(() -> {
++                mCueDockSize = 1.0f;
++                mCueDockX = mCueDockY = mCueDockZ = mCueDockTilt = 0;
+             })));
+-            mCueQuickTypeRow.addView(makeCueChip("🖥 Under window", adj, adjBorder, v -> {
+-                cueAdjust(() -> mCueNear = false);
+-                populateCueQuickTypeBar();
+-            }));
+-        } else {
+-            mCueQuickTypeRow.addView(makeCueChip("✋ Near me (finger typing)", Color.parseColor("#E61D4ED8"), Color.parseColor("#9960A5FA"), v -> {
+-                cueAdjust(() -> mCueNear = true);
+-                cueAnchorToHead();
+-                populateCueQuickTypeBar();
+-            }));
++            return;
+         }
++        mCueQuickTypeRow.addView(makeCueChip("Bring here", adj, adjBorder,
++                v -> { cueAdjust(() -> { mCueOffsetX = 0; mCueDrop = 0.26f; mCueDistance = 0.42f; }); cueAnchorToHead(); }));
++        mCueQuickTypeRow.addView(makeCueChip(mCueSize <= 0.73f ? "Full" : "Mini", adj, adjBorder, v -> {
++            cueAdjust(() -> {
++                if (mCueSize <= 0.73f) mCueSize = Math.max(0.8f, mCueLarge);
++                else {
++                    mCueLarge = mCueSize;
++                    mCueSize = 0.68f;
++                }
++            });
++            populateCueQuickTypeBar();
++        }));
++        mCueQuickTypeRow.addView(makeCueChip("Up", adj, adjBorder, v -> cueAdjust(() -> mCueDrop -= 0.03f)));
++        mCueQuickTypeRow.addView(makeCueChip("Down", adj, adjBorder, v -> cueAdjust(() -> mCueDrop += 0.03f)));
++        mCueQuickTypeRow.addView(makeCueChip("Closer", adj, adjBorder, v -> cueAdjust(() -> mCueDistance -= 0.04f)));
++        mCueQuickTypeRow.addView(makeCueChip("Further", adj, adjBorder, v -> cueAdjust(() -> mCueDistance += 0.04f)));
++        mCueQuickTypeRow.addView(makeCueChip("Flatter", adj, adjBorder, v -> cueAdjust(() -> mCueTilt -= 6.0f)));
++        mCueQuickTypeRow.addView(makeCueChip("Upright", adj, adjBorder, v -> cueAdjust(() -> mCueTilt += 6.0f)));
++        mCueQuickTypeRow.addView(makeCueChip("Wider", adj, adjBorder, v -> cueAdjust(() -> mCueWidth += 0.08f)));
++        mCueQuickTypeRow.addView(makeCueChip("Narrower", adj, adjBorder, v -> cueAdjust(() -> mCueWidth -= 0.08f)));
++        mCueQuickTypeRow.addView(makeCueChip(mCueFollow ? "Follows me: on" : "Follows me: off",
++                mCueFollow ? on : adj, mCueFollow ? onBorder : adjBorder, v -> {
++            cueAdjust(() -> mCueFollow = !mCueFollow);
++            populateCueQuickTypeBar();
++        }));
++        mCueQuickTypeRow.addView(makeCueChip("Reset", adj, adjBorder, v -> cueAdjust(() -> {
++            mCueSize = 1.15f;
++            mCueWidth = 1.0f;
++            mCueOffsetX = 0;
++            mCueDrop = 0.26f;
++            mCueDistance = 0.42f;
++            mCueTilt = -38.0f;
++        })));
+     }
+ 
+     // Must be called in the input thread, see postInputCommand.
+@@ -1900,28 +1999,49 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void restartInput(@NonNull WSession session, int reason) {
++        if (!cueIsOurPage(session)) {
++            return;
++        }
++        if (reason == RESTART_REASON_CONTENT_CHANGE) {
++            // The page rewrote the field while you type (search boxes and chat pages do it on every
++            // key). The word being composed is gone, but the keys must stay as they are: resetting
++            // them dropped the key being pressed, Shift and the symbols page.
++            mComposingText = "";
++            mComposingDisplayText = "";
++            mCurrentKeyboard.clear();
++            updateCandidates(ResetComposingText.No);
++            return;
++        }
+         resetKeyboardLayout();
+         mInputRestarted = true;
+     }
+ 
+     @Override
+     public void showSoftInput(@NonNull WSession session) {
+-        if (mFocusedView != mAttachedWindow || getVisibility() != View.VISIBLE || mInputRestarted) {
+-            post(() -> updateFocusedView(mAttachedWindow));
++        if (!cueIsOurPage(session)) {
++            return;
++        }
++        cueKeepOpen();
++        if (mFocusedView != mAttachedWindow || mInputConnection == null || getVisibility() != View.VISIBLE || mInputRestarted) {
++            post(() -> {
++                if (cueIsOurPage(session)) {
++                    updateFocusedView(mAttachedWindow);
++                }
++            });
+         }
+         mInputRestarted = false;
+     }
+ 
+     @Override
+     public void hideSoftInput(@NonNull WSession session) {
+-        if (mFocusedView == mAttachedWindow && getVisibility() == View.VISIBLE) {
+-            dismiss();
++        if (cueIsOurPage(session) && mFocusedView == mAttachedWindow && getVisibility() == View.VISIBLE) {
++            cueCloseSoon();
+         }
+     }
+ 
+     @Override
+     public void updateSelection(@NonNull WSession session, final int selStart, final int selEnd, final int compositionStart, final int compositionEnd) {
+-        if (mFocusedView != mAttachedWindow || mInputConnection == null) {
++        if (!cueIsOurPage(session) || mFocusedView != mAttachedWindow || mInputConnection == null) {
+             return;
+         }
+ 
+@@ -2025,8 +2145,27 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void onSessionChanged(@NonNull Session aOldSession, @NonNull Session aSession) {
+-        aOldSession.removeTextInputListener(this);
++        if (aOldSession != null) {
++            aOldSession.removeTextInputListener(this);
++        }
++        if (mSession != null) {
++            mSession.removeTextInputListener(this);
++        }
++        mSession = aSession;
+         aSession.addTextInputListener(this);
++        if (mAttachedWindow != null && mFocusedView == mAttachedWindow) {
++            // Another tab in the same window. The old tab's field kept the keys, so what was typed
++            // went into a page nobody could see.
++            finishComposingInPreviousField();
++            // A Bluetooth keyboard types into the new page at once if it has an active field. The
++            // keyboard in the scene opens when that field is chosen, not because the tab changed.
++            mInputConnection = mAttachedWindow.onCheckIsTextEditor()
++                    ? mAttachedWindow.onCreateInputConnection(mEditorInfo) : null;
++            mInputRestarted = true;
++            if (getVisibility() == View.VISIBLE) {
++                cueCloseSoon();
++            }
++        }
+     }
+ 
+     public void simulateVoiceButtonClick() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+index 6b7138b..979c44e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+@@ -90,7 +90,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         TrayListener, WindowWidget.WindowListener {
+ 
+     // Cue: how much bigger the navigation bar is drawn than Wolvic's (text, buttons and spacing).
+-    private static final float CUE_NAV_SCALE = 1.4f;
++    private static final float CUE_NAV_SCALE = 1.2f;
+ 
+     protected final String LOGTAG = SystemUtils.createLogtag(this.getClass());
+ 
+@@ -334,6 +334,13 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         mBinding.navigationBarNavigation.moveBar.setOnTouchListener(new MoveTouchListener());
+         mBinding.navigationBarFullscreen.fullScreenMoveButton.setOnTouchListener(new MoveTouchListener());
+ 
++        cueOnClick(mBinding.navigationBarNavigation.newTabButton, Windows::onTabAdd);
++        cueOnClick(mBinding.navigationBarNavigation.allTabsButton, Windows::onTabsClicked);
++        cueOnClick(mBinding.navigationBarNavigation.closeTabButton, windows -> {
++            if (getSession() != null) windows.closeTab(getSession());
++        });
++        cueOnClick(mBinding.navigationBarNavigation.vanishButton, Windows::onPrivateBrowsingClicked);
++
+         mBinding.navigationBarNavigation.menuButton.setOnClickListener(view -> {
+             view.requestFocusFromTouch();
+ 
+@@ -473,6 +480,20 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         });
+     }
+ 
++    private void cueOnClick(View aButton, java.util.function.Consumer<Windows> aAction) {
++        aButton.setOnClickListener(view -> {
++            view.requestFocusFromTouch();
++            closeFloatingMenus();
++            hideMenu();
++            if (mAudio != null) {
++                mAudio.playSound(AudioEngine.Sound.CLICK);
++            }
++            if (mWidgetManager.getWindows() != null) {
++                aAction.accept(mWidgetManager.getWindows());
++            }
++        });
++    }
++
+     TrackingProtectionStore.TrackingProtectionListener mTrackingListener = new TrackingProtectionStore.TrackingProtectionListener() {
+         @Override
+         public void onExcludedTrackingProtectionChange(@NonNull String url, boolean excluded, boolean isPrivate) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabDelegate.java
+index 2937745..4220c0d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabDelegate.java
+@@ -10,4 +10,6 @@ public interface TabDelegate {
+     void onTabsClose(List<Session> aTabs);
+     void onTabsBookmark(List<Session> aTabs);
+     void onTabSync();
++    /** Cue: keep the tab, or make it "just for now" again. */
++    default void onTabKeep(Session aTab, boolean aKeep) {}
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+index 59d194b..44ba86d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+@@ -61,12 +61,12 @@ public class TabsWidget extends UIDialog {
+         aPlacement.width =  WidgetPlacement.dpDimension(getContext(), R.dimen.tabs_width);
+         aPlacement.height = WidgetPlacement.dpDimension(getContext(), R.dimen.tabs_height);
+         aPlacement.parentAnchorX = 0.5f;
+-        aPlacement.parentAnchorY = 1.0f;
++        // Cue: over the middle of the window it belongs to, facing the same way.
++        aPlacement.parentAnchorY = 0.5f;
+         aPlacement.anchorX = 0.5f;
+-        aPlacement.anchorY = 0.0f;
+-        // Undo the rotation of the parent widget (tray).
+-        aPlacement.rotationAxisX = 1.0f;
+-        aPlacement.rotation = (float) Math.toRadians(45);
++        aPlacement.anchorY = 0.5f;
++        aPlacement.worldWidth = 3.0f;
++        aPlacement.translationZ = WidgetPlacement.unitFromMeters(getContext(), R.dimen.context_menu_z_distance);
+     }
+ 
+     private void initialize() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 23a8773..d9b255d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -96,6 +96,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     private String mTabQuery = "";
+     private TextPromptWidget mSearchPrompt;
+     private boolean mRenderedPrivate;
++    private boolean mAllowed;
+     private boolean mMoreOpen = false;
+     private boolean cueQuickOpen;
+     private LinearLayout cueSound, cueLibrary;
+@@ -691,10 +692,11 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         if (target == null && w != null) target = w.getFocusedWindow();
+         if (target == null) return;
+         String guide =
+-                "Pinch index and thumb or hold the trigger on Move. Point left, right, up or down. Push or pull, or tilt the stick to change depth. Solo shows one centered window. Arrange keeps each position.\n\n" +
++                "Tabs • Tabs you open are just for now: they sit in the strip above the page and clear 24 hours after you last used them. Tap the pin to keep one in the list on the left, and the clock there to send it back.\n\n" +
++                "Windows • Pinch index and thumb or hold the trigger on Move. Point left, right, up or down. Push or pull, or tilt the stick to change depth. Solo shows one centered window. Arrange keeps each position.\n\n" +
+                 "Hands • Pinch thumb and middle finger and flick sideways for tabs, up for a new tab or down for the next window. Double pinch for the address bar. Stretch both middle pinches to resize. Hold thumb and little finger for one second to show or hide Vanish.\n\n" +
+                 "One controller • Stick scrolls. Click for next window. Grip + stick switches tabs sideways, opens a tab up, or asks to close after holding down. Tap Grip + A/X for layouts or hold both and tilt the stick to resize. Grip + B/Y switches Vanish. A/X opens the keyboard.\n\n" +
+-                "Keyboard • Drag the handle or tap Mini. Fit adjusts reach and tilt. Devices opens Quest Bluetooth and Wi-Fi controls.";
++                "Keyboard • Opens under the window when you choose a field. Point and pinch, or use the trigger. Drag its handle to move it. Tap Keyboard on its top row for size and for finger typing, which brings the keys within reach. While it is open, finger gestures, A/X and stick clicks wait; B/Y closes it. Bluetooth keyboards work as before.";
+         target.showAlert("Cue Quest Controls & Gestures", guide, null);
+     }
+ 
+@@ -812,6 +814,14 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+ 
+         if (windows == null) return;
+ 
++        // Cue: the window in use carries the one main bar under it. This one is for the other
++        // windows, and comes to the focused window only while the menu's "window controls" are on.
++        boolean show = mAllowed && (!isFocused || windows.cueMoreControls());
++        if (mWidgetPlacement.visible != show) {
++            mWidgetPlacement.visible = show;
++            if (mWidgetAdded) mWidgetManager.updateWidget(TopBarWidget.this);
++        }
++
+         if (isFocused) {
+             if (cueQuickOpen) {
+                 cueUpdateAudio();
+@@ -986,8 +996,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         mViewModel.getIsTabsBarVisible().observe((VRBrowserActivity) getContext(), mIsTabsBarVisible);
+ 
+         mPrefs.registerOnSharedPreferenceChangeListener(this);
+-        int tabsLocation = mPrefs.getInt(getContext().getString(R.string.settings_key_tabs_location), SettingsStore.TABS_LOCATION_DEFAULT);
+-        mUsesHorizontalTabsBar = (tabsLocation == SettingsStore.TABS_LOCATION_HORIZONTAL);
++        mUsesHorizontalTabsBar = true;
+         adjustWindowPlacement(mViewModel.getIsTabsBarVisible().getValue().get() && mUsesHorizontalTabsBar);
+         refreshCockpitState();
+     }
+@@ -1004,7 +1013,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     }
+ 
+     private final Observer<ObservableBoolean> mIsVisible = isVisible -> {
+-        mWidgetPlacement.visible = isVisible.get();
++        mAllowed = isVisible.get();
+         refreshCockpitState();
+         if (!mWidgetAdded) {
+             mWidgetManager.addWidget(TopBarWidget.this);
+@@ -1021,8 +1030,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+     @Override
+     public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, @Nullable String key) {
+         if (Objects.equals(key, getContext().getString(R.string.settings_key_tabs_location))) {
+-            int tabsLocation = mPrefs.getInt(getContext().getString(R.string.settings_key_tabs_location), SettingsStore.TABS_LOCATION_DEFAULT);
+-            mUsesHorizontalTabsBar = tabsLocation == SettingsStore.TABS_LOCATION_HORIZONTAL;
++            mUsesHorizontalTabsBar = true;
+             if (mViewModel != null && mViewModel.getIsTabsBarVisible().getValue() != null) {
+                 adjustWindowPlacement(mViewModel.getIsTabsBarVisible().getValue().get() && mUsesHorizontalTabsBar);
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index 78862fd..5d1d4c8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -649,6 +649,10 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         }
+     };
+ 
++    public void cueSetWanted(boolean aWanted) {
++        mTrayViewModel.setCueWanted(aWanted);
++    }
++
+     public void toggleSettingsDialog() {
+         toggleSettingsDialog(SettingsView.SettingViewType.MAIN);
+     }
+@@ -823,7 +827,14 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+ 
+     @Override
+     public void onDownloadCompleted(@NonNull Download download) {
+-        showDownloadCompletedNotification(download.getFilename());
++        if (isVisible() || mAttachedWindow == null) {
++            showDownloadCompletedNotification(download.getFilename());
++        } else {
++            NotificationManager.show(DOWNLOAD_COMPLETED_NOTIFICATION_ID, new NotificationManager.Builder(mAttachedWindow)
++                    .withString(getContext().getString(R.string.download_completed_notification, download.getFilename()))
++                    .withZTranslation(25.0f)
++                    .withCurved(true).build());
++        }
+     }
+ 
+     private void updateTime() {
+@@ -984,7 +995,7 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     @Override
+     public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, @Nullable String key) {
+         if (Objects.equals(key, getContext().getString(R.string.settings_key_tabs_location))) {
+-            int value = sharedPreferences.getInt(key, SettingsStore.TABS_LOCATION_TRAY);
++            int value = SettingsStore.getInstance(getContext()).getTabsLocation();
+             mTrayViewModel.setTabsButtonInTray(value == SettingsStore.TABS_LOCATION_TRAY);
+             updateUI();
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VerticalTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VerticalTabsBar.java
+index 30ae40f..09c4076 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VerticalTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VerticalTabsBar.java
+@@ -3,7 +3,6 @@ package com.igalia.wolvic.ui.widgets;
+ import android.content.Context;
+ import android.view.LayoutInflater;
+ 
+-import androidx.annotation.NonNull;
+ import androidx.databinding.DataBindingUtil;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+@@ -11,16 +10,21 @@ import androidx.recyclerview.widget.RecyclerView;
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.browser.SettingsStore;
+-import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.databinding.TabsBarVerticalBinding;
+ import com.igalia.wolvic.ui.adapters.TabsBarAdapter;
+ 
++import java.util.List;
++
++/** Cue: the kept tabs, in one panel joined to the left edge of the window. */
+ public class VerticalTabsBar extends AbstractTabsBar {
+ 
+     private TabsBarVerticalBinding mBinding;
+     protected LinearLayoutManager mLayoutManager;
+     protected TabsBarAdapter mAdapter;
+     protected final TabDelegate mTabDelegate;
++    private Session mCurrent;
++    private int mCount;
+ 
+     public VerticalTabsBar(Context aContext, TabDelegate aDelegate) {
+         super(aContext);
+@@ -34,18 +38,18 @@ public class VerticalTabsBar extends AbstractTabsBar {
+         LayoutInflater inflater = LayoutInflater.from(getContext());
+         mBinding = DataBindingUtil.inflate(inflater, R.layout.tabs_bar_vertical, this, true);
+         mBinding.setLifecycleOwner((VRBrowserActivity) getContext());
+-        mBinding.setSyncAccountEnabled(mSyncAccountEnabled);
+-        mBinding.setViewModel(mWindowViewModel);
+-
+-        mBinding.addTab.setOnClickListener(v -> mTabDelegate.onTabAdd());
+ 
+-        mBinding.syncTabs.setOnClickListener(v -> mTabDelegate.onTabSync());
++        mBinding.justForNow.setOnClickListener(v -> {
++            v.requestFocusFromTouch();
++            if (mCurrent != null) mTabDelegate.onTabKeep(mCurrent, false);
++        });
+ 
+         mLayoutManager = new LinearLayoutManager(getContext());
+         mLayoutManager.setOrientation(RecyclerView.VERTICAL);
+         mBinding.tabsRecyclerView.setLayoutManager(mLayoutManager);
+         mAdapter = new TabsBarAdapter(mTabDelegate, TabsBarAdapter.Orientation.VERTICAL);
+         mBinding.tabsRecyclerView.setAdapter(mAdapter);
++        mBinding.tabsRecyclerView.setItemAnimator(null);
+     }
+ 
+     @Override
+@@ -55,10 +59,11 @@ public class VerticalTabsBar extends AbstractTabsBar {
+         aPlacement.height = SettingsStore.getInstance(getContext()).getWindowHeight();
+         aPlacement.worldWidth = aPlacement.width * WidgetPlacement.worldToDpRatio(context);
+         aPlacement.anchorX = 1.0f;
+-        aPlacement.anchorY = 0.0f;
++        aPlacement.anchorY = 1.0f;
+         aPlacement.parentAnchorX = 0.0f;
+-        aPlacement.parentAnchorY = 0.0f;
+-        aPlacement.parentAnchorGravity = WidgetPlacement.GRAVITY_CENTER_Y;
++        aPlacement.parentAnchorY = 1.0f;
++        aPlacement.parentAnchorGravity = WidgetPlacement.GRAVITY_DEFAULT;
++        aPlacement.translationX = -12.0f;
+     }
+ 
+     @Override
+@@ -67,17 +72,38 @@ public class VerticalTabsBar extends AbstractTabsBar {
+             mWidgetPlacement.parentHandle = -1;
+         } else {
+             mWidgetPlacement.parentHandle = mAttachedWindow.getHandle();
+-            mWidgetPlacement.height = mAttachedWindow.getPlacement().height;
++            // As tall as its tabs need, never taller than the window; the rest scrolls.
++            WidgetPlacement window = mAttachedWindow.getPlacement();
++            int needed = WidgetPlacement.dpDimension(getContext(), R.dimen.cue_kept_header_height)
++                    + WidgetPlacement.dpDimension(getContext(), R.dimen.vertical_tabs_bar_item_height) * Math.max(1, mCount)
++                    + (mCurrent != null ? WidgetPlacement.dpDimension(getContext(), R.dimen.cue_kept_footer_height) : 0);
++            mWidgetPlacement.height = window.height > 0 ? Math.min(needed, window.height) : needed;
++            // The same scale as the window's own contents, whatever size the window has been given.
++            float scale = window.width > 0 && window.worldWidth > 0
++                    ? window.worldWidth / window.width : WidgetPlacement.worldToDpRatio(getContext());
++            mWidgetPlacement.worldWidth = mWidgetPlacement.width * scale;
+         }
+     }
+ 
+-    public void refreshTabs() {
+-        mAdapter.updateTabs(SessionStore.get().getSessions(mPrivateMode));
++    @Override
++    protected boolean isNeeded() {
++        return mCount > 0;
+     }
+ 
+     @Override
+-    public void attachToWindow(@NonNull WindowWidget window) {
+-        super.attachToWindow(window);
+-        mBinding.setViewModel(mWindowViewModel);
++    protected boolean showsKeptTabs() {
++        return true;
++    }
++
++    @Override
++    protected void onTabsReady(List<Session> aTabs, List<String> aLooks, int aActive) {
++        Session current = aActive < 0 ? null : aTabs.get(aActive);
++        mAdapter.updateTabs(aTabs, aLooks);
++        mCount = aTabs.size();
++        mBinding.justForNow.setVisibility(current != null ? VISIBLE : GONE);
++        if (current != null && current != mCurrent) {
++            mBinding.tabsRecyclerView.scrollToPosition(aActive);
++        }
++        mCurrent = current;
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index b11c90a..533cf0c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -27,6 +27,7 @@ import com.igalia.wolvic.browser.adapter.ComponentsAdapter;
+ import com.igalia.wolvic.browser.api.WMediaSession;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.components.WolvicEngineSession;
++import com.igalia.wolvic.browser.engine.CueTabRules;
+ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
+ import com.igalia.wolvic.browser.extensions.CueShield;
+@@ -230,6 +231,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         mIsRestoreEnabled = SettingsStore.getInstance(mContext).isRestoreTabsEnabled();
+         mStateStore = new WindowsStateStore(mContext);
+         mWindowsState = mStateStore.read();
++        if (mIsRestoreEnabled) cueClearSavedTabs(mWindowsState);
+         restoreWindows();
+     }
+ 
+@@ -244,13 +246,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+         List<Session> sessions;
+ 
+-        if (SettingsStore.getInstance(mContext).getTabsLocation() == SettingsStore.TABS_LOCATION_TRAY) {
+-            // Tabs in the tray are sorted by recently used, so we preserve their current order.
+-            sessions = SessionStore.get().getSortedSessions(false);
+-        } else {
+-            // Tabs in the visible bars keep a fixed order.
+-            sessions = SessionStore.get().getSessions(false);
+-        }
++        // Tabs in the visible bars keep a fixed order.
++        sessions = SessionStore.get().getSessions(false);
+ 
+         state.tabs = sessions.stream()
+                 .map(Session::getSessionState)
+@@ -702,7 +699,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+     public void onPause() {
+         mIsPaused = true;
+-
++        mTabClearHandler.removeCallbacks(mTabClearTick);
++        cueClearOldTabs(); // notes the tabs on show as used now
+         saveState();
+     }
+ 
+@@ -714,6 +712,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+         TelemetryService.resetOpenedWindowsCount(mRegularWindows.size(), false);
+         TelemetryService.resetOpenedWindowsCount(mPrivateWindows.size(), true);
++
++        mTabClearHandler.removeCallbacks(mTabClearTick);
++        mTabClearHandler.post(mTabClearTick);
+     }
+ 
+     public boolean isPaused() {
+@@ -721,6 +722,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     public void onDestroy() {
++        mTabClearHandler.removeCallbacks(mTabClearTick);
+         if (mTabsWidget != null && !mTabsWidget.isReleased()) {
+             mTabsWidget.releaseWidget();
+             mTabsWidget = null;
+@@ -979,13 +981,137 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+     }
+ 
++    // ---- Cue 0.8.0: "just for now" and "kept" tabs (the rules are in CueTabRules)
++
++    private static final long TAB_CLEAR_EVERY_MS = 30 * 60 * 1000;
++    private final android.os.Handler mTabClearHandler = new android.os.Handler(android.os.Looper.getMainLooper());
++    private final Runnable mTabClearTick = new Runnable() {
++        @Override
++        public void run() {
++            cueClearOldTabs();
++            mTabClearHandler.postDelayed(this, TAB_CLEAR_EVERY_MS);
++        }
++    };
++
++    /** Before anything is reopened: drops the saved just-for-now tabs whose 24 hours are over. */
++    private void cueClearSavedTabs(@Nullable WindowsState aState) {
++        if (aState == null || aState.tabs == null) return;
++        // A tab that could not be read back comes as null, and nothing can be opened from it.
++        long now = System.currentTimeMillis();
++        boolean[] cleared = new boolean[aState.tabs.size()];
++        boolean any = false;
++        for (int i = 0; i < cleared.length; i++) {
++            com.igalia.wolvic.browser.engine.SessionState tab = aState.tabs.get(i);
++            if (tab == null) {
++                cleared[i] = true;
++            } else {
++                boolean vanish = tab.mSettings != null && tab.mSettings.isPrivateBrowsingEnabled();
++                switch (CueTabRules.judge(tab.mCueJustForNow, vanish, false, false, tab.mLastUse, now)) {
++                    case CLEAR:
++                        cleared[i] = true;
++                        cueRememberClosed(tab.mUri, tab.mTitle, false);
++                        break;
++                    case STAMP:
++                        tab.mLastUse = now;
++                        break;
++                    default:
++                        break;
++                }
++            }
++            any |= cleared[i];
++        }
++        if (!any) return;
++
++        int[] positions = CueTabRules.positionsAfterClearing(cleared);
++        ArrayList<com.igalia.wolvic.browser.engine.SessionState> left = new ArrayList<>();
++        for (int i = 0; i < cleared.length; i++) {
++            if (!cleared[i]) left.add(aState.tabs.get(i));
++        }
++        aState.tabs = left;
++
++        // A window whose tab is gone goes too, but one window always stays and opens on Home.
++        ArrayList<WindowState> windows = new ArrayList<>(aState.regularWindowsState);
++        ArrayList<WindowState> stay = new ArrayList<>();
++        for (WindowState window : windows) {
++            boolean had = window.tabIndex >= 0 && window.tabIndex < positions.length;
++            window.tabIndex = had ? positions[window.tabIndex] : -1;
++            if (!had || window.tabIndex >= 0) stay.add(window);
++        }
++        if (stay.isEmpty() && !windows.isEmpty()) {
++            WindowState last = windows.get(0);
++            for (WindowState window : windows) {
++                if (window.placement == aState.focusedWindowPlacement) last = window;
++            }
++            last.contentType = ContentType.NEW_TAB;
++            stay.add(last);
++        }
++        if (!stay.isEmpty() && stay.stream().noneMatch(window -> window.placement == WindowPlacement.FRONT)) {
++            // The others are placed around a front window, so there has to be one.
++            WindowState front = stay.get(0);
++            if (aState.focusedWindowPlacement == front.placement) {
++                aState.focusedWindowPlacement = WindowPlacement.FRONT;
++            }
++            front.placement = WindowPlacement.FRONT;
++        }
++        aState.regularWindowsState.clear();
++        aState.regularWindowsState.addAll(stay);
++    }
++
++    /** While Cue is running: a tab in a window, or one playing something, is never taken away. */
++    private void cueClearOldTabs() {
++        if (!mAfterRestore) return;
++        long now = System.currentTimeMillis();
++        boolean any = false;
++        for (Session tab : new ArrayList<>(SessionStore.get().getSessions(false))) {
++            WindowWidget holder = getWindowWithSession(tab, false);
++            boolean inUse = tab.getActiveVideo() != null || (!mPrivateMode && holder != null && holder.isVisible());
++            switch (CueTabRules.judge(tab.cueIsJustForNow(), tab.isPrivateMode(), holder != null, inUse, tab.getLastUse(), now)) {
++                case STAMP:
++                    tab.updateLastUse();
++                    break;
++                case CLEAR:
++                    recordClosedSession(tab, false);
++                    mParkedRegularSessions.remove(tab);
++                    BitmapCache.getInstance(mContext).removeBitmap(tab.getId());
++                    SessionStore.get().destroySession(tab);
++                    any = true;
++                    break;
++                default:
++                    break;
++            }
++        }
++        if (any) {
++            updateViews();
++            saveState();
++        }
++    }
++
++    /** One tap moves a tab between the strip above the page and the list on its left. */
++    public void cueSetKept(@Nullable Session tab, boolean kept) {
++        if (tab == null || tab.isPrivateMode() || tab.isWebExtensionSession()) return;
++        tab.cueSetJustForNow(!kept);
++        updateViews();
++        saveState();
++    }
++
++    /** The tabs of one bar, in the order they were opened. In Vanish the strip holds them all. */
++    public List<Session> cueTabs(boolean kept) {
++        return SessionStore.get().getSessions(mPrivateMode).stream()
++                .filter(tab -> !tab.isWebExtensionSession())
++                .filter(tab -> mPrivateMode ? !kept : tab.cueIsJustForNow() != kept)
++                .collect(Collectors.toList());
++    }
++
+     // ---- Cue 0.4.0: Pro Tabs vs. Windows Lifecycle (Switcher, Pop-out, Keep-Only-This, Close All, Reopen Closed)
+ 
+     private void recordClosedSession(@Nullable Session session, boolean wasWindow) {
+-        if (!cueHistoryOn() || session == null || session.isPrivateMode()) return;
+-        String uri = session.getCurrentUri();
++        if (session == null || session.isPrivateMode()) return;
++        cueRememberClosed(session.getCurrentUri(), session.getCurrentTitle(), wasWindow);
++    }
++
++    private void cueRememberClosed(@Nullable String uri, @Nullable String title, boolean wasWindow) {
++        if (!cueHistoryOn()) return;
+         if (uri == null || uri.isEmpty() || UrlUtils.isAboutPage(uri) || UrlUtils.isBlankUri(mContext, uri)) return;
+-        String title = session.getCurrentTitle();
+         if (title == null || title.isEmpty()) title = UrlUtils.stripCommonSubdomains(UrlUtils.getHost(uri));
+         mClosedHistory.add(new ClosedTabRecord(uri, title, wasWindow));
+         while (mClosedHistory.size() > MAX_CLOSED_HISTORY) {
+@@ -1831,6 +1957,15 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         updateViews();
+     }
+ 
++    // The cockpit bar and the tray stay away until the menu asks for them, and never outlive the app.
++    private boolean cueMoreControls;
++    public boolean cueMoreControls() { return cueMoreControls; }
++    public void cueShowMoreControls(boolean show) {
++        cueMoreControls = show;
++        mWidgetManager.getTray().cueSetWanted(show);
++        updateViews();
++    }
++
+     private boolean cueArranged;
+     public boolean cueIsArranged() { return cueArranged; }
+ 
+@@ -1862,12 +1997,24 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         updateViews();
+     }
+ 
++    /** Degrees between neighbouring windows: 46, or more where the kept tabs need room between two. */
++    private double cueWindowStep(float radius) {
++        if (!cueArranged || mPrivateMode || cueTabs(true).isEmpty()) return 46;
++        float scale = WidgetPlacement.worldToDpRatio(mContext);
++        float panel = WidgetPlacement.dpDimension(mContext, R.dimen.vertical_tabs_bar_width) * scale + 0.06f;
++        float half = WidgetPlacement.floatDimension(mContext, R.dimen.window_world_width) / 2;
++        double needed = Math.toDegrees(Math.atan((half + panel) / radius) + Math.atan(half / radius)) + 1;
++        // With windows on the far sides too, a wider step would put them behind the person's back.
++        boolean far = getCurrentWindows().stream().anyMatch(window -> Math.abs(visualOrder(window.getWindowPlacement()) - 2) > 1);
++        return Math.max(46, Math.min(needed, far ? 55 : 66));
++    }
++
+     // Siblings in room space. Moving the middle window never drags the others.
+     private void cuePlace(WindowWidget w) {
+         WidgetPlacement p = w.getPlacement();
+         int side = cueArranged ? visualOrder(w.getWindowPlacement()) - 2 : 0;
+-        double yaw = Math.toRadians(side * 46);
+         float radius = -WidgetPlacement.getWindowWorldZ(mContext);
++        double yaw = Math.toRadians(side * cueWindowStep(radius));
+         p.parentHandle = -1;
+         p.anchorX = 0.5f;
+         p.anchorY = 0;
+@@ -2097,7 +2244,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     public void selectNextTab(int delta) {
+         WindowWidget target = getFocusedWindow();
+         if (target == null || target.getSession() == null) return;
+-        List<Session> all = SessionStore.get().getSessions(mPrivateMode);
++        // In the order they are seen: down the kept list, then along the strip.
++        List<Session> all = new ArrayList<>(cueTabs(true));
++        all.addAll(cueTabs(false));
+         ArrayList<Session> eligible = new ArrayList<>();
+         Session current = target.getSession();
+         for (Session s : all) {
+@@ -2401,7 +2550,12 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             mTabsWidget.setTabDelegate(this);
+         }
+ 
+-        mTabsWidget.getPlacement().parentHandle = mWidgetManager.getTray().getHandle();
++        if (mTabsWidget.isVisible()) {
++            mTabsWidget.onDismiss();
++            return;
++        }
++
++        mTabsWidget.getPlacement().parentHandle = mFocusedWindow.getHandle();
+         mTabsWidget.setPrivateMode(mPrivateMode);
+         mTabsWidget.setDelegate(() -> mWidgetManager.getTray().setTabsWidgetVisible(false));
+         mWidgetManager.getTray().setTabsWidgetVisible(true);
+@@ -2786,6 +2940,11 @@ public void selectTab(@NonNull Session aTab) {
+         }
+     }
+ 
++    @Override
++    public void onTabKeep(Session aTab, boolean aKeep) {
++        cueSetKept(aTab, aKeep);
++    }
++
+     @Override
+     public void onTabSync() {
+         // If we're signed-in, poll for any new device events (e.g. received tabs)
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+index 9e45f2b..afaad1f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+@@ -8,8 +8,10 @@ import android.view.LayoutInflater;
+ import android.view.View;
+ import android.webkit.URLUtil;
+ 
++import androidx.annotation.DrawableRes;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
++import androidx.annotation.StringRes;
+ import androidx.databinding.DataBindingUtil;
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+@@ -17,6 +19,7 @@ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.browser.adapter.ComponentsAdapter;
++import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.api.WSessionSettings;
+ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
+@@ -25,6 +28,7 @@ import com.igalia.wolvic.ui.adapters.HamburgerMenuAdapter;
+ import com.igalia.wolvic.ui.widgets.UIWidget;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
+ import com.igalia.wolvic.ui.widgets.Windows;
+ import com.igalia.wolvic.utils.AnimationHelper;
+ import com.igalia.wolvic.utils.ViewUtils;
+@@ -158,6 +162,7 @@ public class HamburgerMenuWidget extends UIWidget implements
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+         aPlacement.visible = false;
+         aPlacement.width =  WidgetPlacement.dpDimension(getContext(), R.dimen.hamburger_menu_width);
++        aPlacement.worldWidth = 1.2f; // Cue: as easy to read and hit as the bar it opens from
+         aPlacement.parentAnchorX = 1.0f;
+         aPlacement.parentAnchorY = 1.0f;
+         aPlacement.anchorX = 1.0f;
+@@ -193,8 +198,52 @@ public class HamburgerMenuWidget extends UIWidget implements
+         mDelegate = delegate;
+     }
+ 
++    private static final float CUE_ROWS_ON_SHOW = 7.5f;
++
++    /** Cue: everything that is not used constantly, moved here from the bars around the window. */
++    private void addCueItems() {
++        Windows windows = mWidgetManager.getWindows();
++        WindowWidget window = mWidgetManager.getFocusedWindow();
++        Session session = window == null ? null : window.getSession();
++        if (windows == null || session == null || window.isKioskMode()) return;
++        boolean vanish = windows.isInPrivateMode();
++
++        if (session.getSessionState().mCanGoForward) {
++            addCueItem(R.string.cue_menu_forward, R.drawable.ic_icon_forward, session::goForward);
++        }
++        addCueItem(R.string.cue_menu_reload, R.drawable.ic_icon_reload, () -> session.reload(
++                SettingsStore.getInstance(getContext()).isBypassCacheOnReloadEnabled()
++                        ? WSession.LOAD_FLAGS_BYPASS_CACHE : WSession.LOAD_FLAGS_NONE));
++        addCueItem(R.string.cue_menu_home, R.drawable.ic_icon_home, () -> session.loadUri(session.getHomeUri()));
++        if (!vanish) {
++            addCueItem(R.string.cue_menu_bookmarks, R.drawable.ic_icon_bookmark, windows::onBookmarksClicked);
++            addCueItem(R.string.cue_menu_downloads, R.drawable.ic_icon_downloads, windows::onDownloadsClicked);
++        }
++        if (windows.hasVanish()) {
++            addCueItem(R.string.cue_menu_end_vanish, R.drawable.ic_icon_trash, windows::cueConfirmEndVanish);
++        }
++        if (!vanish && windows.getClosedTabCount() > 0) {
++            addCueItem(R.string.cue_menu_reopen, R.drawable.ic_icon_history, windows::cueReopenLastClosed);
++        }
++        addCueItem(R.string.cue_menu_new_window, R.drawable.ic_icon_tray_newwindow, windows::cueNewWindow);
++        boolean more = windows.cueMoreControls();
++        addCueItem(more ? R.string.cue_menu_fewer_controls : R.string.cue_menu_more_controls,
++                R.drawable.ic_icon_more_options, () -> windows.cueShowMoreControls(!more));
++        addCueItem(R.string.cue_menu_settings, R.drawable.ic_icon_tray_settings_v3,
++                () -> mWidgetManager.getTray().toggleSettingsDialog());
++    }
++
++    private void addCueItem(@StringRes int aTitle, @DrawableRes int aIcon, @NonNull Runnable aAction) {
++        mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT, item -> {
++            hide(REMOVE_WIDGET, false);
++            aAction.run();
++            return null;
++        }).withTitle(getContext().getString(aTitle)).withIcon(aIcon).build());
++    }
++
+     private void updateItems() {
+         mItems = new ArrayList<>();
++        addCueItems();
+ 
+         // In kiosk mode, only resize, find in page and passthrough are available.
+         if (!mWidgetManager.getFocusedWindow().isKioskMode()) {
+@@ -366,7 +415,9 @@ public class HamburgerMenuWidget extends UIWidget implements
+         mAdapter.setItems(mItems);
+         mAdapter.notifyDataSetChanged();
+ 
+-        mWidgetPlacement.height = mItems.size() * WidgetPlacement.dpDimension(getContext(), R.dimen.hamburger_menu_item_height);
++        // No taller than the window: the row cut in half at the edge says there is more to scroll to.
++        mWidgetPlacement.height = (int) (Math.min(mItems.size(), CUE_ROWS_ON_SHOW)
++                * WidgetPlacement.dpDimension(getContext(), R.dimen.hamburger_menu_item_height));
+         mWidgetPlacement.height += mBorderWidth * 2;
+         mWidgetPlacement.height += WidgetPlacement.dpDimension(getContext(), R.dimen.hamburger_menu_triangle_height);
+ 
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index debcc10..0743c63 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "BrowserWorld.h"
+ #include "CueCinemaSurface.h"
++#include "CuePress.h"
+ #include "Controller.h"
+ #include "ControllerContainer.h"
+ #include "FadeAnimation.h"
+@@ -299,17 +300,20 @@ struct BrowserWorld::State {
+ 
+   // Cue's touch keyboard: pressed with a fingertip (hand tracking poke) and anchored to where the
+   // head pointed when it opened, so it works sitting, lying down or on one's side.
+-  std::array<bool, 4> cuePokeNear{};
+-  std::array<bool, 4> cuePokeDown{};
+-  std::array<bool, 4> cuePokeArmed{};
++  std::array<CuePoke, 4> cuePoke{};
+   std::array<vrb::Vector, 4> cuePokeLockStart{};
+-  std::array<double, 4> cuePokeLastPress{};
++  std::array<vrb::Vector, 4> cuePokeLockDirection{};
++  std::array<CueSteadyAim, 4> cueAim{};
++  // What was last reported to Java for each hand. Finger, pinch and trigger share it, so every
++  // press is followed by exactly one release whichever of them ends it.
++  std::array<bool, 4> cueReported{};
+   bool cueBigPointer = false;
+   vrb::Matrix cueKeyboardAnchor = vrb::Matrix::Identity();
+   bool cueKeyboardAnchored = false;
+   double cueKeyboardAwaySince = -1.0;
+   void CueKeepKeyboardInView();
+   WidgetPtr FindCueTouchKeyboard() const;
++  WidgetPtr FindCueKeyboard() const;
+   void CueAnchorKeyboardToHead();
+ 
+   State() : paused(true), glInitialized(false), modelsLoaded(false), env(nullptr), cylinderDensity(0.0f), nearClip(0.1f),
+@@ -519,13 +523,36 @@ BrowserWorld::State::FindCueTouchKeyboard() const {
+   return nullptr;
+ }
+ 
++// The keyboard that is on screen, in either of its two places (KeyboardWidget.applyCuePlacement).
++WidgetPtr
++BrowserWorld::State::FindCueKeyboard() const {
++  for (const WidgetPtr& w: widgets) {
++    if (w && w->GetPlacement() && w->GetPlacement()->visible &&
++        (w->GetPlacement()->name == "CueDockedKeyboard" ||
++         w->GetPlacement()->name.rfind("CueTouchKeyboard", 0) == 0)) {
++      return w;
++    }
++  }
++  return nullptr;
++}
++
+ void
+ BrowserWorld::State::CueAnchorKeyboardToHead() {
+   const vrb::Matrix head = device->GetHeadTransform();
+   const vrb::Vector pos = head.GetTranslation();
+   vrb::Vector fwd = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f)).Normalize();
+   vrb::Vector right = head.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f)).Normalize();
+-  // Sitting or standing with the head nearly level: drop the small roll so the keyboard is level.
++  // Sitting or standing: only the direction the head faces counts, not how far it happens to be
++  // tipped down at a field or up at a tab, so the keyboard opens at the same height every time.
++  if (fwd.y() > -0.75f && fwd.y() < 0.60f) {
++    const vrb::Vector flat(fwd.x(), 0.0f, fwd.z());
++    if (flat.Magnitude() > 0.001f) {
++      fwd = flat.Normalize();
++      right = right - fwd * right.Dot(fwd);
++      right = right.Magnitude() > 0.001f ? right.Normalize() : fwd.Cross(vrb::Vector(0.0f, 1.0f, 0.0f)).Normalize();
++    }
++  }
++  // With the head nearly level: drop the small roll so the keyboard is level.
+   // Lying on one's back (looking up) or on one's side: keep the head's own orientation, so the
+   // keyboard sits "below the eyes" in the direction of the chest.
+   if (fabsf(fwd.y()) < 0.8f) {
+@@ -559,8 +586,15 @@ BrowserWorld::State::CueKeepKeyboardInView() {
+     cueKeyboardAwaySince = -1.0;
+     return;
+   }
+-  for (bool near: cuePokeNear) {
+-    if (near) {
++  // Never under a fingertip, and never while a ray is on the keys.
++  for (const CuePoke& poke: cuePoke) {
++    if (poke.near) {
++      cueKeyboardAwaySince = -1.0;
++      return;
++    }
++  }
++  for (Controller& controller: controllers->GetControllers()) {
++    if (controller.enabled && controller.widget == static_cast<uint32_t>(kb->GetHandle())) {
+       cueKeyboardAwaySince = -1.0;
+       return;
+     }
+@@ -595,6 +629,42 @@ BrowserWorld::State::UpdateCueInputs() {
+     return;
+   }
+   const double now = context->GetTimestamp();
++  if (FindCueKeyboard()) {
++    // Typing. Fingers that brush the thumb, A / X, a stick click and Grip chords would change tab,
++    // window or field in the middle of a word, so they wait. B / Y still goes back, which closes
++    // the keyboard.
++    twoHandPinchActive = twoHandGripActive = false;
++    if (wasOppositeGripActive) {
++      wasOppositeGripActive = false;
++      VRBrowser::HandleGesture(CueGestureOppositeGripOff);
++    }
++    for (CueHandState& hs: cueHands) {
++      hs.middlePinching = hs.ringPinching = hs.pinkyPinching = false;
++      hs.lastMiddleTapTime = -10.0;
++      hs.cooldownUntil = now + 0.30;
++    }
++    for (Controller& c: controllers->GetControllers()) {
++      if (!c.enabled || c.index < 0 || c.index >= 4 || c.mode != ControllerMode::Device) {
++        continue;
++      }
++      CueChordState& cs = cueChords[c.index];
++      cs.axHeld = false;
++      cs.stickXDir = 0;
++      cs.stickUpFired = cs.stickDownHeld = cs.stickDownCloseFired = false;
++      const uint32_t kBack = ControllerDelegate::BUTTON_B | ControllerDelegate::BUTTON_Y;
++      const bool byNow = (c.buttonState & kBack) != 0;
++      const bool byPrev = (c.lastButtonState & kBack) != 0;
++      if (byNow && !byPrev) {
++        cs.byHeld = true;
++        cs.byHoldFired = false;
++        cs.byDownTime = now;
++      } else if (!byNow && cs.byHeld) {
++        cs.byHeld = false;
++        SimulateBack();
++      }
++    }
++    return;
++  }
+   const vrb::Matrix head = device->GetHeadTransform();
+   const vrb::Vector headPos = head.GetTranslation();
+   vrb::Vector headRight = head.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f));
+@@ -630,7 +700,7 @@ BrowserWorld::State::UpdateCueInputs() {
+     if (c.mode == ControllerMode::Hand) {
+       const int maxJoint = std::max(std::max(thumbIdx, indexIdx), std::max(middleIdx, std::max(ringIdx, pinkyIdx)));
+       if (maxJoint >= 0 && static_cast<int>(c.handJointTransforms.size()) > maxJoint && !c.handActionEnabled &&
+-          !cuePokeNear[c.index]) {
++          !cuePoke[c.index].near) {
+         const vrb::Vector thumbP = c.handJointTransforms[thumbIdx].GetTranslation();
+         const vrb::Vector indexP = c.handJointTransforms[indexIdx].GetTranslation();
+         const vrb::Vector middleP = c.handJointTransforms[middleIdx].GetTranslation();
+@@ -742,7 +812,7 @@ BrowserWorld::State::UpdateCueInputs() {
+       CueHandState& hs = cueHands[c.index];
+       const int maxJoint = std::max(std::max(thumbIdx, indexIdx), std::max(middleIdx, std::max(ringIdx, pinkyIdx)));
+       if (maxJoint < 0 || static_cast<int>(c.handJointTransforms.size()) <= maxJoint || c.handActionEnabled ||
+-          cuePokeNear[c.index]) {
++          cuePoke[c.index].near) {
+         hs.middlePinching = false;
+         hs.ringPinching = false;
+         hs.pinkyPinching = false;
+@@ -1029,6 +1099,7 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+         controller.widget = 0;
+       }
+     }
++    cueReported.fill(false);
+     return;
+   }
+   EnsureControllerFocused();
+@@ -1051,6 +1122,11 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+                                        jboolean(false), controller.pointerX, controller.pointerY);
+           controller.widget = 0;
+       }
++      if (controller.index >= 0 && controller.index < 4) {
++        cuePoke[controller.index].Reset();
++        cueAim[controller.index].Forget();
++        cueReported[controller.index] = false;
++      }
+       continue;
+     }
+     if (controller.index != device->GazeModeIndex()) {
+@@ -1084,16 +1160,23 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+     vrb::Vector start = controller.StartPoint();
+     vrb::Vector direction = controller.Direction();
+ 
+-    // Cue's touch keyboard: a fingertip at the keyboard acts as a pointer straight into it, and
+-    // pushing the tip through the keys' surface is a press. Hand tracking only; rays still work.
+-    if (controller.index >= 0 && controller.index < 4) {
++    bool cueOnKeyboard = false;
++    if (controller.index >= 0 && controller.index < 4 && !externalVR->IsPresenting()) {
+       const int ci = controller.index;
+-      bool pokeNear = false;
+-      bool pokeDown = false;
+-      bool pokeArmed = false;
++      const double now = context->GetTimestamp();
++      CuePoke& poke = cuePoke[ci];
++      CueSteadyAim& aim = cueAim[ci];
++      const bool wasPoking = poke.down;
++      wasPressed = cueReported[ci];
++
++      // Finger typing, when it is switched on: a fingertip at the keys is a pointer straight into
++      // them, and pushing it through their surface is a press. Hand tracking only. The ray and the
++      // pinch work at the same time, and a press that has begun is finished by whatever began it.
++      vrb::Vector pokeStart, pokeDirection;
++      bool atKeys = false;
++      float tipDistance = 0.0f;
+       const int tipIdx = device->GetHandTrackingJointIndex(HandTrackingJoints::IndexTip);
+-      WidgetPtr kb = (controller.mode == ControllerMode::Hand && !controller.handActionEnabled &&
+-                      !externalVR->IsPresenting() && tipIdx >= 0 &&
++      WidgetPtr kb = (controller.mode == ControllerMode::Hand && !controller.handActionEnabled && tipIdx >= 0 &&
+                       static_cast<int>(controller.handJointTransforms.size()) > tipIdx)
+                      ? FindCueTouchKeyboard() : nullptr;
+       if (kb) {
+@@ -1105,49 +1188,56 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+           if (n.Magnitude() > 0.001f) {
+             n = n.Normalize();
+             const float kProbe = 0.10f;
+-            const vrb::Vector probeStart = tip + n * kProbe;
+-            const vrb::Vector probeDir = n * -1.0f;
++            pokeStart = tip + n * kProbe;
++            pokeDirection = n * -1.0f;
+             vrb::Vector result, normal;
+             bool inside = false;
+             float dist = 0.0f;
+-            if (kb->TestControllerIntersection(probeStart, probeDir, result, normal, false, inside, dist) && inside) {
+-              const float signedDist = dist - kProbe; // > 0: in front of the keys; < 0: pushed through
+-              if (signedDist < 0.08f && signedDist > -0.08f) {
+-                pokeNear = true;
+-                const double now = context->GetTimestamp();
+-                if (cuePokeDown[ci]) {
+-                  // Lifting the finger 1.4 cm lets go, so the next key comes quickly.
+-                  pokeDown = signedDist < 0.014f;
+-                } else {
+-                  // The tip joint sits under the nail; 8 mm in front is the pad touching the key.
+-                  // A new press waits 70 ms after the last one so tracking jitter cannot double a letter.
+-                  pokeDown = cuePokeArmed[ci] && signedDist < 0.008f && (now - cuePokeLastPress[ci]) > 0.07;
+-                  if (pokeDown) {
+-                    cuePokeLastPress[ci] = now;
+-                    cuePokeLockStart[ci] = probeStart;
+-                  }
+-                }
+-                // A press only starts from in front of the keys, never from a hand coming up behind them.
+-                pokeArmed = pokeDown || signedDist >= 0.008f || cuePokeArmed[ci];
+-                // While a key is held, the finger may drift sideways: the press stays on the key it began on.
+-                start = (cuePokeDown[ci] || pokeDown) ? cuePokeLockStart[ci] : probeStart;
+-                direction = probeDir;
+-              }
+-            }
++            atKeys = kb->TestControllerIntersection(pokeStart, pokeDirection, result, normal, false, inside, dist) && inside;
++            tipDistance = dist - kProbe;
+           }
+         }
+       }
+-      if (pokeNear || cuePokeDown[ci]) {
+-        wasPressed = cuePokeDown[ci];
+-        pressed = pokeDown;
+-        if (!pokeNear && cuePokeDown[ci]) {
+-          // Released by leaving the keys: let go on the key the press began on.
+-          start = cuePokeLockStart[ci];
++      poke.Update(atKeys, tipDistance, wasPressed && !wasPoking, now);
++      if (poke.down && !wasPoking) {
++        cuePokeLockStart[ci] = pokeStart;
++        cuePokeLockDirection[ci] = pokeDirection;
++      }
++
++      if (poke.owns || wasPoking) {
++        pressed = poke.down;
++        // From press to release the finger may drift sideways: the press stays on its first key.
++        const bool held = poke.down || wasPoking;
++        start = held ? cuePokeLockStart[ci] : pokeStart;
++        direction = held ? cuePokeLockDirection[ci] : pokeDirection;
++        cueOnKeyboard = true;
++        aim.Forget();
++      } else {
++        // Ray typing. A pinch or a trigger pull shifts the ray while it closes, so on the keyboard
++        // the press goes where the ray pointed just before, and stays there until the release.
++        WidgetPtr open = FindCueKeyboard();
++        cueOnKeyboard = open && controller.widget && controller.widget == static_cast<uint32_t>(open->GetHandle());
++        CueRay ray;
++        const vrb::Vector unit = direction.Normalize();
++        ray.start = { start.x(), start.y(), start.z() };
++        ray.direction = { unit.x(), unit.y(), unit.z() };
++        if (cueOnKeyboard && !movingWidget && (pressed || wasPressed)) {
++          const CueRay steady = (pressed && !wasPressed) ? aim.Press(ray, now) : aim.Hold(ray);
++          if (aim.locked) {
++            start = vrb::Vector(steady.start[0], steady.start[1], steady.start[2]);
++            direction = vrb::Vector(steady.direction[0], steady.direction[1], steady.direction[2]);
++          }
++          if (!pressed) {
++            aim.locked = false;
++          }
++        } else {
++          aim.locked = false;
++          aim.Remember(ray, now);
+         }
+       }
+-      cuePokeNear[ci] = pokeNear;
+-      cuePokeDown[ci] = pokeDown;
+-      cuePokeArmed[ci] = pokeNear && pokeArmed;
++      cueReported[ci] = pressed;
++    } else if (controller.index >= 0 && controller.index < 4) {
++      cueReported[controller.index] = pressed;
+     }
+ 
+     if (!controller.focused) {
+@@ -1164,7 +1254,9 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+ 
+     bool isResizing = resizingWidget && resizingWidget->IsResizingActive();
+     WidgetPtr previousWidget = controller.widget ? GetWidget(controller.widget) : nullptr;
+-    bool isDragging = pressed && wasPressed && previousWidget && !isResizing;
++    // A key is typed when it is let go. On the keyboard the release therefore goes to the widget the
++    // press began on even if the ray has just slipped off its edge; before, that lost the letter.
++    bool isDragging = wasPressed && previousWidget && !isResizing && (pressed || cueOnKeyboard);
+     if (isDragging) {
+       vrb::Vector result;
+       vrb::Vector normal;
+@@ -1296,7 +1388,7 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+           if (std::abs(y) > 0.2f) cueStickDepth += y * (keyboard ? 0.007f : 0.035f);
+         }
+         // Direct fingertip presses move with the finger even though key taps use a locked ray.
+-        if (keyboard && controller.index < 4 && cuePokeDown[controller.index]) {
++        if (keyboard && controller.index < 4 && cuePoke[controller.index].down) {
+           int i = device->GetHandTrackingJointIndex(HandTrackingJoints::IndexTip);
+           if (i >= 0 && i < static_cast<int>(controller.handJointTransforms.size())) {
+             auto tip = controller.handJointTransforms[i].GetTranslation();
+@@ -1307,6 +1399,17 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+         auto result = WidgetPlacement::Create(*cueOrigin);
+         auto pos = cueOrigin->translation * unit + displacement + aim * cueReach;
+         pos.z() = cueOrigin->translation.z() * unit + displacement.z() * (keyboard ? 1.f : 4.f) + cueStickDepth;
++        if (cueOrigin->name == "CueDockedKeyboard") {
++          // Stays near its window: never behind it, never out of reach of the ray.
++          pos.x() = std::clamp(pos.x(), -2.5f, 2.5f);
++          pos.y() = std::clamp(pos.y(), -2.2f, 0.8f);
++          pos.z() = std::clamp(cueOrigin->translation.z() * unit + displacement.z() + cueStickDepth, 0.2f, 6.0f);
++          result->translation = pos * (1.f / unit);
++          drag->SetPlacement(result);
++          aRelayoutWidgets = true;
++          controller.lastButtonState = controller.buttonState;
++          continue;
++        }
+         pos.x() = std::clamp(pos.x(), keyboard ? -0.8f : -9.f, keyboard ? 0.8f : 9.f);
+         pos.y() = std::clamp(pos.y(), keyboard ? -0.65f : -3.f, keyboard ? 0.15f : 3.5f);
+         if (keyboard) pos.z() = std::clamp(pos.z(), -1.4f, -0.20f);
+@@ -2375,14 +2478,20 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
+   m.movingWidget = WidgetMover::Create();
+   auto placement = widget->GetPlacement();
+   bool keyboard = placement->name.rfind("CueTouchKeyboard", 0) == 0;
+-  if (keyboard || (WidgetMoveBehaviour)aMoveBehaviour == WidgetMoveBehaviour::WINDOW) {
++  WidgetPtr dock = placement->name == "CueDockedKeyboard" ? m.GetWidget(placement->parentHandle) : nullptr;
++  if (keyboard || dock || (WidgetMoveBehaviour)aMoveBehaviour == WidgetMoveBehaviour::WINDOW) {
+     m.cueOrigin = WidgetPlacement::Create(*placement);
+     auto frame = m.rootTransparent->GetTransform();
+     if (keyboard) frame = frame.PostMultiply(m.cueKeyboardAnchor);
++    if (dock) frame = frame.PostMultiply(dock->GetTransform());
+     m.cueDragFrame = frame.AfineInverse();
+     m.cueStart = m.cueDragFrame.MultiplyPosition(start);
+     m.cueDirection = m.cueDragFrame.MultiplyDirection(direction);
+     m.cueReach = std::clamp((placement->translation * WidgetPlacement::kWorldDPIRatio - m.cueStart).Magnitude(), 0.25f, 8.0f);
++    if (dock) {
++      const auto at = m.rootTransparent->GetTransform().PostMultiply(widget->GetTransform()).GetTranslation();
++      m.cueReach = std::clamp((at - start).Magnitude(), 0.25f, 8.0f);
++    }
+     m.cueStickDepth = 0;
+   }
+   WidgetPtr parent;
+diff --git a/app/src/main/cpp/CuePress.h b/app/src/main/cpp/CuePress.h
+new file mode 100644
+index 0000000..a01bf17
+--- /dev/null
++++ b/app/src/main/cpp/CuePress.h
+@@ -0,0 +1,154 @@
++/* -*- Mode: C++; tab-width: 20; indent-tabs-mode: nil; c-basic-offset: 2 -*-
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// How Cue decides that a key was pressed. Nothing here depends on OpenXR, JNI or the scene, so it
++// is tested on a computer: see quest/test/cue_press_test.cpp in the Cue repository.
++
++#ifndef VRBROWSER_CUE_PRESS_H
++#define VRBROWSER_CUE_PRESS_H
++
++#include <array>
++#include <cmath>
++#include <cstddef>
++
++namespace crow {
++
++// A fingertip against the keyboard. Distances are metres along the keyboard's normal: more than 0
++// is in front of the keys, less than 0 is pushed through them.
++class CuePoke {
++public:
++  static constexpr float kPressAt = 0.004f;    // the finger pad reaches the key
++  static constexpr float kReleaseAt = 0.018f;  // 14 mm of travel between press and release
++  static constexpr float kArmAt = 0.022f;      // a press only starts from clearly in front
++  static constexpr float kOwnsWithin = 0.035f; // closer than this the finger is the pointer
++  static constexpr float kReach = 0.080f;      // further away than this it is not at the keyboard
++  static constexpr float kThrough = -0.090f;   // pushed this far through, the key is let go
++  static constexpr double kMinGap = 0.10;      // seconds between two presses of one finger
++
++  // aAtKeys: the fingertip is over the keyboard's outline. aOtherPressHeld: a pinch or trigger
++  // press that began before the finger arrived; it always finishes first.
++  void Update(const bool aAtKeys, const float aDistance, const bool aOtherPressHeld, const double aNow) {
++    near = aAtKeys && aDistance < kReach && aDistance > kThrough;
++    if (!near) {
++      down = armed = owns = lifting = false;
++      return;
++    }
++    if (down) {
++      if (aDistance >= kReleaseAt) {
++        down = false;
++        lifting = true;
++      }
++    } else if (aOtherPressHeld) {
++      armed = lifting = false;
++    } else if (aDistance >= kArmAt) {
++      armed = true;
++      lifting = false;
++    } else if (aDistance < -kReleaseAt) {
++      // A hand coming up from behind the keys, or resting inside them.
++      armed = lifting = false;
++    } else if (armed && aDistance <= kPressAt && (aNow - lastPress) >= kMinGap) {
++      down = true;
++      armed = false;
++      lastPress = aNow;
++    }
++    owns = down || ((armed || lifting) && aDistance < kOwnsWithin);
++  }
++
++  void Reset() { near = down = armed = owns = lifting = false; }
++
++  bool near = false;
++  bool down = false;
++  bool armed = false;
++  // True while the finger is the pointer. At any other time the ray and the pinch keep working.
++  bool owns = false;
++  double lastPress = -10.0;
++
++private:
++  bool lifting = false; // released, not yet far enough in front to press again
++};
++
++struct CueRay {
++  std::array<float, 3> start{};
++  std::array<float, 3> direction{}; // unit length
++};
++
++// Pinching moves the hand, and pulling a trigger moves the controller. The press therefore uses
++// where the ray pointed just before, and stays there until the ray clearly leaves.
++class CueSteadyAim {
++public:
++  static constexpr double kLookBack = 0.09;    // seconds a pinch takes to close
++  static constexpr double kOldest = 0.20;
++  static constexpr float kPinchShift = 0.070f; // radians (4 degrees): more is a sweep, not a pinch
++  static constexpr float kLetGo = 0.061f;      // radians (3.5 degrees): the hand is dragging
++
++  void Remember(const CueRay& aRay, const double aNow) {
++    rays[next] = aRay;
++    times[next] = aNow;
++    next = (next + 1) % kKept;
++    if (count < kKept) {
++      count++;
++    }
++  }
++
++  // The first frame of a press: the ray to press with.
++  CueRay Press(const CueRay& aRay, const double aNow) {
++    lockedRay = aRay;
++    // The newest ray that is at least kLookBack old.
++    for (size_t i = 1; i <= count; ++i) {
++      const size_t at = (next + kKept - i) % kKept;
++      const double age = aNow - times[at];
++      if (age > kOldest) {
++        break;
++      }
++      if (age >= kLookBack) {
++        if (Angle(rays[at], aRay) <= kPinchShift) {
++          lockedRay = rays[at];
++        }
++        break;
++      }
++    }
++    pressedWith = aRay;
++    locked = true;
++    return lockedRay;
++  }
++
++  // Every later frame, and the frame on which the press ends.
++  CueRay Hold(const CueRay& aRay) {
++    if (locked && Angle(pressedWith, aRay) > kLetGo) {
++      locked = false;
++    }
++    return locked ? lockedRay : aRay;
++  }
++
++  void Forget() {
++    locked = false;
++    count = next = 0;
++  }
++
++  bool locked = false;
++
++private:
++  static constexpr size_t kKept = 32;
++
++  static float Angle(const CueRay& a, const CueRay& b) {
++    const auto& p = a.direction;
++    const auto& q = b.direction;
++    const float x = p[1] * q[2] - p[2] * q[1];
++    const float y = p[2] * q[0] - p[0] * q[2];
++    const float z = p[0] * q[1] - p[1] * q[0];
++    return std::atan2(std::sqrt(x * x + y * y + z * z), p[0] * q[0] + p[1] * q[1] + p[2] * q[2]);
++  }
++
++  std::array<CueRay, kKept> rays{};
++  std::array<double, kKept> times{};
++  size_t next = 0;
++  size_t count = 0;
++  CueRay lockedRay;
++  CueRay pressedWith;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_CUE_PRESS_H
+diff --git a/app/src/main/res/drawable/ic_cue_just_for_now.xml b/app/src/main/res/drawable/ic_cue_just_for_now.xml
+new file mode 100644
+index 0000000..fbe7eb2
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_cue_just_for_now.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Cue: a clock, for a tab that clears by itself -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2"
++        android:pathData="M12,3 A9,9 0 1,1 11.99,3 Z" />
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M12,7 L12,12 L15.5,14" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_cue_keep.xml b/app/src/main/res/drawable/ic_cue_keep.xml
+new file mode 100644
+index 0000000..5bbba84
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_cue_keep.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Cue: a pin, for keeping a tab -->
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp" android:height="24dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF"
++        android:pathData="M8,3 L16,3 L16,5 L15,5 L15,10 L18,13 L18,15 L13,15 L13,21 L12,22 L11,21 L11,15 L6,15 L6,13 L9,10 L9,5 L8,5 Z" />
++</vector>
+diff --git a/app/src/main/res/layout/hamburger_menu.xml b/app/src/main/res/layout/hamburger_menu.xml
+index e8e06da..43e6311 100644
+--- a/app/src/main/res/layout/hamburger_menu.xml
++++ b/app/src/main/res/layout/hamburger_menu.xml
+@@ -5,15 +5,15 @@
+     <LinearLayout
+         android:id="@+id/menuContainer"
+         android:layout_width="match_parent"
+-        android:layout_height="wrap_content"
++        android:layout_height="match_parent"
+         android:orientation="vertical">
+ 
+         <com.igalia.wolvic.ui.views.CustomRecyclerView
+             android:id="@+id/list"
+             style="@style/customRecyclerViewStyle"
+             android:layout_width="match_parent"
+-            android:layout_height="match_parent"
+-            android:layout_gravity="center_vertical"
++            android:layout_height="0dp"
++            android:layout_weight="1"
+             android:background="@drawable/context_menu_background"
+             android:divider="@null"
+             android:dividerHeight="0dp"
+diff --git a/app/src/main/res/layout/navigation_bar_navigation.xml b/app/src/main/res/layout/navigation_bar_navigation.xml
+index 1acda0c..4c14cb3 100644
+--- a/app/src/main/res/layout/navigation_bar_navigation.xml
++++ b/app/src/main/res/layout/navigation_bar_navigation.xml
+@@ -47,14 +47,17 @@
+             android:layout_weight="0"
+             android:src="@drawable/ic_icon_forward"
+             android:tooltipText="@string/forward_tooltip"
++            app:visibleGone="@{false}"
+             android:enabled="@{viewmodel.canGoForward}"
+             app:privateMode="@{viewmodel.isPrivateSession}"/>
+ 
++        <!-- Cue: only while a page is loading, to stop it. Forward, reload and home are in the menu. -->
+         <RelativeLayout
+             style="?attr/navigationBarButtonStyle"
+             android:layout_marginStart="@dimen/nav_button_margin"
+             android:layout_weight="0"
+-            android:padding="0dp" >
++            android:padding="0dp"
++            app:visibleGone="@{viewmodel.isLoading}">
+ 
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/reloadButton"
+@@ -84,7 +87,7 @@
+             android:src="@drawable/ic_icon_home"
+             android:tooltipText="@string/home_tooltip"
+             app:privateMode="@{viewmodel.isPrivateSession}"
+-            app:visibleGone="@{!viewmodel.isKioskMode}" />
++            app:visibleGone="@{false}" />
+ 
+         <com.igalia.wolvic.ui.views.NavigationURLBar
+             android:id="@+id/urlBar"
+@@ -152,6 +155,46 @@
+                 android:background="@drawable/downloads_badge"/>
+         </RelativeLayout>
+ 
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/newTabButton"
++            style="?attr/navigationBarButtonStyle"
++            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_weight="0"
++            android:src="@drawable/ic_icon_newtab"
++            android:tooltipText="@{viewmodel.isPrivateSession ? @string/new_private_tab : @string/new_tab}"
++            app:privateMode="@{viewmodel.isPrivateSession}"
++            app:visibleGone="@{!viewmodel.isKioskMode}" />
++
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/allTabsButton"
++            style="?attr/navigationBarButtonStyle"
++            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_weight="0"
++            android:src="@drawable/ic_icon_tray_tabs"
++            android:tooltipText="@string/cue_all_tabs"
++            app:privateMode="@{viewmodel.isPrivateSession}"
++            app:visibleGone="@{!viewmodel.isKioskMode}" />
++
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/closeTabButton"
++            style="?attr/navigationBarButtonStyle"
++            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_weight="0"
++            android:src="@drawable/ic_icon_exit"
++            android:tooltipText="@string/cue_close_tab"
++            app:privateMode="@{viewmodel.isPrivateSession}"
++            app:visibleGone="@{!viewmodel.isKioskMode}" />
++
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/vanishButton"
++            style="?attr/navigationBarButtonStyle"
++            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_weight="0"
++            android:src="@{viewmodel.isPrivateSession ? @drawable/ic_icon_tray_private_browsing_on_v2 : @drawable/ic_icon_tray_private_browsing_v2}"
++            android:tooltipText="@{viewmodel.isPrivateSession ? @string/private_browsing_exit_tooltip : @string/private_browsing_enter_tooltip}"
++            app:privateMode="@{viewmodel.isPrivateSession}"
++            app:visibleGone="@{!viewmodel.isKioskMode}" />
++
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/menuButton"
+             style="?attr/navigationBarButtonStyle"
+diff --git a/app/src/main/res/layout/options_display.xml b/app/src/main/res/layout/options_display.xml
+index 2d3248d..e9acea6 100644
+--- a/app/src/main/res/layout/options_display.xml
++++ b/app/src/main/res/layout/options_display.xml
+@@ -99,6 +99,7 @@
+ 
+                 <com.igalia.wolvic.ui.views.settings.RadioGroupSetting
+                     android:id="@+id/tabs_location_radio"
++                    android:visibility="gone"
+                     android:layout_width="match_parent"
+                     android:layout_height="wrap_content"
+                     app:description="@string/display_options_tabs_location"
+diff --git a/app/src/main/res/layout/tabs_bar_horizontal.xml b/app/src/main/res/layout/tabs_bar_horizontal.xml
+index 848ceda..cb83f70 100644
+--- a/app/src/main/res/layout/tabs_bar_horizontal.xml
++++ b/app/src/main/res/layout/tabs_bar_horizontal.xml
+@@ -8,12 +8,9 @@
+         <variable
+             name="syncAccountEnabled"
+             type="androidx.lifecycle.LiveData&lt;Boolean&gt;" />
+-
+-        <variable
+-            name="viewModel"
+-            type="com.igalia.wolvic.ui.viewmodel.WindowViewModel" />
+     </data>
+ 
++    <!-- Cue: the strip of just-for-now tabs, joined to the top edge of the window. -->
+     <LinearLayout
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+@@ -37,33 +34,36 @@
+             android:tooltipText="@string/fxa_sync"
+             app:visibleGone="@{syncAccountEnabled}" />
+ 
+-        <com.igalia.wolvic.ui.views.UIButton
+-            android:id="@+id/add_tab"
+-            android:layout_width="64dp"
+-            android:layout_height="match_parent"
+-            android:layout_marginStart="4dp"
+-            android:layout_marginTop="4dp"
+-            android:layout_marginEnd="2dp"
+-            android:layout_marginBottom="4dp"
+-            android:background="@drawable/tab_add_background"
+-            android:padding="8dp"
+-            android:scaleType="centerInside"
+-            android:src="@drawable/ic_icon_newtab"
+-            android:tint="@color/rhino"
+-            android:tooltipText="@{viewModel.isPrivateSession ? @string/new_private_tab : @string/new_tab}" />
+-
+-        <com.igalia.wolvic.ui.views.CustomRecyclerView
+-            android:id="@+id/tabsRecyclerView"
+-            style="@style/customRecyclerViewStyle"
++        <FrameLayout
+             android:layout_width="0dp"
+             android:layout_height="match_parent"
+             android:layout_margin="2dp"
+-            android:layout_weight="1"
+-            android:orientation="horizontal"
+-            android:overScrollMode="never"
+-            android:scrollbars="horizontal"
+-            app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
+-            tools:listitem="@layout/tabs_bar_item_horizontal" />
++            android:layout_weight="1">
++
++            <TextView
++                android:id="@+id/tabs_empty"
++                android:layout_width="match_parent"
++                android:layout_height="match_parent"
++                android:gravity="center_vertical"
++                android:paddingStart="14dp"
++                android:paddingEnd="14dp"
++                android:shadowColor="#00000000"
++                android:text="@string/cue_strip_empty"
++                android:textColor="@color/fog"
++                android:textSize="16sp"
++                android:visibility="gone" />
++
++            <com.igalia.wolvic.ui.views.CustomRecyclerView
++                android:id="@+id/tabsRecyclerView"
++                style="@style/customRecyclerViewStyle"
++                android:layout_width="match_parent"
++                android:layout_height="match_parent"
++                android:orientation="horizontal"
++                android:overScrollMode="never"
++                android:scrollbars="horizontal"
++                app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
++                tools:listitem="@layout/tabs_bar_item_horizontal" />
++        </FrameLayout>
+ 
+     </LinearLayout>
+-</layout>
+\ No newline at end of file
++</layout>
+diff --git a/app/src/main/res/layout/tabs_bar_item_horizontal.xml b/app/src/main/res/layout/tabs_bar_item_horizontal.xml
+index bfe207d..9f4d9ab 100644
+--- a/app/src/main/res/layout/tabs_bar_item_horizontal.xml
++++ b/app/src/main/res/layout/tabs_bar_item_horizontal.xml
+@@ -1,73 +1,83 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <com.igalia.wolvic.ui.views.TabsBarItem xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
+     xmlns:tools="http://schemas.android.com/tools"
+     android:layout_width="@dimen/horizontal_tabs_bar_item_width"
+     android:layout_height="match_parent"
+-    xmlns:app="http://schemas.android.com/apk/res-auto"
+-    tools:layout_height="match_parent"
+-    android:padding="1dp">
++    android:padding="1dp"
++    tools:layout_height="match_parent">
+ 
+-    <RelativeLayout
++    <LinearLayout
+         android:id="@+id/tab_details"
+-        android:layout_width="wrap_content"
++        android:layout_width="match_parent"
+         android:layout_height="match_parent"
+         android:background="@drawable/tabs_bar_item_bg"
+-        android:duplicateParentState="true">
++        android:duplicateParentState="true"
++        android:gravity="center_vertical"
++        android:orientation="horizontal">
+ 
+         <ImageView
+             android:id="@+id/tab_favicon"
+             android:layout_width="24dp"
+             android:layout_height="24dp"
+-            android:layout_marginStart="4dp"
+-            android:layout_marginEnd="4dp"
+-            android:layout_alignParentStart="true"
+-            android:layout_centerInParent="true"
+-            android:scaleType="fitCenter"
+-            android:src="@drawable/ic_icon_globe" />
++            android:layout_marginStart="8dp"
++            android:layout_marginEnd="6dp"
++            android:scaleType="fitCenter" />
+ 
+-        <LinearLayout
+-            android:layout_width="wrap_content"
++        <TextView
++            android:id="@+id/tab_title"
++            android:layout_width="0dp"
+             android:layout_height="wrap_content"
+-            android:layout_centerVertical="true"
+-            android:layout_toStartOf="@id/tab_close_button"
+-            android:layout_toEndOf="@id/tab_favicon"
+-            android:orientation="vertical">
++            android:layout_weight="1"
++            android:ellipsize="end"
++            android:gravity="start"
++            android:lines="1"
++            android:shadowColor="#00000000"
++            android:textColor="#ffffff"
++            android:textSize="16sp"
++            tools:text="Title of the page" />
+ 
+-            <TextView
+-                android:id="@+id/tab_title"
+-                android:layout_width="match_parent"
+-                android:layout_height="wrap_content"
+-                android:ellipsize="end"
+-                android:gravity="start"
+-                android:lines="1"
+-                android:shadowColor="#00000000"
+-                android:textColor="#ffffff"
+-                android:textSize="16sp"
+-                android:textStyle="normal"
+-                tools:text="Title of the page" />
++        <TextView
++            android:id="@+id/tab_subtitle"
++            android:layout_width="0dp"
++            android:layout_height="0dp"
++            android:visibility="gone" />
+ 
+-            <TextView
+-                android:id="@+id/tab_subtitle"
+-                android:layout_width="match_parent"
+-                android:layout_height="wrap_content"
+-                android:visibility="gone" />
+-        </LinearLayout>
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/tab_keep_button"
++            style="@style/Widget.Material3.Button.TextButton.Icon"
++            android:layout_width="wrap_content"
++            android:layout_height="match_parent"
++            android:contentDescription="@string/cue_keep_tab"
++            android:insetTop="0dp"
++            android:insetBottom="0dp"
++            android:minWidth="40dp"
++            android:paddingStart="8dp"
++            android:paddingEnd="8dp"
++            android:textAllCaps="false"
++            android:textColor="#ffffff"
++            android:textSize="14sp"
++            app:icon="@drawable/ic_cue_keep"
++            app:iconGravity="textStart"
++            app:iconPadding="2dp"
++            app:iconSize="20dp"
++            app:iconTint="@drawable/tab_close_icon_color" />
+ 
+         <com.google.android.material.button.MaterialButton
+             android:id="@+id/tab_close_button"
+             style="@style/Widget.Material3.Button.TextButton.Icon"
+-            android:layout_width="wrap_content"
++            android:layout_width="40dp"
+             android:layout_height="match_parent"
+-            android:layout_alignParentEnd="true"
+-            android:layout_centerVertical="true"
+-            android:minWidth="44dp"
++            android:contentDescription="@string/cue_close_tab"
++            android:insetTop="0dp"
++            android:insetBottom="0dp"
++            android:minWidth="40dp"
+             android:padding="0dp"
+             app:icon="@drawable/ic_icon_exit"
+             app:iconGravity="textStart"
+             app:iconPadding="0dp"
+             app:iconSize="20dp"
+             app:iconTint="@drawable/tab_close_icon_color" />
++    </LinearLayout>
+ 
+-    </RelativeLayout>
+-
+-</com.igalia.wolvic.ui.views.TabsBarItem>
+\ No newline at end of file
++</com.igalia.wolvic.ui.views.TabsBarItem>
+diff --git a/app/src/main/res/layout/tabs_bar_item_vertical.xml b/app/src/main/res/layout/tabs_bar_item_vertical.xml
+index 5201e5d..31508c8 100644
+--- a/app/src/main/res/layout/tabs_bar_item_vertical.xml
++++ b/app/src/main/res/layout/tabs_bar_item_vertical.xml
+@@ -1,36 +1,33 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <com.igalia.wolvic.ui.views.TabsBarItem xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto"
+     xmlns:tools="http://schemas.android.com/tools"
+     android:layout_width="match_parent"
+-    xmlns:app="http://schemas.android.com/apk/res-auto"
+-    tools:layout_width='match_parent'
+     android:layout_height="@dimen/vertical_tabs_bar_item_height"
+-    android:padding="1dp">
++    android:padding="1dp"
++    tools:layout_width="match_parent">
+ 
+-    <RelativeLayout
++    <LinearLayout
+         android:id="@+id/tab_details"
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+         android:background="@drawable/tabs_bar_item_bg"
+-        android:duplicateParentState="true">
++        android:duplicateParentState="true"
++        android:gravity="center_vertical"
++        android:orientation="horizontal">
+ 
+         <ImageView
+             android:id="@+id/tab_favicon"
+             android:layout_width="24dp"
+             android:layout_height="24dp"
+-            android:layout_marginStart="4dp"
+-            android:layout_marginEnd="4dp"
+-            android:layout_alignParentStart="true"
+-            android:layout_centerInParent="true"
+-            android:scaleType="fitCenter"
+-            android:src="@drawable/ic_icon_globe" />
++            android:layout_marginStart="8dp"
++            android:layout_marginEnd="8dp"
++            android:scaleType="fitCenter" />
+ 
+         <LinearLayout
+-            android:layout_width="wrap_content"
++            android:layout_width="0dp"
+             android:layout_height="wrap_content"
+-            android:layout_centerVertical="true"
+-            android:layout_toStartOf="@id/tab_close_button"
+-            android:layout_toEndOf="@id/tab_favicon"
++            android:layout_weight="1"
+             android:orientation="vertical">
+ 
+             <TextView
+@@ -42,8 +39,7 @@
+                 android:lines="1"
+                 android:shadowColor="#00000000"
+                 android:textColor="#ffffff"
+-                android:textSize="14sp"
+-                android:textStyle="normal"
++                android:textSize="16sp"
+                 tools:text="Title of the page" />
+ 
+             <TextView
+@@ -54,26 +50,42 @@
+                 android:gravity="start"
+                 android:lines="1"
+                 android:shadowColor="#00000000"
+-                android:textColor="#ffffff"
++                android:textColor="@color/fog"
+                 android:textSize="12sp"
+-                android:textStyle="normal"
+                 tools:text="example.com" />
+         </LinearLayout>
+ 
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/tab_keep_button"
++            style="@style/Widget.Material3.Button.TextButton.Icon"
++            android:layout_width="40dp"
++            android:layout_height="match_parent"
++            android:contentDescription="@string/cue_just_for_now_tab"
++            android:insetTop="0dp"
++            android:insetBottom="0dp"
++            android:minWidth="40dp"
++            android:padding="0dp"
++            app:icon="@drawable/ic_cue_just_for_now"
++            app:iconGravity="textStart"
++            app:iconPadding="0dp"
++            app:iconSize="20dp"
++            app:iconTint="@drawable/tab_close_icon_color" />
++
+         <com.google.android.material.button.MaterialButton
+             android:id="@+id/tab_close_button"
+             style="@style/Widget.Material3.Button.TextButton.Icon"
+-            android:layout_width="wrap_content"
++            android:layout_width="40dp"
+             android:layout_height="match_parent"
+-            android:layout_alignParentEnd="true"
+-            android:layout_centerVertical="true"
+-            android:minWidth="32dp"
++            android:contentDescription="@string/cue_close_tab"
++            android:insetTop="0dp"
++            android:insetBottom="0dp"
++            android:minWidth="40dp"
+             android:padding="0dp"
+             app:icon="@drawable/ic_icon_exit"
+             app:iconGravity="textStart"
+             app:iconPadding="0dp"
+-            app:iconSize="16dp"
++            app:iconSize="20dp"
+             app:iconTint="@drawable/tab_close_icon_color" />
+-    </RelativeLayout>
++    </LinearLayout>
+ 
+-</com.igalia.wolvic.ui.views.TabsBarItem>
+\ No newline at end of file
++</com.igalia.wolvic.ui.views.TabsBarItem>
+diff --git a/app/src/main/res/layout/tabs_bar_vertical.xml b/app/src/main/res/layout/tabs_bar_vertical.xml
+index ee6e28c..8d13b55 100644
+--- a/app/src/main/res/layout/tabs_bar_vertical.xml
++++ b/app/src/main/res/layout/tabs_bar_vertical.xml
+@@ -3,17 +3,7 @@
+     xmlns:app="http://schemas.android.com/apk/res-auto"
+     xmlns:tools="http://schemas.android.com/tools">
+ 
+-    <data>
+-
+-        <variable
+-            name="syncAccountEnabled"
+-            type="androidx.lifecycle.LiveData&lt;Boolean&gt;" />
+-
+-        <variable
+-            name="viewModel"
+-            type="com.igalia.wolvic.ui.viewmodel.WindowViewModel" />
+-    </data>
+-
++    <!-- Cue: the kept tabs, joined to the left edge of the window. -->
+     <LinearLayout
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+@@ -21,51 +11,25 @@
+         android:orientation="vertical"
+         tools:layout_width="@dimen/vertical_tabs_bar_width">
+ 
+-        <com.google.android.material.button.MaterialButton
+-            android:id="@+id/sync_tabs"
+-            android:layout_width="match_parent"
+-            android:layout_height="48dp"
+-            android:layout_marginStart="4dp"
+-            android:layout_marginTop="4dp"
+-            android:layout_marginEnd="4dp"
+-            android:layout_marginBottom="0dp"
+-            android:background="@drawable/tab_add_background"
+-            android:scaleType="fitCenter"
+-            android:text="@string/fxa_sync"
+-            android:textColor="@color/rhino"
+-            app:backgroundTint="@null"
+-            app:icon="@drawable/ic_icon_settings_sign_in"
+-            app:iconGravity="start"
+-            app:iconPadding="0dp"
+-            app:iconSize="24dp"
+-            app:iconTint="@color/rhino"
+-            app:visibleGone="@{syncAccountEnabled}" />
+-
+-        <com.google.android.material.button.MaterialButton
+-            android:id="@+id/add_tab"
++        <TextView
+             android:layout_width="match_parent"
+-            android:layout_height="48dp"
+-            android:layout_marginStart="4dp"
+-            android:layout_marginTop="4dp"
+-            android:layout_marginEnd="4dp"
+-            android:layout_marginBottom="0dp"
+-            android:background="@drawable/tab_add_background"
+-            android:scaleType="fitCenter"
+-            android:text="@{viewModel.isPrivateSession ? @string/new_private_tab : @string/new_tab}"
+-            android:textColor="@color/rhino"
+-            app:backgroundTint="@null"
+-            app:icon="@drawable/ic_icon_newtab"
+-            app:iconGravity="start"
+-            app:iconPadding="0dp"
+-            app:iconSize="24dp"
+-            app:iconTint="@color/rhino" />
++            android:layout_height="@dimen/cue_kept_header_height"
++            android:gravity="center_vertical"
++            android:paddingStart="14dp"
++            android:paddingEnd="14dp"
++            android:shadowColor="#00000000"
++            android:text="@string/cue_kept"
++            android:textColor="@color/fog"
++            android:textSize="16sp"
++            android:textStyle="bold" />
+ 
+         <com.igalia.wolvic.ui.views.CustomRecyclerView
+             android:id="@+id/tabsRecyclerView"
+             style="@style/customRecyclerViewStyle"
+             android:layout_width="match_parent"
+             android:layout_height="0dp"
+-            android:layout_margin="4dp"
++            android:layout_marginStart="4dp"
++            android:layout_marginEnd="4dp"
+             android:layout_weight="1"
+             android:orientation="vertical"
+             android:overScrollMode="never"
+@@ -74,5 +38,23 @@
+             app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
+             tools:listitem="@layout/tabs_bar_item_vertical" />
+ 
++        <com.google.android.material.button.MaterialButton
++            android:id="@+id/just_for_now"
++            style="@style/Widget.Material3.Button.TextButton.Icon"
++            android:layout_width="match_parent"
++            android:layout_height="@dimen/cue_kept_footer_height"
++            android:contentDescription="@string/cue_just_for_now_tab"
++            android:insetTop="0dp"
++            android:insetBottom="0dp"
++            android:text="@string/cue_just_for_now"
++            android:textAllCaps="false"
++            android:textColor="#ffffff"
++            android:textSize="16sp"
++            app:icon="@drawable/ic_cue_just_for_now"
++            app:iconGravity="textStart"
++            app:iconPadding="6dp"
++            app:iconSize="20dp"
++            app:iconTint="#ffffff" />
++
+     </LinearLayout>
+-</layout>
+\ No newline at end of file
++</layout>
+diff --git a/app/src/main/res/values/cue_ids.xml b/app/src/main/res/values/cue_ids.xml
+new file mode 100644
+index 0000000..6fa700c
+--- /dev/null
++++ b/app/src/main/res/values/cue_ids.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <item name="cue_icon_job" type="id" />
++    <item name="cue_icon_host" type="id" />
++</resources>
+diff --git a/app/src/main/res/values/cue_tabs.xml b/app/src/main/res/values/cue_tabs.xml
+new file mode 100644
+index 0000000..28664e0
+--- /dev/null
++++ b/app/src/main/res/values/cue_tabs.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Cue: "just for now" and "kept" tabs, and what moved into the menu. -->
++<resources>
++    <string name="cue_keep" translatable="false">Keep</string>
++    <string name="cue_keep_tab" translatable="false">Keep this tab</string>
++    <string name="cue_kept" translatable="false">Kept</string>
++    <string name="cue_just_for_now" translatable="false">Just for now</string>
++    <string name="cue_just_for_now_tab" translatable="false">Make this tab just for now</string>
++    <string name="cue_strip_empty" translatable="false">New tabs open here and clear after 24 hours</string>
++    <string name="cue_all_tabs" translatable="false">All tabs</string>
++    <string name="cue_close_tab" translatable="false">Close tab</string>
++    <string name="cue_vanish" translatable="false">Vanish on or off</string>
++    <string name="cue_menu_forward" translatable="false">Forward</string>
++    <string name="cue_menu_reload" translatable="false">Reload page</string>
++    <string name="cue_menu_home" translatable="false">Home</string>
++    <string name="cue_menu_bookmarks" translatable="false">Bookmarks and history</string>
++    <string name="cue_menu_downloads" translatable="false">Downloads</string>
++    <string name="cue_menu_settings" translatable="false">Settings</string>
++    <string name="cue_menu_new_window" translatable="false">New window</string>
++    <string name="cue_menu_reopen" translatable="false">Reopen closed tab</string>
++    <string name="cue_menu_end_vanish" translatable="false">End Vanish</string>
++    <string name="cue_menu_more_controls" translatable="false">Show window controls</string>
++    <string name="cue_menu_fewer_controls" translatable="false">Hide window controls</string>
++</resources>
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 2002923..05bb8de 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -121,10 +121,12 @@
+     <dimen name="tabs_icon_padding_min">3dp</dimen>
+ 
+     <!-- Tabs Bar -->
+-    <dimen name="vertical_tabs_bar_width">200dp</dimen>
+-    <dimen name="vertical_tabs_bar_item_height">48dp</dimen>
++    <dimen name="vertical_tabs_bar_width">240dp</dimen>
++    <dimen name="vertical_tabs_bar_item_height">64dp</dimen>
++    <dimen name="cue_kept_header_height">44dp</dimen>
++    <dimen name="cue_kept_footer_height">56dp</dimen>
+     <dimen name="horizontal_tabs_bar_height">64dp</dimen>
+-    <dimen name="horizontal_tabs_bar_item_width">192dp</dimen>
++    <dimen name="horizontal_tabs_bar_item_width">216dp</dimen>
+ 
+     <!-- No Internet toast -->
+     <dimen name="no_internet_width">400dp</dimen>
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java b/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java
+index 7492120..9c6a9a5 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java
+@@ -133,4 +133,31 @@ public class SessionStateTest {
+         state.mSessionState = stateAt("https://wolvic.com");
+         assertFalse(state.isSessionStateOutdated());
+     }
++
++    // Cue: a tab saved before 0.8.0 does not say which kind it is. It must count as kept.
++    @Test
++    public void testTabsFromOlderCueAreKept() {
++        String old = "{\"mUri\":\"https://nathanielschool.com\",\"mTitle\":\"NSM\",\"mLastUse\":1," +
++                "\"mIsInputActive\":true,\"mId\":\"a\"}";
++        SessionState state = new Gson().fromJson(old, SessionState.class);
++        assertEquals("https://nathanielschool.com", state.mUri);
++        assertFalse(state.mCueJustForNow);
++        assertFalse("no text field is open after a restart", state.mIsInputActive);
++        assertEquals(CueTabRules.Verdict.LEAVE, CueTabRules.judge(state.mCueJustForNow, false, false, false,
++                state.mLastUse, 1798000000000L));
++    }
++
++    @Test
++    public void testKindOfTabIsRemembered() {
++        for (boolean justForNow : new boolean[]{true, false}) {
++            SessionState state = new SessionState();
++            state.mUri = "https://nathanielschool.com";
++            state.mSettings = new SessionSettings();
++            state.mIsInputActive = true;
++            state.mCueJustForNow = justForNow;
++            SessionState restored = new Gson().fromJson(new Gson().toJson(state), SessionState.class);
++            assertEquals(justForNow, restored.mCueJustForNow);
++            assertFalse(restored.mIsInputActive);
++        }
++    }
+ }
+-- 
+2.50.1 (Apple Git-155)
+
