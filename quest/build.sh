@@ -143,8 +143,6 @@ open(p, 'w').write(s)
 PY
   # A computer on the cable may drive this copy. The real app has no such door.
   python3 "$CUE/quest/audit/add.py"
-  # Above the audit copies of 0.9.0 made before this, so that it installs over them. Only this copy's number.
-  CUE_QUEST_VERSION_CODE=203445005
 fi
 
 echo "== Build"
