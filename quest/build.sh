@@ -13,6 +13,7 @@
 #
 # Output: <work-dir>/out/Cue-quest-unsigned.apk and a .sha256 beside it.
 # CUE_AUDIT=1 makes Cue-quest-audit-unsigned.apk instead: see the audit block below.
+# CUE_FLAT=1 makes Cue-quest-flat-unsigned.apk, for an Android emulator.
 # CUE_TESTS=1 also tests Cue's own rules against the patched source (quest/test/run.sh) and runs
 # Wolvic's tests of what a saved tab says, and draws the tab bars to <work-dir>/out/cue-pictures.
 set -euo pipefail
@@ -144,6 +145,14 @@ fi
 
 echo "== Build"
 TASK=assembleOculusvrArm64GeckoGenericRelease
+OUTPUT='*oculusvr*arm64*release*.apk'
+if [ "${CUE_FLAT:-}" = 1 ]; then
+  # Wolvic's no-headset build of the same source (…quest.noapi): the same windows, bars and keyboard
+  # drawn flat, to look at in an Android emulator. It has no hands, controllers or stereo.
+  NAME=Cue-quest-flat
+  TASK=assembleNoapiArm64GeckoGenericRelease
+  OUTPUT='*noapi*arm64*release*.apk'
+fi
 GRADLE_ARGS=(--no-daemon --stacktrace "$TASK")
 if [ -n "${CUE_QUEST_VERSION_CODE:-}" ]; then
   GRADLE_ARGS+=("-PCUE_QUEST_VERSION_CODE=${CUE_QUEST_VERSION_CODE}")
@@ -159,7 +168,7 @@ if [ "${CUE_TESTS:-}" = 1 ]; then
     --tests '*SessionStateTest' --tests '*WindowsStateStoreTest' --tests '*CueBarsTest'
   mkdir -p "$WORK/out" && cp -R app/build/cue-pictures "$WORK/out/"
 fi
-APK="$(find app/build/outputs/apk -name '*oculusvr*arm64*release*.apk' | head -1)"
+APK="$(find app/build/outputs/apk -name "$OUTPUT" | head -1)"
 [ -n "$APK" ] || { echo "No APK came out of the build"; exit 1; }
 mkdir -p "$WORK/out"
 cp "$APK" "$WORK/out/$NAME-unsigned.apk"
