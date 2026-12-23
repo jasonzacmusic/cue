@@ -4,6 +4,56 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Cue Quest 0.8.0 · signed, not yet tried on a headset · 23 December 2026
+
+Patch 0021. The headset was not connected while this was made, so everything here is proved by building it, by tests on a computer and by using a flat copy of it in an Android emulator, never by wearing it. The Store build and listing are untouched.
+
+### Tabs: just for now, or kept
+
+- Every tab you open is **just for now**. These sit in one strip above the page. A tab clears 24 hours after it was last used.
+- **Keep** (the pin on the tab) moves it to the **kept** list, a panel joined to the left edge of the window. Kept tabs stay until closed. The clock on a kept tab, or **Just for now** under the list, sends it back, and its 24 hours start then.
+- A tab showing in a window, or one playing video, is never cleared while Cue runs. A headset clock set before 2020 clears nothing. Cleared tabs can be reopened from the menu, unless history is off.
+- Tabs already open in 0.7.0 all become kept.
+- Vanish tabs are neither kind, are never saved, and show in the strip only while Vanish is open. Vanish and the shield are otherwise unchanged.
+- Both bars are children of the window, so they move with it. The bar under the window holds back, stop while loading, the address, new tab, all tabs, close, Vanish and the menu. Forward, reload, home, bookmarks, downloads, new window, reopen, End Vanish and settings are in the menu. **Show window controls** there brings back the 0.7.0 cockpit bar and the tray until Cue is closed.
+- Each tab shows its site's logo, or the site's first letter until there is one.
+
+### Keyboard
+
+It now opens in one fixed place, centred below the window and clear of the address bar, and stays there while you type. Point and pinch, or point and pull the trigger. **Finger typing** is a switch, off at first: open **Keyboard** on the keyboard's top row. A fingertip has no surface to stop it and the hand tracking is only good to some millimetres, so pointing is the dependable way to type.
+
+What was wrong in 0.7.0 (line numbers are in Wolvic with patches 0001-0020):
+
+| Where | Fault | Now |
+|---|---|---|
+| `BrowserWorld.cpp` 1113-1151 | A fingertip within 8 cm of the keys took over from the ray, and pinches were then ignored | A finger is the pointer only within 3.5 cm of the keys; otherwise the ray and pinch work |
+| `BrowserWorld.cpp` 1116-1131 | Pressed at 8 mm and let go at 14 mm, so a trembling finger typed twice | Presses at 4 mm, lets go at 18 mm, and must lift 22 mm before the next press |
+| `BrowserWorld.cpp` 1213-1244 | A pinch turns the hand, so the ray slid to the next key, or off the keys and the letter was lost | If the hand was still, the press goes back to where the ray was 90 ms before (2 degrees at most, less than one key). A pointer that moved to another key is taken where it is. The press then holds there until it is let go |
+| `BrowserWorld.cpp` 556-590, 523-549 | The keyboard followed the head after 2 seconds, and opened at whatever angle the head was | Fixed to the window. Following is a choice, and never happens mid-typing |
+| `BrowserWorld.cpp` 593-985 | Finger gestures, A/X, stick click and grip chords stayed live while typing | They wait while the keyboard is open. B/Y still goes back |
+| `MotionEventGenerator.java` `dispatch` | A second hand pressing before the first let go lost a letter. A position in a list was compared with a device number | Each press finishes in order |
+| `CustomKeyboardView.java` 251-253, 1187-1197 | A press over 0.4 s became a long press and dropped the letter. Backspace ran at 20 a second | 0.85 s, and 12 a second after 0.6 s |
+| `CustomKeyboardView.java` 1340, 1396-1400 | A disabled key never let go. A stale repeat swallowed the next letter | Both end with the press |
+| `KeyboardWidget.java` 602-628, 2024 | It stayed connected to the previous window or tab, so letters went to the wrong place or nowhere | It leaves the old one fully before joining the new one |
+| `KeyboardWidget.java` 715-770, 1900 | A page moving focus closed and reopened it, or reset shift and layout in the middle of a press | It waits 0.25 s before closing, and a change of text resets nothing |
+| `KeyboardWidget.java` 1923-1938 | Every time the page reported its cursor, the keyboard set it there again. The report comes late, so quick typing came out in the wrong order ("exaplem") | The report changes nothing |
+| `KeyboardWidget.java` 411 | Touching a gap between keys closed it | Gaps do nothing |
+| `SessionState.java` | "A field is open" was saved, so a restored tab opened the keyboard for no field | Never saved, and ignored in older files |
+
+A Bluetooth keyboard still goes straight to the field, and reconnects after a change of tab.
+
+### Checks
+
+Shield parity passed 75/75 and the ten cinema checks passed. Patches 0001-0021 apply in order to the pinned Wolvic. `quest/test/run.sh <patched Wolvic>` tests the app's own files without Android: when a key counts as pressed (26 checks), which tabs clear and when (19), where the keyboard sits (85) and two-handed typing (8). The same two-handed test fails on 0.7.0's code. Run the app workflow with `tests` on to repeat them, together with Wolvic's own tests of saved tabs, which now cover a tab saved by an older Cue, and to draw the tab bars from their real layouts.
+
+The same source built flat (the workflow's `flat` option) was used in an Android emulator, at about 25 frames a second: tabs saved the way 0.7.0 saves them came back as kept, a just-for-now tab last used 25 hours earlier was gone after a restart, Keep and Just for now moved a tab both ways, both bars stayed joined to the window, and the keyboard opened clear of the field, closed on a change of tab and typed into the address and into a page's own search box. That run found four faults, now fixed: the kept list was not drawn after a restart, a quick hop to a key close by typed the one before, and quick typing in a page came out of order, which 0.7.0 does too; the fourth was only in the flat copy. Letters are lost there when the gap between two presses is shorter than one of its frames. It has no hands, controllers, stereo or OpenXR, so none of this shows how the headset behaves. The 0.7.0 headset file updated to an earlier 0.8.0 build in the emulator with its data in place, but neither can start there.
+
+Built from commit `fb6d7fc` in run `51283950595` with the engine from run `47630041267`: version code `203444000`, no Meta entitlement ID, so for installing by cable and not for the Store. Signed APK SHA-256 `535ce204d775e7ab0b21e3c8225582502cfca0b418d281c2f93b621f27a2c4fa`, with the same certificate as 0.7.0.
+
+### Only somebody wearing the headset can confirm
+
+Whether the keys are comfortable to reach and read, whether pinches land on the right letter, finger typing, how the strip and the kept list look beside a real page, a Bluetooth keyboard, and that logins, bookmarks and open tabs are all there after the update.
+
 ## Cue Quest 0.7.0 · installed on Quest 3 · 13 December 2026
 
 The Quest-only source is [585066c](https://github.com/jasonzacmusic/cue/commit/585066c17f20653d4aa49128cca29858e3c310a1). The headset and Store variants share the same source and GeckoView engine. Only the Store variant includes the Meta entitlement ID. Both use the existing package name. The Quest changes leave desktop Cue untouched.
@@ -217,7 +267,8 @@ trademark, so the app is called Cue, and Cue is not endorsed by Igalia, Mozilla 
 - `build.sh` builds the unsigned APK (CI: `.github/workflows/quest-app.yml`). `sign.sh` signs it
   on the Mac with Cue's own key (`~/.nsm-keys/cue-quest-android.jks`, password in the login
   keychain). Never replace that key: Android will not update an app signed with another one.
-- `test/` the headset trace test (`device-test.sh`, `serve.js`, a synthetic test page).
+- `test/` the headset trace test (`device-test.sh`, `serve.js`, a synthetic test page), the cinema
+  tests, and `run.sh`, which tests the keyboard and tab rules on a computer.
 
 ## Vanish
 
