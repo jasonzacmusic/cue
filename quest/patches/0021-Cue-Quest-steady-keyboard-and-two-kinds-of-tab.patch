@@ -46,7 +46,8 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  app/src/main/res/values/cue_tabs.xml          |  24 ++
  app/src/main/res/values/dimen.xml             |   8 +-
  .../browser/engine/SessionStateTest.java      |  27 ++
- 41 files changed, 1666 insertions(+), 460 deletions(-)
+ .../com/igalia/wolvic/ui/CueBarsTest.java     | 140 +++++++
+ 42 files changed, 1806 insertions(+), 460 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/input/CueKeyboardDock.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueLetterIcon.java
@@ -55,6 +56,7 @@ Subject: [PATCH] Cue Quest 0.8.0: a steady keyboard, and tabs that are just
  create mode 100644 app/src/main/res/drawable/ic_cue_keep.xml
  create mode 100644 app/src/main/res/values/cue_ids.xml
  create mode 100644 app/src/main/res/values/cue_tabs.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java
 
 diff --git a/app/build.gradle b/app/build.gradle
 index ceef519..fd2af62 100644
@@ -3719,6 +3721,152 @@ index 7492120..9c6a9a5 100644
 +        }
 +    }
  }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java b/app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java
+new file mode 100644
+index 0000000..6bde584
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/CueBarsTest.java
+@@ -0,0 +1,140 @@
++package com.igalia.wolvic.ui;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.view.ContextThemeWrapper;
++import android.view.LayoutInflater;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.TextView;
++
++import androidx.annotation.NonNull;
++import androidx.recyclerview.widget.RecyclerView;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.TestApplication;
++import com.igalia.wolvic.ui.views.CueLetterIcon;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++import org.robolectric.annotation.GraphicsMode;
++
++import java.io.File;
++import java.io.FileOutputStream;
++
++/** Cue: the tab bars' real layouts open, fit, and are drawn to app/build/cue-pictures to be looked at. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = TestApplication.class, qualifiers = "xhdpi")
++@GraphicsMode(GraphicsMode.Mode.NATIVE)
++public class CueBarsTest {
++
++    private static final String[][] TABS = {
++            {"Nathaniel School of Music, Bangalore", "nathanielschool.com"},
++            {"YouTube", "youtube.com"},
++            {"A page with a very long title that cannot fit", "example.org"},
++    };
++
++    private final Context mContext = new ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.FxR_Dark);
++
++    private int dp(int aDimen) {
++        return mContext.getResources().getDimensionPixelSize(aDimen);
++    }
++
++    private View bar(int aLayout, int aRow, int aRows, int aSelected, boolean aSpellOut) {
++        View bar = LayoutInflater.from(mContext).inflate(aLayout, new FrameLayout(mContext), false);
++        RecyclerView list = bar.findViewById(R.id.tabsRecyclerView);
++        assertNotNull(list.getLayoutManager());
++        list.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
++            @NonNull
++            @Override
++            public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
++                return new RecyclerView.ViewHolder(LayoutInflater.from(mContext).inflate(aRow, parent, false)) {};
++            }
++
++            @Override
++            public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
++                String[] tab = TABS[position % TABS.length];
++                View row = holder.itemView;
++                ((TextView) row.findViewById(R.id.tab_title)).setText(tab[0]);
++                ((TextView) row.findViewById(R.id.tab_subtitle)).setText(tab[1]);
++                ((ImageView) row.findViewById(R.id.tab_favicon)).setImageDrawable(new CueLetterIcon(tab[1]));
++                row.setSelected(position == aSelected);
++                if (aSpellOut && position == aSelected) {
++                    ((TextView) row.findViewById(R.id.tab_keep_button)).setText(R.string.cue_keep);
++                }
++            }
++
++            @Override
++            public int getItemCount() {
++                return aRows;
++            }
++        });
++        return bar;
++    }
++
++    private void draw(View aView, int aWidth, int aHeight, String aName) throws Exception {
++        aView.measure(View.MeasureSpec.makeMeasureSpec(aWidth, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(aHeight, View.MeasureSpec.EXACTLY));
++        aView.layout(0, 0, aWidth, aHeight);
++        Bitmap picture = Bitmap.createBitmap(aWidth, aHeight, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(picture);
++        canvas.drawColor(Color.rgb(90, 100, 115));
++        aView.draw(canvas);
++        File folder = new File("build/cue-pictures");
++        assertTrue(folder.isDirectory() || folder.mkdirs());
++        try (FileOutputStream out = new FileOutputStream(new File(folder, aName + ".png"))) {
++            assertTrue(picture.compress(Bitmap.CompressFormat.PNG, 100, out));
++        }
++    }
++
++    /** Every button of every row is inside its row, and wide enough to hit. */
++    private void checkRows(View aBar) {
++        RecyclerView list = aBar.findViewById(R.id.tabsRecyclerView);
++        assertTrue(list.getChildCount() > 0);
++        for (int i = 0; i < list.getChildCount(); i++) {
++            View row = list.getChildAt(i);
++            assertTrue("title has room", row.findViewById(R.id.tab_title).getWidth() > dp(R.dimen.horizontal_tabs_bar_item_width) / 5);
++            for (int id : new int[]{R.id.tab_keep_button, R.id.tab_close_button}) {
++                View button = row.findViewById(id);
++                assertTrue("wide enough to hit", button.getWidth() >= 40 * 2);
++                assertTrue("inside its row", button.getRight() <= ((View) button.getParent()).getWidth());
++            }
++        }
++    }
++
++    @Test
++    public void theStrip() throws Exception {
++        View bar = bar(R.layout.tabs_bar_horizontal, R.layout.tabs_bar_item_horizontal, 3, 1, true);
++        draw(bar, dp(R.dimen.navigation_bar_width), dp(R.dimen.horizontal_tabs_bar_height), "strip");
++        checkRows(bar);
++    }
++
++    @Test
++    public void theEmptyStrip() throws Exception {
++        View bar = bar(R.layout.tabs_bar_horizontal, R.layout.tabs_bar_item_horizontal, 0, -1, true);
++        bar.findViewById(R.id.tabs_empty).setVisibility(View.VISIBLE);
++        draw(bar, dp(R.dimen.navigation_bar_width), dp(R.dimen.horizontal_tabs_bar_height), "strip-empty");
++    }
++
++    @Test
++    public void theKeptList() throws Exception {
++        View bar = bar(R.layout.tabs_bar_vertical, R.layout.tabs_bar_item_vertical, 3, 0, false);
++        int height = dp(R.dimen.cue_kept_header_height) + 3 * dp(R.dimen.vertical_tabs_bar_item_height)
++                + dp(R.dimen.cue_kept_footer_height);
++        draw(bar, dp(R.dimen.vertical_tabs_bar_width), height, "kept");
++        checkRows(bar);
++        assertEquals("three tabs fit without scrolling", 3,
++                ((RecyclerView) bar.findViewById(R.id.tabsRecyclerView)).getChildCount());
++    }
++}
 -- 
 2.50.1 (Apple Git-155)
 

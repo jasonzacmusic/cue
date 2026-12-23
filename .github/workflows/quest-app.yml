@@ -101,4 +101,5 @@ jobs:
           path: |
             ${{ runner.temp }}/quest/out/*.apk
             ${{ runner.temp }}/quest/out/*.sha256
+            ${{ runner.temp }}/quest/out/cue-pictures
           retention-days: 30
