@@ -61,8 +61,8 @@ fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({
   background: { scripts: ['background.js'] },
   content_scripts: [
     { matches: ['http://*/*', 'https://*/*'], js: ['content.js'], run_at: 'document_start', all_frames: true, match_about_blank: true },
-    // VR or Screen for any video: the top page only, once the page is ready.
-    { matches: ['http://*/*', 'https://*/*'], js: ['vrscreen.js'], run_at: 'document_idle', all_frames: false },
+    // Watch in VR for any video, once the page is ready. In a frame only where a player could be.
+    { matches: ['http://*/*', 'https://*/*'], js: ['vrscreen.js'], run_at: 'document_idle', all_frames: true },
   ],
   web_accessible_resources: ['blocked.html', 'blocked.css', 'blocked.js'],
 }, null, 2));

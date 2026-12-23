@@ -23,6 +23,7 @@ let dangerOn = true;
 let danger = new Map(); // host -> 'malware' | 'phishing'
 
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+const originOf = (url) => { try { return new URL(url).origin; } catch { return ''; } };
 const fileOf = (url) => { try { return decodeURIComponent(new URL(url).pathname.split('/').pop() || ''); } catch { return ''; } };
 const within = (host, set) => {
   for (let h = host; h; h = h.includes('.') ? h.slice(h.indexOf('.') + 1) : '') if (set.has(h)) return true;
@@ -65,11 +66,18 @@ let port = null;
 let checkCinemaUrl = () => false;
 let cinema = null;
 
-function endCinema(state = 'stopped') {
+function endCinema(state = 'stopped', about = {}) {
   if (!cinema) return;
   const ended = cinema;
   cinema = null;
-  browser.tabs.sendMessage(ended.tab, { action: 'cueCinemaState', id: ended.id, state }, { frameId: 0 }).catch(() => {});
+  tellCinema(ended, state, about);
+}
+
+// Where a video was left goes back to the page it came from, and nothing else does.
+function tellCinema(to, state, about = {}) {
+  const line = Array.isArray(about.line) && about.line.length === 5 ? about.line.map(Number) : undefined;
+  browser.tabs.sendMessage(to.tab, { action: 'cueCinemaState', id: to.id, state, line,
+    position: Number.isFinite(about.position) ? about.position : undefined, playing: about.playing !== false }, { frameId: to.frame }).catch(() => {});
 }
 
 function secureMediaUrl(value) {
@@ -85,12 +93,84 @@ function cinemaMessage(message) {
     const ok = !!(url && cinema && cinema.id === message.id && checkCinemaUrl(url, cinema.page, cinema.private));
     port?.postMessage({ type: 'cinemaAllowResult', check: message.check, ok });
   } else if (message.type === 'cinemaState' && cinema?.id === message.id) {
-    if (message.state === 'playing') {
-      browser.tabs.sendMessage(cinema.tab, { action: 'cueCinemaState', id: cinema.id, state: 'playing' }, { frameId: 0 }).catch(() => {});
-    } else {
-      endCinema(message.state);
-    }
+    if (message.state === 'playing' || message.state === 'save') tellCinema(cinema, message.state, message);
+    else endCinema(message.state, message);
+  } else if (message.type === 'vrTell') {
+    asked.get(message.ask)?.(message.about || { ok: false });
+    asked.delete(message.ask);
+  } else if (message.type === 'vrAsleep' && immersed) {
+    browser.tabs.sendMessage(immersed.tab, { action: 'cueVrAsleep' }, { frameId: immersed.frame }).catch(() => {});
   }
+}
+
+// ---- The VR Library. Only Cue's own script in a page can ask, only about the page it is in, and it hears no more
+// than that page's own line. No page can read the library, open it, or start a file from it.
+const asked = new Map();
+let asks = 0;
+let immersed = null; // The frame whose video was put into VR last, by the page itself.
+
+function askLibrary(message) {
+  if (!port) return Promise.resolve({ ok: false });
+  const ask = ++asks;
+  return new Promise((resolve) => {
+    asked.set(ask, resolve);
+    setTimeout(() => { if (asked.delete(ask)) resolve({ ok: false }); }, 4000);
+    port.postMessage({ type: 'vrAsk', ask, ...message });
+  });
+}
+
+// A site that changes its address without a new page (YouTube) leaves the sender's own address behind, so Cue's
+// script says where it is, and is believed about its own site only.
+const pageOfTab = (sender, says) => (sender.frameId !== 0 ? sender.tab.url || counts.get(sender.tab.id)?.page || ''
+  : says && originOf(says) === originOf(sender.url) ? String(says).slice(0, 4096) : sender.url);
+
+/** The picture for a saved video when the page's own could not be drawn: what the site publishes for it, made small. */
+async function smallPicture(value) {
+  const url = secureMediaUrl(value);
+  if (!url || LOCAL_HOST_RE.test(hostOf(url)) || verdict(url)) return '';
+  try {
+    const answer = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(2500) });
+    if (!answer.ok || !/^image\//.test(answer.headers.get('Content-Type') || '') || Number(answer.headers.get('Content-Length')) > 3e6) return '';
+    const data = await answer.blob();
+    if (data.size > 3e6) return '';
+    const image = await createImageBitmap(data);
+    const small = document.createElement('canvas');
+    small.width = 480; small.height = 270;
+    const scale = Math.max(480 / image.width, 270 / image.height);
+    small.getContext('2d').drawImage(image, (480 - image.width * scale) / 2, (270 - image.height * scale) / 2, image.width * scale, image.height * scale);
+    image.close();
+    return small.toDataURL('image/jpeg', 0.8);
+  } catch { return ''; }
+}
+
+// The frame is remembered a little longer: taking the headset off ends VR before Cue is told why.
+let left = null;
+function leaveVr() {
+  if (!immersed || left === immersed) return;
+  left = immersed;
+  port?.postMessage({ type: 'vrOut' });
+}
+
+async function libraryMessage(msg, sender) {
+  if (!sender?.tab || sender.id !== browser.runtime.id) return { ok: false };
+  const incognito = !!sender.tab.incognito;
+  if (msg.ask === 'in') {
+    immersed = { tab: sender.tab.id, frame: sender.frameId };
+    port?.postMessage({ type: 'vrIn' }); // Whatever plays in other tabs waits.
+    return { ok: true };
+  }
+  if (msg.ask === 'out') {
+    if (immersed?.tab === sender.tab.id && immersed.frame === sender.frameId) leaveVr();
+    return { ok: true };
+  }
+  const page = pageOfTab(sender, msg.page);
+  if (!/^https?:/.test(page) || !['page', 'save', 'forget', 'shape', 'place'].includes(msg.ask)) return { ok: false };
+  if (incognito) return { ok: true, private: true };
+  const picture = msg.ask !== 'save' ? undefined
+    : /^data:image\/jpeg;base64,/.test(msg.picture) && msg.picture.length < 400000 ? msg.picture : await smallPicture(msg.pictureUrl);
+  return askLibrary({ what: msg.ask, page, title: String(msg.title || '').slice(0, 300), picture, guess: String(msg.guess || '').slice(0, 8),
+    line: Array.isArray(msg.line) ? msg.line.slice(0, 5).map(Number) : undefined, chosen: !!msg.chosen,
+    position: Number(msg.position) || 0, length: Number(msg.length) || -1 });
 }
 function wipeVanishMemory() {
   allowVanish.clear();
@@ -198,8 +278,9 @@ function sendCounts() {
   for (const c of counts.values()) if (c.dirty) { c.dirty = false; list.push({ page: c.page, private: c.private, n: c.n }); }
   if (list.length && port) { try { port.postMessage({ type: 'blocked', list }); } catch (e) { /* app is away */ } }
 }
-const stopCinemaForTab = (id) => {
-  if (cinema?.tab === id) {
+const stopCinemaForTab = (id, frame = 0) => {
+  if (immersed?.tab === id && (frame === 0 || frame === immersed.frame)) leaveVr();
+  if (cinema?.tab === id && (frame === 0 || frame === cinema.frame)) {
     port?.postMessage({ type: 'cinemaStop', id: cinema.id });
     endCinema();
   }
@@ -209,7 +290,7 @@ browser.tabs?.onRemoved?.addListener((id) => {
   stopCinemaForTab(id);
 });
 browser.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
-  if (frameId === 0) stopCinemaForTab(tabId);
+  stopCinemaForTab(tabId, frameId);
 });
 
 // ---- Ads, trackers and dangerous requests
@@ -248,21 +329,26 @@ async function start() {
   const blockedPagePrefix = browser.runtime.getURL('blocked.html');
   blocker.onRuntimeMessage = (b, msg, sender) => {
     if (['cueCinemaPlay', 'cueCinemaPick', 'cueCinemaStop', 'cueCinemaOptics'].includes(msg?.action)) {
-      if (!port || sender?.frameId !== 0 || !sender.tab || typeof msg.id !== 'string') return Promise.resolve({ ok: false });
+      if (!port || !sender?.tab || !Number.isInteger(sender.frameId) || typeof msg.id !== 'string') return Promise.resolve({ ok: false });
       if (msg.action === 'cueCinemaPlay' || msg.action === 'cueCinemaPick') {
         const picker = msg.action === 'cueCinemaPick';
         const url = picker ? null : secureMediaUrl(msg.url);
         const incognito = !!sender.tab.incognito;
-        if (cinema || (!picker && (!url || !checkCinemaUrl(url, sender.url, incognito)))) return Promise.resolve({ ok: false });
-        cinema = { tab: sender.tab.id, id: msg.id, page: sender.url, private: incognito };
-        port.postMessage({ type: picker ? 'cinemaPick' : 'cinemaPlay', id: msg.id, url, page: sender.url, private: incognito,
+        const page = pageOfTab(sender, msg.page);
+        if (cinema || !page) return Promise.resolve({ ok: false, why: 'refused' });
+        if (!picker && (!url || !checkCinemaUrl(url, page, incognito))) return Promise.resolve({ ok: false, why: 'blocked' });
+        cinema = { tab: sender.tab.id, frame: sender.frameId, id: msg.id, page, private: incognito };
+        port.postMessage({ type: picker ? 'cinemaPick' : 'cinemaPlay', id: msg.id, url, page, private: incognito,
+          title: String(msg.title || '').slice(0, 300), guess: String(msg.guess || '').slice(0, 8), chosen: !!msg.chosen, savable: !!msg.savable,
+          agent: String(msg.agent || '').slice(0, 300), from: originOf(sender.url),
           position: msg.position, paused: msg.paused, muted: msg.muted, volume: msg.volume, hls: msg.hls, limitMbps: msg.limitMbps, optics: msg.optics });
       } else if (cinema?.tab === sender.tab.id && cinema.id === msg.id) {
-        if (msg.action === 'cueCinemaStop') stopCinemaForTab(sender.tab.id);
+        if (msg.action === 'cueCinemaStop') stopCinemaForTab(sender.tab.id, sender.frameId);
         else port.postMessage({ type: 'cinemaOptics', id: msg.id, optics: msg.optics });
       }
       return Promise.resolve({ ok: true });
     }
+    if (msg?.action === 'cueVr') return libraryMessage(msg, sender);
     if (msg && msg.action === 'cueShieldPass') {
       const senderUrl = String((sender && sender.url) || '');
       if (!senderUrl.startsWith(blockedPagePrefix)) return Promise.resolve({ ok: false });

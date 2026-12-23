@@ -1,8 +1,10 @@
 // Cue Quest cinema. Rendering, source selection and optics state live in this tab.
 
 (() => {
-  if (window.top !== window || window.__cueVrScreen) return;
+  if (window.__cueVrScreen) return;
   window.__cueVrScreen = true;
+  const inFrame = window.top !== window;
+  if (inFrame && (innerWidth < 400 || innerHeight < 225)) return; // An advert or a counter, not a player.
 
   const SHAPES = [
     { id: 'flat', label: 'Flat' },
@@ -23,6 +25,7 @@
     { id: 2, label: 'Blue MR' },
     { id: 3, label: 'Black Luma' },
     { id: 4, label: 'Alpha-Packed' },
+    { id: 6, label: 'Alpha in corners' },
   ];
 
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -114,8 +117,8 @@
     if (parseDeoMeta(hint) && !Array.isArray(hint?.scenes)) return stereoLayout(hint) || null;
     const words = videoHints(video);
     if (/\b(mono|2d)\b/.test(words)) return 'mono';
-    if (/\b(tb|ou|over[- ]?under|top[- ]?bottom)\b/.test(words)) return 'tb';
-    if (/\b(sbs|lr|rl|left[- ]?right|side[- ]?by[- ]?side)\b/.test(words)) return 'sbs';
+    if (/\b(h?tb|h?ou|3dv|over[- ]?under|top[- ]?bottom)\b/.test(words)) return 'tb';
+    if (/\b(h?sbs|lr|rl|3dh|left[- ]?right|side[- ]?by[- ]?side)\b/.test(words)) return 'sbs';
     return null;
   }
 
@@ -128,10 +131,10 @@
     const h = (video && video.videoHeight) || 1;
     const ratio = w / h;
     const words = videoHints(video);
-    const saysFisheye = /\b(fisheye|mkx200|vrca220|rf5\.2|190 ?deg|200 ?deg)\b/.test(words);
-    const says180 = /\b(vr ?180|180 ?(\u00b0|deg|degree|vr)?)\b/.test(words);
-    const says360 = /\b(vr ?360|360 ?(\u00b0|deg|degree|vr|video)?)\b/.test(words);
-    const saysTb = /\b(tb|ou|over[- ]?under|top[- ]?bottom)\b/.test(words);
+    const saysFisheye = /\b(fisheye ?(180|190|200|220)?|mkx ?200|vrca ?220|rf5\.?2|190 ?deg|200 ?deg)\b/.test(words);
+    const says180 = /\b(vr ?180|180x180|180 ?(\u00b0|deg|degree|vr)?)\b/.test(words);
+    const says360 = /\b(vr ?360|360x180|360 ?(\u00b0|deg|degree|vr|video)?)\b/.test(words);
+    const saysTb = guessPacking(video) === 'tb';
     const saysSbs = guessPacking(video) === 'sbs' || /\b(sbs|side[- ]?by[- ]?side|3d)\b/.test(words);
     const saysVr = says180 || says360 || saysFisheye || /\b(vr|virtual reality|immersive)\b/.test(words);
     if (guessPacking(video) === 'mono') return saysFisheye ? 'fisheye' : says180 ? '180' : says360 ? '360' : 'flat';
@@ -144,6 +147,80 @@
     return saysVr && says360 ? '360' : 'flat';
   }
 
+  const defaultPacking = (shape) => (shape.endsWith('-sbs') ? 1 : shape.endsWith('-tb') ? 2 : 0);
+  const packingNumber = (shape, packing) => (packing === null ? defaultPacking(shape) : packing === 'sbs' ? 1 : Number(packing === 'tb') * 2);
+
+  // YouTube sends a headset browser the whole picture of a 360 video, one eye. Of a VR180 video it sends only a
+  // flat version it made itself, so that is what is shown and said, whatever the title promises.
+  function fromYouTube(video) {
+    if (!/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) return null;
+    let kind = '';
+    try {
+      const page = document.wrappedJSObject || document;
+      const player = page.querySelector('#movie_player, .html5-video-player');
+      const formats = JSON.parse(JSON.stringify(player?.getPlayerResponse?.()?.streamingData?.adaptiveFormats || []));
+      kind = String(formats.find((entry) => entry?.width)?.projectionType || '');
+    } catch { /* The player is not ready. */ }
+    const badge = document.querySelector('ytd-watch-metadata #title badge-shape, ytd-watch-metadata ytd-badge-supported-renderer')?.textContent || '';
+    const words = `${badge} ${videoHints(video)}`.toLowerCase();
+    if (/\b(vr ?180|180 ?(\u00b0|vr|3d))/.test(words)) {
+      return /^MESH|^EQUI/.test(kind) ? { shape: '180', packing: null } : { shape: 'flat', packing: null, flattened: true };
+    }
+    if (kind === 'MESH') return { shape: 'eac-360', packing: null };
+    if (!/^EQUI/.test(kind) && !/\b(vr ?360|360 ?(\u00b0|deg|degree|vr|video))/.test(words)) return null;
+    const both = video?.videoWidth && video.videoWidth / video.videoHeight < 1.2;
+    return both ? { shape: '360-tb', packing: 'tb' } : { shape: '360', packing: null };
+  }
+
+  // The file's name or the page's words can say how far a fisheye picture reaches, and that the shape to cut
+  // it out with is packed in the corners (DeoVR's "_alpha", which is only for fisheye).
+  function lensOf(words) {
+    if (/\bvrca ?220\b|fisheye ?220/.test(words)) return 220 / 180;
+    if (/\bmkx ?200\b|fisheye ?200|200 ?deg/.test(words)) return 200 / 180;
+    return /rf5\.?2|fisheye ?190|190 ?deg/.test(words) ? 190 / 180 : 1;
+  }
+
+  // What a video on a page is, and who says so: the site itself, the words around it, its size, or nobody.
+  function describe(video) {
+    const words = videoHints(video);
+    const feed = inlineFeed();
+    const told = parseDeoMeta(feed) && !Array.isArray(feed?.scenes);
+    const site = told ? null : fromYouTube(video);
+    let shape = site ? site.shape : guessShape(video);
+    let packing = site ? site.packing : guessPacking(video);
+    let by = site || told ? 'site' : shape === 'flat' && packing === null ? 'none' : 'name';
+    if (by === 'none') {
+      const width = video?.videoWidth || 0, height = video?.videoHeight || 1;
+      // No ordinary film is this large in these proportions.
+      if (width >= 5000 && Math.abs(width / height - 2) < 0.01) { shape = '180-sbs'; packing = 'sbs'; by = 'size'; }
+      else if (width >= 3840 && Math.abs(width / height - 1) < 0.01) { shape = '360-tb'; packing = 'tb'; by = 'size'; }
+    }
+    const screen = told ? String(feed.screenType || '').toLowerCase() : '';
+    const file = String(video?.currentSrc || video?.src || '').split(/[?#]/)[0];
+    return {
+      shape, packing, by, flattened: !!site?.flattened,
+      swap: Number(/\brl\b/.test(words) || (told && String(feed.stereoMode).toLowerCase() === 'rl')),
+      lens: !shape.startsWith('fisheye') ? 1 : screen === 'mkx200' ? 200 / 180 : screen === 'rf52' ? 190 / 180 : lensOf(words),
+      cut: shape.startsWith('fisheye') && /_alpha(?![a-z0-9])/i.test(`${file} ${document.title}`) ? 6 : 0,
+    };
+  }
+
+  // The five numbers Cue keeps for a shape: which, the two eyes, whether they are swapped, the lens, the cut-out.
+  const lineOf = (is) => [SHAPES.findIndex((shape) => shape.id === is.shape), packingNumber(is.shape, is.packing), Number(!!is.swap), is.lens, is.cut];
+  function fromLine(line) {
+    if (!Array.isArray(line) || line.length !== 5 || !line.every(Number.isFinite) || !SHAPES[line[0]]) return null;
+    return { shape: SHAPES[line[0]].id, packing: ['mono', 'sbs', 'tb'][line[1]] || 'mono', swap: line[2] ? 1 : 0,
+      lens: Math.max(0.75, Math.min(1.3, line[3])), cut: [0, 1, 2, 3, 4, 6].includes(line[4]) ? line[4] : 0 };
+  }
+  const guessName = (is) => lineOf(is).slice(0, 2).join('-');
+  const shapeWords = (is) => (is.cut ? 'AR' : is.shape === 'eac-360' ? '360\u00b0' : is.shape.startsWith('flat-') ? '3D'
+    : SHAPES.find((shape) => shape.id === is.shape).label.replace(' 180\u00b0', ''));
+  const clock = (seconds) => {
+    const s = Math.max(0, Math.floor(seconds || 0));
+    const rest = `${String(Math.floor(s / 60) % 60).padStart(s >= 3600 ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}`;
+    return s >= 3600 ? `${Math.floor(s / 3600)}:${rest}` : rest;
+  };
+
   // ------------------------------------------------------------------ floating chooser
 
   const CSS = `
@@ -154,6 +231,9 @@
     border-radius:999px;background:rgba(255,255,255,.09);font:600 14px/1 system-ui,sans-serif;white-space:nowrap}
   .cue-vr-pill button:hover,.cue-vr-bar button:hover,.cue-vr-drawer button:hover{background:rgba(255,255,255,.22)}
   .cue-vr-pill button[data-on],.cue-vr-bar button[data-on],.cue-vr-drawer button[data-on]{background:#2f7cf6;color:#fff}
+  .cue-vr-pill button[data-watch]{background:#c2410c;color:#fff;padding:13px 19px;font-size:16px}
+  .cue-vr-pill button[data-watch]:hover{background:#ea580c}
+  .cue-vr-pill p{margin:0;align-self:center;padding:6px 10px;color:#e8eefc;font:500 15px/1.3 system-ui,sans-serif;max-width:420px}
   .cue-vr-bar button[data-accent]{background:#e53935;color:#fff}
   .cue-vr-stage{position:fixed;inset:0;z-index:2147483647;background:#000;display:flex;flex-direction:column}
   .cue-vr-stage[data-mr="1"]{background:transparent}
@@ -218,6 +298,100 @@
     return wrap;
   }
 
+  let stage = null;
+  // The video that was in VR last, for the headset going to sleep: that ends the session, sometimes before it is said why.
+  let immersed = null;
+  globalThis.browser?.runtime?.onMessage.addListener((message) => {
+    if (message?.action === 'cueVrAsleep' && immersed && (!immersed.left || Date.now() - immersed.left < 5000)) {
+      immersed.asleep = true;
+      immersed.video.pause();
+    }
+  });
+
+  // ---- What Cue's library knows about this page. It answers Cue's own script only, never the page.
+
+  const library = (ask, rest = {}) => (globalThis.browser?.runtime
+    ? browser.runtime.sendMessage({ action: 'cueVr', ask, page: location.href, ...rest }).catch(() => null) : Promise.resolve(null));
+  let known = null;
+  let knownFor = '';
+  const nativeGaveUp = new Set(); // Next time the page's own copy of these is shown instead, where the site allows it.
+  const chosenHere = new Map(); // A shape somebody chose, for as long as the page stays open.
+
+  async function lookUp(again = false) {
+    const page = location.href;
+    if (knownFor === page && !again) return known;
+    knownFor = page;
+    known = null;
+    const answer = await library('page');
+    if (knownFor === page && answer?.ok) known = answer;
+    return known;
+  }
+
+  /** The shape to show a video in: what somebody chose for it or for this site, or what Cue makes of it. */
+  function shapeFor(video) {
+    const is = describe(video);
+    const guess = guessName(is);
+    const own = chosenHere.get(`${location.href} ${guess}`) || (knownFor === location.href && known &&
+      (fromLine(known.chosen) || fromLine(known.sites?.[guess])));
+    return { ...is, ...(own ? { ...own, by: 'chosen', flattened: false } : {}), guess };
+  }
+
+  function choose(guess, is) {
+    chosenHere.set(`${location.href} ${guess}`, is);
+    library('shape', { guess, line: lineOf(is) });
+  }
+
+  const pageTitle = () => (document.title || location.hostname).replace(/^\(\d+\)\s*/, '').replace(/ - YouTube$/, '').trim().slice(0, 300);
+
+  /** A small picture of what is on show now: one eye of it, and of a round picture the middle. */
+  function snapshot(video, is) {
+    if (!video || video.readyState < 2 || !video.videoWidth) return '';
+    let width = video.videoWidth, height = video.videoHeight, x = 0, y = 0;
+    const packing = packingNumber(is.shape, is.packing);
+    if (packing === 1) width /= 2;
+    if (packing === 2) height /= 2;
+    const inside = /^(360|eac)/.test(is.shape) ? [0.3, 0.18] : /^(180|fish)/.test(is.shape) ? [0.15, 0.15] : [0, 0];
+    x += width * inside[0]; y += height * inside[1];
+    width -= 2 * x; height -= 2 * y;
+    if (width / height > 16 / 9) { const was = width; width = height * 16 / 9; x += (was - width) / 2; }
+    else { const was = height; height = width * 9 / 16; y += (was - height) / 2; }
+    const small = document.createElement('canvas');
+    small.width = 480; small.height = 270;
+    try {
+      const ink = small.getContext('2d', { willReadFrequently: true });
+      ink.drawImage(video, x, y, width, height, 0, 0, 480, 270);
+      const dots = ink.getImageData(0, 0, 480, 270).data;
+      let low = 255, high = 0;
+      for (let i = 0; i < dots.length; i += 4 * 97) { low = Math.min(low, dots[i + 1]); high = Math.max(high, dots[i + 1]); }
+      return high - low > 40 ? small.toDataURL('image/jpeg', 0.8) : ''; // Not a black or an empty one.
+    } catch { return ''; } // The site keeps its pictures to itself. Then the page's own picture is asked for.
+  }
+
+  const maySave = () => !!known && !known.private && !/^(video|audio|image)\//.test(document.contentType || '');
+
+  async function save(video, is, seconds = video?.currentTime) {
+    const poster = webUrl(video?.poster) || webUrl(document.querySelector('meta[property="og:image"]')?.content);
+    const tube = /(^|\.)youtube\.com$/.test(location.hostname) && new URLSearchParams(location.search).get('v');
+    const answer = await library('save', {
+      title: pageTitle(), picture: snapshot(video, is),
+      pictureUrl: tube && /^[\w-]{6,20}$/.test(tube) ? `https://i.ytimg.com/vi/${tube}/hqdefault.jpg` : poster,
+      line: lineOf(is), chosen: is.by === 'chosen',
+      position: Math.round((seconds || 0) * 1000), length: Number.isFinite(video?.duration) ? Math.round(video.duration * 1000) : -1,
+    });
+    if (answer?.ok) { known = answer; knownFor = location.href; }
+    return !!answer?.ok;
+  }
+
+  async function unsave() {
+    const answer = await library('forget');
+    if (answer?.ok) known = answer;
+    return !!answer?.ok;
+  }
+
+  /** Where a saved video is taken up again: only when the page itself has not gone on somewhere. */
+  const placeFor = (video) => (known?.saved && knownFor === location.href && known.position > 0 &&
+    !(video?.currentTime > 20) ? known.position / 1000 : 0);
+
   let pill = null;
   let pillFor = null;
   let hideTimer = 0;
@@ -225,44 +399,109 @@
   function bigVideos() {
     return [...document.querySelectorAll('video')].filter((video) => {
       const box = video.getBoundingClientRect();
-      return box.width >= 240 && box.height >= 135 && video.readyState >= 1;
+      return box.width >= (inFrame ? 400 : 240) && box.height >= (inFrame ? 225 : 135) && (video.readyState >= 1 || video.mediaKeys);
     });
   }
 
-  function placePill(video) {
-    if (!pill) {
-      const host = document.createElement('div');
-      const shadow = host.attachShadow({ mode: 'closed' });
-      addStyle(shadow);
-      pill = document.createElement('div');
-      pill.className = 'cue-vr-pill';
-      pill.append(
-        button('▣ Cinema', () => openScreen(pillFor)),
-        button('◎ Watch VR', (event) => {
-          if (!event.isTrusted || !pillFor) return;
-          if (pillFor.mediaKeys) return openVr(pillFor);
-          openScreen(pillFor, false, event);
-        }),
-        button('Playlist', () => openScreen(pillFor, true)),
-      );
-      pill.addEventListener('pointerenter', () => clearTimeout(hideTimer));
-      shadow.appendChild(pill);
-      document.documentElement.appendChild(host);
+  function makePill() {
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'closed' });
+    addStyle(shadow);
+    pill = document.createElement('div');
+    pill.className = 'cue-vr-pill';
+    pill.addEventListener('mousedown', (event) => event.preventDefault()); // Whatever the page had in focus keeps it.
+    pill.addEventListener('pointerenter', () => clearTimeout(hideTimer));
+    pill.addEventListener('pointerleave', () => hidePill(3500));
+    shadow.appendChild(pill);
+    document.documentElement.appendChild(host);
+  }
+
+  function hidePill(after) {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (pill) { pill.style.opacity = '0'; pill.style.pointerEvents = 'none'; }
+    }, after);
+  }
+
+  function watchLabel(video) {
+    if (!video) return '';
+    const is = shapeFor(video);
+    const from = placeFor(video);
+    return ['Watch in VR', is.flattened ? '2D version' : is.shape === 'flat' ? '' : shapeWords(is), from ? `from ${clock(from)}` : ''].filter(Boolean).join(' \u00b7 ');
+  }
+
+  // Something Cue has to say stays until it has been read, whatever the page does meanwhile.
+  const telling = () => !!pill?.dataset.telling && pill.style.opacity === '1';
+
+  function fillPill() {
+    const video = pillFor;
+    delete pill.dataset.telling;
+    pill.replaceChildren();
+    if (!video) {
+      pill.append(button('Playlist', () => openScreen(null, { playlist: true })));
+      return;
     }
-    pillFor = video;
+    if (video.mediaKeys) {
+      pill.append(Object.assign(document.createElement('p'), { textContent: 'This site only allows its own player.' }),
+        button('Fill the window', () => openVr(video)));
+      return;
+    }
+    const watch = button(watchLabel(video), (event) => { if (event.isTrusted) openScreen(video, { click: event }); });
+    watch.dataset.watch = '';
+    pill.append(watch);
+    if (maySave()) {
+      const keep = button(known.saved ? 'Saved' : 'Save', async (event) => {
+        if (!event.isTrusted) return;
+        keep.textContent = known.saved ? 'Save' : 'Saved';
+        if (known.saved) await unsave(); else if (!await save(video, shapeFor(video))) keep.textContent = 'Not saved';
+        keep.toggleAttribute('data-on', !!known?.saved);
+      });
+      keep.toggleAttribute('data-on', !!known.saved);
+      pill.append(keep);
+    }
+    pill.append(button('More', () => openScreen(video)));
+  }
+
+  function placePill(video) {
+    if (!pill) makePill();
+    const page = location.href;
+    if (pillFor !== video || pill.dataset.page !== page || pill.dataset.telling) {
+      pillFor = video;
+      pill.dataset.page = page;
+      fillPill();
+      lookUp().then(() => { if (pillFor === video && location.href === page && !pill.dataset.telling) fillPill(); });
+    } else {
+      const watch = pill.querySelector('[data-watch]');
+      const label = watchLabel(video);
+      if (watch && watch.textContent !== label) watch.textContent = label;
+    }
     const box = video?.getBoundingClientRect() || { left: 8, top: 8 };
     pill.style.left = `${Math.max(8, box.left + 12)}px`;
     pill.style.top = `${Math.max(8, box.top + 12)}px`;
     pill.style.opacity = '1';
     pill.style.pointerEvents = 'auto';
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-      if (pill) { pill.style.opacity = '0'; pill.style.pointerEvents = 'none'; }
-    }, video ? 3500 : 12000);
+    // A VR video says so for longer, and one from the library until it is opened.
+    hidePill(!video || (known?.saved && placeFor(video)) ? 20000 : describe(video).by === 'none' ? 3500 : 9000);
+  }
+
+  /** Something went wrong before anything was shown: said on the page, which is as it was. */
+  function tellOnPage(text, video) {
+    if (!pill) makePill();
+    pillFor = video;
+    pill.dataset.telling = '1';
+    pill.replaceChildren(Object.assign(document.createElement('p'), { textContent: text }),
+      button('Try again', (event) => { if (event.isTrusted) openScreen(video, { click: event }); }),
+      button('More', () => openScreen(video)));
+    const box = video?.getBoundingClientRect() || { left: 8, top: 8 };
+    pill.style.left = `${Math.max(8, box.left + 12)}px`;
+    pill.style.top = `${Math.max(8, box.top + 12)}px`;
+    pill.style.opacity = '1';
+    pill.style.pointerEvents = 'auto';
+    hidePill(15000);
   }
 
   document.addEventListener('pointermove', (event) => {
-    if (stage) return;
+    if (stage || telling()) return;
     const hit = bigVideos().find((video) => {
       const box = video.getBoundingClientRect();
       return event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
@@ -270,13 +509,27 @@
     if (hit) placePill(hit);
   }, { passive: true, capture: true });
   document.addEventListener('play', (event) => {
-    if (!stage && event.target instanceof HTMLVideoElement && bigVideos().includes(event.target)) placePill(event.target);
+    if (!stage && !telling() && event.target instanceof HTMLVideoElement && bigVideos().includes(event.target)) placePill(event.target);
   }, true);
 
-  if (advertisedFeed() || inlineFeed() || /\.m3u8$/i.test(location.pathname)) placePill(null);
-  document.addEventListener('pointermove', (event) => {
-    if (!stage && event.isTrusted && event.clientX < 110 && event.clientY < 65 && !bigVideos().length) placePill(null);
-  }, { passive: true });
+  // A video opened from the library, or one that is plainly VR, is offered without anything having to be found first.
+  function offer() {
+    if (stage || pill?.style.opacity === '1') return;
+    const video = bigVideos()[0];
+    if (!video) return;
+    lookUp().then((about) => {
+      if (!stage && !telling() && video.isConnected && (about?.saved || describe(video).by !== 'none')) placePill(video);
+    });
+  }
+  document.addEventListener('loadedmetadata', offer, true);
+  offer();
+
+  if (!inFrame) {
+    if (advertisedFeed() || inlineFeed() || /\.m3u8$/i.test(location.pathname)) placePill(null);
+    document.addEventListener('pointermove', (event) => {
+      if (!stage && event.isTrusted && event.clientX < 110 && event.clientY < 65 && !bigVideos().length) placePill(null);
+    }, { passive: true });
+  }
 
   function openVr(video) {
     const target = video;
@@ -287,8 +540,6 @@
   }
 
   // ------------------------------------------------------------------ GPU VR Cinema & MR Shader
-
-  let stage = null;
 
   const VERTEX = `
     attribute vec2 p; varying vec2 uv;
@@ -408,7 +659,15 @@
     vec4 sampleVideo(vec2 q) {
       vec2 tc = packedUv(q, eye);
       if (keyMode == 4) tc.x *= 0.5;
-      return gradeAndKey(pixel(tc), packedUv(q, eye));
+      vec4 c = gradeAndKey(pixel(tc), packedUv(q, eye));
+      if (keyMode == 6 && outputMode == 0) {
+        // A fisheye film leaves its corners empty. Each eye's outline is there, at two fifths of its size:
+        // the left one round the middle of the top and bottom edges, the right one round the four corners.
+        vec2 m = vec2(q.x + (packing > 0 ? (eye * 2.0 - 1.0) * stereoShift : 0.0), q.y) - 0.5;
+        float a = pixel(fract(vec2(m.x * 0.2 + 0.5 * (1.0 - eye), m.y * 0.4))).r;
+        c = vec4(c.rgb * a, a);
+      }
+      return c;
     }
 
     float measure(float candidate, out float detail) {
@@ -487,21 +746,25 @@
       gl_FragColor = sampleVideo(vec2(lon / (2.0 * halfSpan) + 0.5, v));
     }`;
 
-  function openScreen(originalVideo, startWithPlaylist = false, immersiveClick = null) {
+  function openScreen(originalVideo, { playlist: startWithPlaylist = false, click: immersiveClick = null } = {}) {
+    // Straight into VR from the button on the video, and straight back to the page afterwards.
+    const direct = !!immersiveClick;
     let video = originalVideo || document.createElement('video');
     if (stage) return;
     const host = document.createElement('div');
     const shadow = host.attachShadow({ mode: 'closed' });
     addStyle(shadow);
+    clearTimeout(hideTimer);
     if (pill) { pill.style.opacity = '0'; pill.style.pointerEvents = 'none'; }
+    let first = shapeFor(video);
 
     const view = {
-      shape: guessShape(video),
+      shape: first.shape,
       yaw: 0, pitch: 0, fov: 1.55, zoom: 1, panX: 0, panY: 0,
-      lensScale: 1.0, barrel: 0, eyeSwap: Number(/\brl\b/.test(videoHints(video)) || inlineFeed()?.stereoMode === 'rl'), stereoShift: 0, ipd: 1, packing: guessPacking(video),
+      lensScale: first.lens, barrel: 0, eyeSwap: first.swap, stereoShift: 0, ipd: 1, packing: first.packing,
       keyColor: [0, 1, 0], auto: false, autoShift: 0,
       brightness: 1.0, contrast: 1.0, saturation: 1.0,
-      keyMode: 0, keySim: 0.14, keySmooth: 0.12, keyDespill: 0.65,
+      keyMode: first.cut, keySim: 0.14, keySmooth: 0.12, keyDespill: 0.65,
       lyingDown: false,
       loopA: null, loopB: null, speedIdx: 2,
     };
@@ -532,6 +795,7 @@
     const packingButton = button('Eyes · Auto', () => {
       view.packing = ['mono', 'sbs', 'tb'][(stereoPacking() + 1) % 3];
       mark();
+      keepShape();
     });
     const formatDrawer = document.createElement('div');
     formatDrawer.className = 'cue-vr-drawer';
@@ -542,6 +806,7 @@
         view.packing = null;
         view.yaw = 0; view.pitch = view.lyingDown ? 0.66 : 0; view.zoom = 1; view.panX = 0; view.panY = 0;
         mark();
+        keepShape();
       });
       b.dataset.shape = shape.id;
       return b;
@@ -581,14 +846,56 @@
         ...view.keyColor, view.brightness, view.contrast, view.saturation];
     }
 
+    const shapeNow = () => ({ shape: view.shape, packing: ['mono', 'sbs', 'tb'][stereoPacking()], swap: Number(!!view.eyeSwap), lens: view.lensScale, cut: view.keyMode === 5 ? 0 : view.keyMode });
+    function keepShape() {
+      if (!currentMedia) choose(first.guess, shapeNow());
+    }
+
+    // While a video plays in VR nothing else on this page may start, or there would be two sounds.
+    const quieten = (event) => {
+      const other = event.target;
+      if (other instanceof HTMLMediaElement && (native || other !== video)) other.pause();
+    };
+    let quieted = [];
+    const oneSound = (on) => {
+      document[on ? 'addEventListener' : 'removeEventListener']('play', quieten, true);
+      if (on) {
+        quieted = [...document.querySelectorAll('video, audio')].filter((other) => other !== video && !other.paused && !other.muted);
+        quieted.forEach((other) => other.pause());
+      } else {
+        quieted.forEach((other) => { if (other.isConnected) other.play().catch(() => {}); });
+        quieted = [];
+      }
+    };
+
+    /** The page as it was before: the video where it was left, playing only if it was playing here and there. */
+    function goOnFrom(seconds, playing) {
+      if (closed || !video) return;
+      const end = video.duration;
+      if (Number.isFinite(seconds) && seconds >= 0 && end !== Infinity && Math.abs(video.currentTime - seconds) > 0.3) {
+        video.currentTime = end > 1 ? Math.min(seconds, end - 0.5) : seconds;
+      }
+      if (playing) video.play().catch(() => {}); else video.pause();
+    }
+
+    function fail(text) {
+      if (!direct || closed) return say(text);
+      close();
+      tellOnPage(text, originalVideo);
+    }
+
     function showNativeState(message) {
       if (message?.action !== 'cueCinemaState' || native?.id !== message.id) return;
-      if (message.state === 'playing') {
+      if (message.state === 'save') {
+        const line = fromLine(message.line);
+        if (line && first.guess) chosenHere.set(`${location.href} ${first.guess}`, line);
+        save(video, shapeFor(video), message.position / 1000);
+      } else if (message.state === 'playing') {
         clearTimeout(nativeTimeout);
         btnNative.toggleAttribute('data-on', true);
         note.style.display = 'none';
       } else {
-        finishNative(message.state);
+        finishNative(message.state, message);
       }
     }
 
@@ -600,36 +907,54 @@
         return say('Native VR needs an unprotected, direct HTTPS media URL. Site sign-ins and browser-only streams stay in the web player.');
       }
       const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, '0')).join('');
-      native = { id, video, paused: video.paused };
+      native = { id, video, playing: !video.paused, picker, url };
+      const from = picker ? 0 : placeFor(video) || video.currentTime;
       video.pause();
+      oneSound(true);
       btnNative.textContent = 'Exit Native';
-      say(picker ? 'Choose a video from Movies or another file provider.' : 'Opening the native player. Use Back on the controller to return.');
+      say(picker ? 'Choose a video from Movies or another file provider.' : 'Opening in VR\u2026');
       if (!picker) nativeTimeout = setTimeout(() => {
         if (native?.id === id) {
-          stopNative();
-          say('The native player timed out. Web playback is available.');
+          browser.runtime.sendMessage({ action: 'cueCinemaStop', id }).catch(() => {});
+          finishNative('late');
         }
       }, 22000);
       try {
-        const response = await browser.runtime.sendMessage({ action: picker ? 'cueCinemaPick' : 'cueCinemaPlay', id, url,
-          position: picker ? 0 : Math.round(video.currentTime * 1000), paused: false, limitMbps, muted: video.muted, volume: video.volume,
+        const response = await browser.runtime.sendMessage({ action: picker ? 'cueCinemaPick' : 'cueCinemaPlay', id, url, page: location.href,
+          position: Math.round(from * 1000), paused: false,
+          title: pageTitle(), guess: currentMedia ? '' : first.guess, chosen: first.by === 'chosen' || !direct, savable: !currentMedia && !picker, limitMbps, agent: navigator.userAgent, muted: video.muted, volume: video.volume,
           hls: !picker && /\.m3u8($|[?#])/i.test(url), optics: optics() });
-        if (!response?.ok && native?.id === id) finishNative('blocked');
+        if (!response?.ok && native?.id === id) finishNative(response?.why || 'refused');
       } catch {
-        if (native?.id === id) finishNative('error');
+        if (native?.id === id) finishNative('refused');
       }
     }
 
-    function finishNative(state) {
+    function finishNative(state, message = {}) {
       const prior = native;
       if (!prior) return;
       native = null;
+      oneSound(false);
       clearTimeout(nativeTimeout);
       btnNative.textContent = '⚡ Native VR';
       btnNative.toggleAttribute('data-on', false);
       note.style.display = 'none';
-      if (!closed && !prior.paused && prior.video === video) video.play().catch(() => {});
-      if (state === 'blocked' || state === 'error') say('Cue Shield or the native decoder could not play this source. Web playback is available.');
+      const line = fromLine(message.line);
+      if (line && first.guess) chosenHere.set(`${location.href} ${first.guess}`, line);
+      if (prior.video === video) {
+        goOnFrom(prior.picker || message.position === undefined ? NaN : message.position / 1000,
+          prior.playing && !['asleep', 'ended'].includes(state) && message.playing !== false);
+      }
+      if (['error', 'late'].includes(state) && prior.url) nativeGaveUp.add(prior.url);
+      lookUp(true);
+      const why = {
+        blocked: 'Cue Shield stopped this video\u2019s address, so it stays on the page.',
+        late: 'This video took too long to open in VR. It goes on here on the page.',
+        refused: 'Cue could not open this video in VR just now. It goes on here on the page.',
+      }[state];
+      if (why) fail(why);
+      else if (direct) close(); // Whatever else went wrong, Cue has said it in front of the page.
+      else if (state === 'error') say('The headset could not play this source. Web playback is available.');
     }
 
     function stopNative() {
@@ -681,6 +1006,7 @@
     const btnEyeSwap = button('Swap eyes', () => {
       view.eyeSwap = view.eyeSwap ? 0 : 1;
       if (view.eyeSwap) btnEyeSwap.dataset.on = ''; else delete btnEyeSwap.dataset.on;
+      keepShape();
     });
     const btnAuto = button('Stabilize convergence', () => {
       view.auto = !view.auto;
@@ -693,13 +1019,14 @@
     const selectKey = (mode) => {
       view.keyMode = mode;
       stage.dataset.mr = mode > 0 ? '1' : '0';
+      if (mode !== 5) keepShape();
       keyButtons.forEach((control) => control.toggleAttribute('data-on', Number(control.dataset.km) === mode));
       btnPick.toggleAttribute('data-on', mode === 5);
     };
     const keyButtons = KEY_MODES.map((mode) => {
       const control = button(mode.label, () => selectKey(mode.id));
       control.dataset.km = String(mode.id);
-      control.toggleAttribute('data-on', mode.id === 0);
+      control.toggleAttribute('data-on', mode.id === view.keyMode);
       return control;
     });
     const btnPick = button('Eyedropper', () => {
@@ -939,6 +1266,7 @@
     shadow.appendChild(stage);
     document.documentElement.appendChild(host);
     if (startWithPlaylist) setDrawer(playlist, btnPlaylist);
+    if (direct) bar.style.display = 'none';
 
     function zoomBy(factor) {
       if (view.shape.startsWith('flat')) view.zoom = Math.min(6, Math.max(0.4, view.zoom * factor));
@@ -1012,6 +1340,12 @@
     const identity = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     const camera = new Float32Array(9);
     const probe = new Uint8Array(17 * 4);
+    // A flat 3D film that squeezes both eyes into one ordinary frame is pulled back, as the player for files does.
+    function squeeze(ratio) {
+      if (!view.shape.startsWith('flat')) return 1;
+      return stereoPacking() === 1 && ratio < 2.5 ? 2 : stereoPacking() === 2 && ratio > 1.2 ? 0.5 : 1;
+    }
+
     function stereoPacking() {
       if (view.packing !== null) return view.packing === 'sbs' ? 1 : Number(view.packing === 'tb') * 2;
       if (view.shape.endsWith('-sbs')) return 1;
@@ -1032,12 +1366,28 @@
 
     function watchVr(event) {
       if (!event.isTrusted || entering || closed || native || xrSession) return;
-      if (video.mediaKeys) return openVr(video);
+      if (video.mediaKeys) {
+        close();
+        return openVr(originalVideo);
+      }
       const source = currentMedia?.url || video.currentSrc || '';
-      if (/^https:.*\.(mp4|m4v|webm|m3u8|mpd)(?:[?#]|$)/i.test(source) && !video.srcObject && globalThis.browser?.runtime) {
+      if (/^https:.*\.(mp4|m4v|webm|m3u8|mpd)(?:[?#]|$)/i.test(source) && !video.srcObject && !nativeGaveUp.has(source) && globalThis.browser?.runtime) {
         return toggleNative(event);
       }
       return enterImmersive();
+    }
+
+    /** A video nobody has started yet has no picture to show. */
+    async function started() {
+      if (video.readyState >= 2 && video.videoWidth) return true;
+      say('Starting the video\u2026');
+      video.play().catch(() => {});
+      const until = performance.now() + 4000;
+      while (!closed && performance.now() < until && !(video.readyState >= 2 && video.videoWidth)) {
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+      }
+      note.style.display = 'none';
+      return video.readyState >= 2 && !!video.videoWidth;
     }
 
     function initializeGl() {
@@ -1070,6 +1420,7 @@
       if (canvas.dataset.contextBound) return;
       canvas.dataset.contextBound = '1';
       canvas.addEventListener('webglcontextlost', (event) => {
+        if (closed) return;
         event.preventDefault();
         uploaded = false;
         xrSession?.end().catch(() => {});
@@ -1134,7 +1485,7 @@
       gl.uniform1f(where.pitch, view.pitch);
       gl.uniform1f(where.fov, view.fov);
       gl.uniform1f(where.aspect, width / height);
-      gl.uniform1f(where.videoAspect, video.videoWidth / video.videoHeight);
+      gl.uniform1f(where.videoAspect, video.videoWidth / video.videoHeight * squeeze(video.videoWidth / video.videoHeight));
       gl.uniform1i(where.shape, SHAPES.findIndex((shape) => shape.id === view.shape));
       gl.uniform1i(where.packing, stereoPacking());
       gl.uniform2f(where.pixelSize, 1 / video.videoWidth, 1 / video.videoHeight);
@@ -1206,40 +1557,61 @@
 
     async function enterImmersive() {
       if (closed || entering || xrSession || native) return;
-      if (document.fullscreenElement) return say('Exit fullscreen first, then choose Watch VR.');
-      if (!gl || gl.isContextLost() || !program || !upload()) {
-        if (!failedSource) say('Start a readable video first, or use Cue fullscreen.');
-        return;
-      }
-      if (!navigator.xr || !program) {
-        say('Immersive WebXR is unavailable here. Try Cue fullscreen or Screen Fullscreen.');
-        return;
-      }
-      const mode = view.keyMode > 0 ? 'immersive-ar' : 'immersive-vr';
+      if (document.fullscreenElement) return fail('Leave full screen first, then choose Watch in VR.');
+      const playing = !video.paused;
       let session;
+      let mode = view.keyMode > 0 ? 'immersive-ar' : 'immersive-vr';
       entering = true;
       try {
-        session = await navigator.xr.requestSession(mode, {
-          optionalFeatures: ['local', 'dom-overlay'],
-          domOverlay: { root: stage },
+        if (!await started()) return fail('This video has not started. Press play on the page, then choose Watch in VR.');
+        if (!gl || gl.isContextLost() || !program || !upload()) {
+          return fail(failedSource ? 'This site keeps its pictures to its own player. Use the player\u2019s own VR button if it has one.' : 'Cue could not draw this video.');
+        }
+        if (!navigator.xr) return fail('This device has no VR for web pages.');
+        const wanted = { optionalFeatures: ['local', 'hand-tracking'] };
+        session = await navigator.xr.requestSession(mode, wanted).catch((refused) => {
+          if (mode !== 'immersive-ar') throw refused;
+          mode = 'immersive-vr';
+          return navigator.xr.requestSession(mode, wanted);
         });
         if (closed || xrSession) { await session.end(); return; }
         xrSession = session;
         cancelAnimationFrame(frame);
+        const state = immersed = { video, left: 0, asleep: false };
+        library('in');
+        const from = placeFor(video);
+        if (from) video.currentTime = from;
+        if (video.paused) video.play().catch(() => {});
+        oneSound(true);
+        const finished = () => session.end().catch(() => {});
+        video.addEventListener('ended', finished);
+        const place = () => {
+          if (known?.saved) library('place', { position: Math.round(video.currentTime * 1000), length: Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : -1 });
+        };
+        const keeping = setInterval(place, 10000);
+        let controls = null;
         session.addEventListener('end', () => {
           if (xrSession !== session) return;
           xrSession = null;
+          state.left = Date.now();
+          clearInterval(keeping);
+          video.removeEventListener('ended', finished);
+          oneSound(false);
+          controls?.drop();
+          if (program && !gl.isContextLost()) gl.useProgram(program);
+          if (!playing || state.asleep || document.hidden) video.pause();
+          place();
+          library('out');
           slPitch.__set(Math.round(view.pitch * 180 / Math.PI));
           slShift.__set(view.stereoShift);
           slBarrel.__set(view.barrel);
           slIpd.__set(view.ipd);
           btnEyeSwap.toggleAttribute('data-on', !!view.eyeSwap);
-          if (!closed) frame = requestAnimationFrame(draw);
+          mark();
+          if (closed) return;
+          if (direct) close();
+          else frame = requestAnimationFrame(draw);
         }, { once: true });
-        session.addEventListener('select', () => {
-          if (session.domOverlayState) return;
-          if (video.paused) video.play().catch(() => {}); else video.pause();
-        });
         session.addEventListener('squeeze', () => session.end().catch(() => {}));
         await gl.makeXRCompatible();
         if (closed || xrSession !== session || gl.isContextLost()) return;
@@ -1248,6 +1620,41 @@
         const reference = await session.requestReferenceSpace('local');
         if (closed || xrSession !== session) return;
         let recenter = true;
+        let seeRoom = true;
+        controls = makeControls(gl, session, reference, {
+          title: pageTitle,
+          note: () => (first.flattened && view.shape === 'flat' ? 'YouTube\u2019s own 2D version' : ''),
+          playing: () => !video.paused,
+          toggle: () => { if (video.paused) video.play().catch(() => {}); else video.pause(); },
+          position: () => video.currentTime,
+          length: () => (Number.isFinite(video.duration) ? video.duration : -1),
+          seek: (seconds, rough) => { if (rough && video.fastSeek) video.fastSeek(seconds); else video.currentTime = seconds; },
+          muted: () => video.muted || video.volume === 0,
+          mute: () => { video.muted = !video.muted; if (!video.muted && video.volume < 0.05) video.volume = 0.5; },
+          volume: () => video.volume,
+          setVolume: (volume) => { video.volume = volume; video.muted = volume <= 0; },
+          shape: () => view.shape,
+          packing: stereoPacking,
+          setShape: (shape) => {
+            view.shape = shape;
+            view.packing = null;
+            view.fov = 1.55; view.zoom = 1;
+            keepShape();
+          },
+          otherEyes: () => { view.packing = stereoPacking() === 1 ? 'tb' : 'sbs'; keepShape(); },
+          swapEyes: () => { view.eyeSwap = view.eyeSwap ? 0 : 1; keepShape(); },
+          lying: () => view.lyingDown,
+          lie: () => { view.lyingDown = !view.lyingDown; recenter = true; },
+          recentre: () => { recenter = true; },
+          room: () => (mode === 'immersive-ar' ? seeRoom : null),
+          toggleRoom: () => { seeRoom = !seeRoom; },
+          cut: () => view.keyMode,
+          setCut: (cutOut) => { selectKey(cutOut); },
+          saved: () => (maySave() && !currentMedia ? !!known.saved : null),
+          keep: () => (known.saved ? unsave() : save(video, { ...shapeNow(), by: chosenHere.size ? 'chosen' : first.by })),
+          close: () => session.end().catch(() => {}),
+        });
+        gl.useProgram(program);
         const stickClicks = new WeakMap();
         const drawXr = (now, xrFrame) => {
           if (closed || xrSession !== session) return;
@@ -1257,7 +1664,6 @@
             if (!closed && xrSession === session) session.requestAnimationFrame(drawXr);
           } catch {
             session.end().catch(() => {});
-            if (!closed) say('Immersive playback stopped. You can continue on screen.');
           }
         };
         const drawEyes = (now, xrFrame) => {
@@ -1265,53 +1671,61 @@
           if (!pose) return;
           if (recenter) {
             const rotation = pose.transform.matrix;
-            view.yaw = Math.atan2(-rotation[8], rotation[10]);
+            // Lying down, the way up is where the face points: the film is tipped to meet it.
+            view.yaw = view.lyingDown ? Math.atan2(rotation[4], -rotation[6]) || 0 : Math.atan2(-rotation[8], rotation[10]);
+            view.pitch = view.lyingDown ? Math.max(-1.4, Math.min(1.4, -Math.asin(Math.max(-1, Math.min(1, -rotation[9]))))) : 0;
             recenter = false;
           }
-          if (!session.domOverlayState) {
-            for (const input of session.inputSources) {
-              const axes = input.gamepad?.axes;
-              if (!axes || axes.length < 2) continue;
-              const x = axes[axes.length - 2], y = axes[axes.length - 1];
-              const click = input.gamepad.mapping === 'xr-standard' && !!input.gamepad.buttons[3]?.pressed;
-              const wasClick = stickClicks.get(input);
-              stickClicks.set(input, click);
-              if (click && !wasClick) {
-                recenter = true;
-                view.panY = view.panX = view.pitch = 0;
+          for (const input of session.inputSources) {
+            const axes = input.gamepad?.axes;
+            if (!axes || axes.length < 2) continue;
+            const x = axes[axes.length - 2], y = axes[axes.length - 1];
+            const click = input.gamepad.mapping === 'xr-standard' && !!input.gamepad.buttons[3]?.pressed;
+            const wasClick = stickClicks.get(input);
+            stickClicks.set(input, click);
+            if (click && !wasClick) {
+              recenter = true;
+              view.panY = view.panX = view.pitch = 0;
+            }
+            if (input.handedness === 'left') {
+              if (Math.abs(x) > 0.2) view.stereoShift = Math.max(-0.08, Math.min(0.08, view.stereoShift + x * 0.0004));
+              if (Math.abs(y) > 0.2) view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch - y * 0.01));
+            } else {
+              if (Math.abs(x) > 0.2) {
+                if (click) view.ipd = Math.max(0.5, Math.min(1.5, view.ipd + x * 0.005));
+                else view.barrel = Math.max(-0.25, Math.min(0.3, view.barrel + x * 0.001));
               }
-              if (input.handedness === 'left') {
-
-                if (Math.abs(x) > 0.2) view.stereoShift = Math.max(-0.08, Math.min(0.08, view.stereoShift + x * 0.0004));
-                if (Math.abs(y) > 0.2) view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch - y * 0.01));
-              } else {
-                if (Math.abs(x) > 0.2) {
-                  if (click) view.ipd = Math.max(0.5, Math.min(1.5, view.ipd + x * 0.005));
-                  else view.barrel = Math.max(-0.25, Math.min(0.3, view.barrel + x * 0.001));
-                }
-                if (Math.abs(y) > 0.2) zoomBy(1 - y * 0.012);
-              }
+              if (Math.abs(y) > 0.2) zoomBy(1 - y * 0.012);
             }
           }
           const ready = upload();
           if (ready) stabilize(now);
           gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-          gl.clearColor(0, 0, 0, mode === 'immersive-ar' ? 0 : 1);
+          gl.clearColor(0, 0, 0, mode === 'immersive-ar' && seeRoom ? 0 : 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
-          if (!ready) return;
+          controls?.follow(now, xrFrame, pose);
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          if (!ready && !controls?.shown()) return;
           for (const eye of pose.views) {
             const viewport = layer.getViewport(eye);
             if (!viewport) continue;
             gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
-            render(viewport.width, viewport.height, eye, pose.transform.position);
+            if (ready) render(viewport.width, viewport.height, eye, pose.transform.position);
+            if (controls?.shown()) {
+              controls.draw(eye);
+              gl.useProgram(program);
+              gl.bindTexture(gl.TEXTURE_2D, texture);
+            }
           }
         };
         note.style.display = 'none';
         session.requestAnimationFrame(drawXr);
       } catch {
         await session?.end().catch(() => {});
-        if (!closed) say(mode === 'immersive-ar' ? 'Immersive passthrough is unavailable. The MR key still works in the cinema canvas.' :
-          'Cue could not start immersive WebXR. Try Screen Fullscreen or Cue fullscreen.');
+        if (!closed) {
+          fail(inFrame ? 'This video sits inside another page. Open it on its own page to watch it in VR.' : 'Cue could not start VR for this video. Try again.');
+          if (!playing) originalVideo?.pause?.();
+        }
       } finally { entering = false; }
     }
 
@@ -1319,10 +1733,12 @@
 
     function close() {
       if (closed) return;
+      if (native) stopNative();
+      if (closed) return; // Coming back from the native player closes it as well.
       closed = true;
+      oneSound(false);
       cancelAnimationFrame(frame);
       sourceRequest?.abort();
-      stopNative();
       globalThis.browser?.runtime?.onMessage.removeListener(showNativeState);
       xrSession?.end().catch(() => {});
       removeEventListener('pagehide', close);
@@ -1344,7 +1760,273 @@
     }
   }
 
-  function makeProgram(gl) {
+  // ------------------------------------------------------------------ the bar in front of the viewer
+
+  const BAR_VERTEX = `
+    attribute vec2 p; varying vec2 uv; uniform mat4 place;
+    void main() { uv = p * 0.5 + 0.5; gl_Position = place * vec4(p, 0.0, 1.0); }`;
+  const BAR_FRAGMENT = `
+    precision highp float; varying vec2 uv; uniform sampler2D face; uniform int kind; uniform vec4 ink;
+    void main() {
+      if (kind == 0) { gl_FragColor = texture2D(face, vec2(uv.x, 1.0 - uv.y)); return; }
+      float a = kind == 1 ? 1.0 - smoothstep(0.75, 1.0, length(uv - 0.5) * 2.0) : 1.0 - abs(uv.x - 0.5) * 2.0;
+      gl_FragColor = vec4(ink.rgb, 1.0) * ink.a * a;
+    }`;
+
+  const BAR_WIDE = 980, BAR_HIGH = 300, BAR_FINE = 1.5;
+  const BAR_METRES = 1.45;
+  const BAR_IDLE = 4000;
+
+  // Controls for a video shown by the page itself, where there is no Android view to put in front of the viewer.
+  // Hidden while watching: a trigger or a pinch shows them, on the bar it works them, beside it it puts them away.
+  function makeControls(gl, session, reference, player) {
+    const half = [BAR_METRES / 2, BAR_METRES * BAR_HIGH / BAR_WIDE / 2];
+    const program = makeProgram(gl, BAR_VERTEX, BAR_FRAGMENT);
+    const where = Object.fromEntries(['place', 'face', 'kind', 'ink'].map((name) => [name, gl.getUniformLocation(program, name)]));
+    const face = gl.createTexture();
+    const paper = document.createElement('canvas');
+    paper.width = BAR_WIDE * BAR_FINE;
+    paper.height = BAR_HIGH * BAR_FINE;
+    const ink = paper.getContext('2d');
+    let visible = true;
+    let axes = null; // Where the bar stands; set again every time it is shown.
+    let awake = performance.now();
+    let pressed = awake;
+    let choosing = false;
+    let drag = null;
+    let spots = [];
+    let drawn = '';
+    let pointers = [];
+
+    const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const mix = (a, b, k) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+    const unit = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+    function stand(m) {
+      const head = [m[12], m[13], m[14]];
+      let ahead = [-m[8], -m[9], -m[10]];
+      let up = [m[4], m[5], m[6]];
+      if (Math.abs(ahead[1]) < 0.75) { ahead = unit([ahead[0], 0, ahead[2]]); up = [0, 1, 0]; }
+      const middle = mix(mix(head, ahead, 1.6), up, -0.5);
+      const z = unit(mix(head, middle, -1));
+      const x = unit(cross(up, z));
+      axes = { middle, x, y: cross(z, x), z };
+    }
+
+    function rayOf(input, xrFrame) {
+      const pose = input.targetRaySpace && xrFrame.getPose(input.targetRaySpace, reference);
+      if (!pose) return null;
+      const m = pose.transform.matrix;
+      return { from: [m[12], m[13], m[14]], along: unit([-m[8], -m[9], -m[10]]) };
+    }
+
+    /** Where a ray meets the bar, in the bar's own units, or null beside it. A held slider may be left at its ends. */
+    function meet(ray, loose = false) {
+      if (!axes || !ray) return null;
+      const towards = dot3(ray.along, axes.z);
+      if (Math.abs(towards) < 1e-4) return null;
+      const far = dot3(mix(axes.middle, ray.from, -1), axes.z) / towards;
+      if (far <= 0) return null;
+      const point = mix(ray.from, ray.along, far);
+      const off = mix(point, axes.middle, -1);
+      const x = (dot3(off, axes.x) / half[0] + 1) / 2 * BAR_WIDE;
+      const y = (1 - dot3(off, axes.y) / half[1]) / 2 * BAR_HIGH;
+      return loose || (x >= 0 && x <= BAR_WIDE && y >= 0 && y <= BAR_HIGH) ? { x, y, point } : null;
+    }
+
+    const spotAt = (at) => at && spots.find((spot) => at.x >= spot.x && at.x <= spot.x + spot.w && at.y >= spot.y && at.y <= spot.y + spot.h);
+    const along = (spot, at) => Math.max(0, Math.min(1, (at.x - spot.from) / (spot.to - spot.from)));
+
+    function began(event) {
+      awake = pressed = performance.now();
+      if (!visible) { visible = true; choosing = false; axes = null; return; }
+      const at = meet(rayOf(event.inputSource, event.frame));
+      if (!at) { visible = false; drag = null; return; }
+      const spot = spotAt(at);
+      if (!spot) return;
+      if (spot.slide) {
+        drag = { input: event.inputSource, spot, at: along(spot, at) };
+        spot.slide(drag.at, true);
+      } else spot.press();
+    }
+    function ended(event) {
+      if (drag?.input !== event.inputSource) return;
+      drag.spot.slide(drag.at, false);
+      drag = null;
+      awake = performance.now();
+    }
+    session.addEventListener('selectstart', began);
+    session.addEventListener('selectend', ended);
+
+    function lay() {
+      const list = [];
+      const row = (y, items) => {
+        const gap = 10, h = 62;
+        const units = items.reduce((sum, item) => sum + (item.wide || 1), 0);
+        const each = (BAR_WIDE - 40 - gap * (items.length - 1)) / units;
+        let x = 20;
+        for (const item of items) {
+          const w = each * (item.wide || 1);
+          list.push({ ...item, x, y, w, h, from: x + 16, to: x + w - 16 });
+          x += w + gap;
+        }
+      };
+      if (choosing) {
+        const shape = (id) => ({ label: SHAPES.find((entry) => entry.id === id).label, on: player.shape() === id, press: () => player.setShape(id) });
+        row(76, ['flat', 'flat-sbs', 'flat-tb', '180', '180-sbs'].map(shape));
+        row(148, ['360', '360-tb', 'fisheye', 'fisheye-sbs', 'eac-360'].map(shape));
+        row(220, [
+          { label: ['Eyes: one picture', 'Eyes: side by side', 'Eyes: top and bottom'][player.packing()], wide: 1.4, press: player.otherEyes },
+          { label: 'Swap eyes', press: player.swapEyes },
+          { label: `Cut out: ${{ 1: 'green', 2: 'blue', 3: 'black', 4: 'packed', 5: 'colour', 6: 'corners' }[player.cut()] || 'off'}`, wide: 1.2,
+            press: () => { const order = [0, 1, 2, 3, 6]; player.setCut(order[(order.indexOf(player.cut()) + 1) % order.length]); } },
+          { label: 'Done', on: true, press: () => { choosing = false; } },
+        ]);
+        return list;
+      }
+      const long = player.length();
+      if (long > 0) {
+        list.push({ bar: 'seek', x: 110, y: 72, w: BAR_WIDE - 220, h: 56, from: 126, to: BAR_WIDE - 126, value: () => player.position() / long,
+          slide: (share, more) => { if (!more) player.seek(share * long); } });
+      }
+      const step = (seconds) => () => player.seek(Math.max(0, Math.min(long > 0 ? long - 0.5 : Infinity, player.position() + seconds)));
+      row(148, [
+        { label: 'Back 10 s', press: step(-10) },
+        { label: player.playing() ? 'Pause' : 'Play', on: true, press: player.toggle },
+        { label: 'On 30 s', press: step(30) },
+        { label: player.muted() ? 'Sound on' : 'Mute', press: player.mute },
+        { bar: 'volume', wide: 1.5, value: () => (player.muted() ? 0 : player.volume()), slide: (share) => player.setVolume(share) },
+      ]);
+      const saved = player.saved(), room = player.room();
+      row(220, [
+        { label: 'Shape', press: () => { choosing = true; } },
+        { label: 'Lying down', on: player.lying(), press: player.lie },
+        { label: 'Recentre', press: player.recentre },
+        ...(room === null ? [] : [{ label: 'Room', on: room, press: player.toggleRoom }]),
+        ...(saved === null ? [] : [{ label: saved ? 'Saved' : 'Save', on: saved, press: player.keep }]),
+        { label: 'Leave VR', leave: true, press: player.close },
+      ]);
+      return list;
+    }
+
+    function paint() {
+      spots = lay();
+      const hot = pointers.map((pointer) => spots.indexOf(spotAt(pointer.at))).filter((index) => index >= 0);
+      const value = (spot) => (drag && drag.spot.bar === spot.bar ? drag.at : Math.max(0, Math.min(1, spot.value())));
+      const seconds = drag?.spot.bar === 'seek' ? drag.at * player.length() : player.position();
+      const now = JSON.stringify([choosing, hot, Math.floor(seconds), Math.floor(player.length()), player.title(), player.note(),
+        spots.map((spot) => [spot.label, spot.on, spot.bar && Math.round(value(spot) * 400)])]);
+      if (now === drawn) return;
+      drawn = now;
+      ink.setTransform(BAR_FINE, 0, 0, BAR_FINE, 0, 0);
+      ink.clearRect(0, 0, BAR_WIDE, BAR_HIGH);
+      const box = (x, y, w, h, r, colour) => { ink.fillStyle = colour; ink.beginPath(); ink.roundRect(x, y, w, h, r); ink.fill(); };
+      const text = (words, x, y, size, align, colour, width) => {
+        ink.font = `600 ${size}px system-ui, sans-serif`;
+        ink.textAlign = align; ink.textBaseline = 'middle'; ink.fillStyle = colour;
+        let shown = words;
+        while (width && shown.length > 4 && ink.measureText(shown).width > width) shown = `${shown.slice(0, -2).trimEnd()}\u2026`;
+        ink.fillText(shown, x, y);
+      };
+      box(0, 0, BAR_WIDE, BAR_HIGH, 30, 'rgba(12,17,27,0.94)');
+      const aside = choosing ? 'Which way does it look right?' : player.note();
+      text(player.title(), 28, 40, 24, 'left', '#f3f6ff', aside ? 560 : BAR_WIDE - 56);
+      if (aside) text(aside, BAR_WIDE - 28, 40, 20, 'right', '#b9c6e6', 340);
+      if (!choosing) {
+        text(clock(seconds), 28, 100, 22, 'left', '#dce4f7');
+        if (player.length() > 0) text(clock(player.length()), BAR_WIDE - 28, 100, 22, 'right', '#dce4f7');
+        else text('Live', 126, 100, 22, 'left', '#b9c6e6');
+      }
+      spots.forEach((spot, index) => {
+        const over = hot.includes(index);
+        if (spot.bar) {
+          const middle = spot.y + spot.h / 2, wide = spot.to - spot.from;
+          box(spot.from, middle - 5, wide, 10, 5, over ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.24)');
+          box(spot.from, middle - 5, Math.max(10, wide * value(spot)), 10, 5, '#ea580c');
+          ink.fillStyle = '#fff'; ink.beginPath(); ink.arc(spot.from + wide * value(spot), middle, over ? 15 : 12, 0, 7); ink.fill();
+          return;
+        }
+        box(spot.x, spot.y, spot.w, spot.h, 18, spot.on ? (over ? '#ea580c' : '#c2410c') : over ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.12)');
+        text(spot.label, spot.x + spot.w / 2, spot.y + spot.h / 2 + 1, 22, 'center', '#fff', spot.w - 16);
+      });
+      gl.bindTexture(gl.TEXTURE_2D, face);
+      for (const [name, set] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
+        gl.texParameteri(gl.TEXTURE_2D, name, set);
+      }
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, paper);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    }
+
+    function times(a, b) {
+      const out = new Float32Array(16);
+      for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+        out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+      }
+      return out;
+    }
+    const sheet = (x, y, z, middle) => [...x, 0, ...y, 0, ...z, 0, ...middle, 1];
+    const scaled = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+    let head = [0, 0, 0];
+
+    return {
+      shown: () => visible && !!axes,
+      follow(now, xrFrame, pose) {
+        if (!visible) return;
+        const m = pose.transform.matrix;
+        head = [m[12], m[13], m[14]];
+        if (!axes) stand(m);
+        pointers = [];
+        for (const input of session.inputSources) {
+          const ray = rayOf(input, xrFrame);
+          if (!ray) continue;
+          const at = meet(ray, drag?.input === input);
+          if (drag?.input === input && at) {
+            drag.at = along(drag.spot, at);
+            drag.spot.slide(drag.at, true);
+          }
+          pointers.push({ ray, at });
+        }
+        // A hand resting on the bar trembles, and that is no reason to keep it for ever.
+        if (drag || (now - pressed < 3 * BAR_IDLE && pointers.some((pointer) => pointer.at))) awake = now;
+        if (now - awake > BAR_IDLE) { visible = false; return; }
+        paint();
+      },
+      draw(eye) {
+        const seen = times(eye.projectionMatrix, eye.transform.inverse.matrix);
+        const put = (matrix, kind, colour) => {
+          gl.uniformMatrix4fv(where.place, false, times(seen, matrix));
+          gl.uniform1i(where.kind, kind);
+          gl.uniform4fv(where.ink, colour);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        };
+        gl.useProgram(program);
+        gl.uniform1i(where.face, 0);
+        gl.bindTexture(gl.TEXTURE_2D, face);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        put(sheet(scaled(axes.x, half[0]), scaled(axes.y, half[1]), axes.z, axes.middle), 0, [1, 1, 1, 1]);
+        for (const { ray, at } of pointers) {
+          const far = at ? Math.hypot(...mix(at.point, ray.from, -1)) : 0.6;
+          const middle = mix(ray.from, ray.along, far / 2);
+          const side = unit(cross(ray.along, mix(head, middle, -1)));
+          put(sheet(scaled(side, 0.003), scaled(ray.along, far / 2), cross(side, ray.along), middle), 2, [1, 1, 1, 0.55]);
+          if (at) put(sheet(scaled(axes.x, 0.014), scaled(axes.y, 0.014), axes.z, at.point), 1, [1, 1, 1, 1]);
+        }
+        gl.disable(gl.BLEND);
+      },
+      drop() {
+        session.removeEventListener('selectstart', began);
+        session.removeEventListener('selectend', ended);
+        if (gl.isContextLost()) return;
+        gl.deleteTexture(face);
+        gl.deleteProgram(program);
+      },
+    };
+  }
+
+  function makeProgram(gl, vertex = VERTEX, fragment = FRAGMENT) {
     const compile = (type, source) => {
       const shader = gl.createShader(type);
       gl.shaderSource(shader, source);
@@ -1353,8 +2035,9 @@
       return shader;
     };
     const program = gl.createProgram();
-    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT));
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vertex));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragment));
+    gl.bindAttribLocation(program, 0, 'p'); // The same corners for the picture and for the controls.
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);

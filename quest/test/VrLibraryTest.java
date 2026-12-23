@@ -1,3 +1,4 @@
+import com.igalia.wolvic.vrlibrary.VrAddress;
 import com.igalia.wolvic.vrlibrary.VrFilm;
 import com.igalia.wolvic.vrlibrary.VrMemory;
 import com.igalia.wolvic.vrlibrary.VrShape;
@@ -81,6 +82,28 @@ public class VrLibraryTest {
             try (FileChannel channel = FileChannel.open(file)) {
                 VrShape shape = VrStated.read(channel);
                 return shape == null ? "nothing" : shape.shape + " " + shape.packing;
+            }
+        } finally {
+            Files.delete(file);
+        }
+    }
+
+    static String two(VrShape aShape) {
+        return aShape.shape + " " + aShape.packing;
+    }
+
+    static String told(VrStated.Found aFound) {
+        return (aFound.shape == null ? "nothing null" : two(aFound.shape)) + " " + aFound.flattened;
+    }
+
+    static String foundIn(byte[]... aFile) throws Exception {
+        Path file = Files.createTempFile("cue-vr", ".mp4");
+        try {
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            for (byte[] part : aFile) all.write(part);
+            Files.write(file, all.toByteArray());
+            try (FileChannel channel = FileChannel.open(file)) {
+                return told(VrStated.find(channel));
             }
         } finally {
             Files.delete(file);
@@ -253,6 +276,76 @@ public class VrLibraryTest {
         same("a file cut short", "nothing", stated(Arrays.copyOf(cut, cut.length / 2)));
         same("no video at all", "nothing", stated("this is not a film, whatever its name says".getBytes(StandardCharsets.UTF_8)));
         same("empty", "nothing", stated(new byte[0]));
+        // Apple's marks: two eyes in one stream, which Cue shows one of, and films that pack them side by side.
+        byte[] spatial = box("vexu", box("eyes", box("stri", ints(0), new byte[]{3}), box("hero", ints(0), new byte[]{1})));
+        same("Apple spatial video is flat, and says so", "0 0 true", foundIn(picture, movie(spatial)));
+        same("immersive video, one eye of it", "3 0 true", foundIn(picture, movie(box("vexu",
+                box("proj", box("prji", ints(0), "hequ".getBytes(StandardCharsets.ISO_8859_1))), box("eyes", box("stri", ints(0), new byte[]{3}))))));
+        same("Apple's marks for side by side", "4 1 false", foundIn(movie(box("vexu",
+                box("proj", box("prji", ints(0), "hequ".getBytes(StandardCharsets.ISO_8859_1))),
+                box("pack", box("pkin", ints(0), "side".getBytes(StandardCharsets.ISO_8859_1))))), picture));
+        same("a projection nobody knows is left to the name", "nothing null false", foundIn(movie(box("vexu",
+                box("proj", box("prji", ints(0), "zzzz".getBytes(StandardCharsets.ISO_8859_1))))), picture));
+        // The same from the player, which reads streams as well.
+        same("player: nothing said", "nothing null false", told(VrStated.fromPlayer(-1, null, false)));
+        same("player: 360, one above the other", "6 2 false", told(VrStated.fromPlayer(1, box("proj", box("prhd", new byte[16]), box("equi", ints(0, 0, 0, 0, 0))), false)));
+        same("player: 180 in a WebM", "4 1 false", told(VrStated.fromPlayer(2, ints(0, 0, 0, 0x40000000, 0x40000000), false)));
+        same("player: a mesh is left to the name", "nothing null false", told(VrStated.fromPlayer(-1, box("proj", box("mshp", new byte[40])), false)));
+        same("player: spatial video", "0 0 true", told(VrStated.fromPlayer(4, null, true)));
+        same("player: rubbish", "nothing null false", told(VrStated.fromPlayer(77, new byte[]{0, 0, 0, 99, 1, 2, 3, 4, 5, 6}, false)));
+        VrStated.Found noEyes = VrStated.fromPlayer(-1, ints(0, 0, 0, 0, 0), false);
+        same("360 stated, its eyes only in the name", "6 2", two(noEyes.named(VrShape.guess("a_360_TB.mp4", "", 4096, 4096)).shape));
+        same("360 stated, 180 in the name", "5 0", two(noEyes.named(VrShape.guess("a_180_LR.mp4", "", 5760, 2880)).shape));
+        // A file that only says how its eyes lie leaves the rest to its name.
+        VrFilm eyesOnly = film("Dance_180.mp4", "Movies", 1, 1);
+        eyesOnly.stated = VrStated.fromPlayer(1, null, false).shape;
+        same("eyes stated, 180 in the name", "4 2", two(eyesOnly.shape()));
+        VrFilm wrongName = film("Dance_180_LR.mp4", "Movies", 1, 1);
+        wrongName.stated = VrStated.fromPlayer(1, ints(0, 0, 0, 0, 0), false).shape;
+        same("what a film states wins over its name", "6 2", two(wrongName.shape()));
+
+        // Cut-outs.
+        same("_alpha on a fisheye film", VrShape.CUT_CORNERS, VrShape.guess("Dance_FISHEYE190_alpha.mp4", "", 8192, 4096).cut);
+        same("_alpha on a flat one means nothing", 0, VrShape.guess("Dance_alpha.mp4", "", 1920, 1080).cut);
+        same("a word that begins so", 0, VrShape.guess("Dance_FISHEYE190_alphabet.mp4", "", 8192, 4096).cut);
+        same("its label", "AR 3D", VrShape.guess("Dance_FISHEYE190_alpha.mp4", "", 8192, 4096).label());
+        VrShape green = VrShape.of(VrShape.HALF_3D, 5760, 2880).cutting(VrShape.CUT_GREEN);
+        same("written down and read again", green.line(), VrShape.read(green.line()).line());
+        same("a line of before cut-outs", "4|1|0|1.0|0", VrShape.read("4|1|0|1.0").line());
+        for (String broken : new String[]{null, "", "4", "a|b|c|d|e", "4|1|0|1.0|0|9"}) same("no line: " + broken, null, VrShape.read(broken));
+        same("a number out of range is flat", 0, VrShape.read("99|1|0|1.0|99").cut);
+
+        // The addresses of pages.
+        String tube = "youtube.com/watch?v=AbC_123-xyz";
+        for (String address : new String[]{"https://www.youtube.com/watch?v=AbC_123-xyz", "https://m.youtube.com/watch?v=AbC_123-xyz&t=90s",
+                "https://youtu.be/AbC_123-xyz?si=qwe", "https://www.youtube.com/watch?app=desktop&v=AbC_123-xyz&list=PL1&mozVideoProjection=360_auto#x"}) {
+            same(address, tube, VrAddress.key(address));
+        }
+        same("another video", false, tube.equals(VrAddress.key("https://www.youtube.com/watch?v=abc_123-xyz")));
+        same("where somebody came from is left out", "example.org/film?id=7", VrAddress.key("https://www.example.org/film/?utm_source=a&id=7&fbclid=z#comments"));
+        same("in any order", VrAddress.key("https://example.org/f?a=1&b=2"), VrAddress.key("http://example.org/f?b=2&a=1"));
+        same("a site that keeps its pages behind the hash", "example.org#/film/7", VrAddress.key("https://example.org/#/film/7"));
+        for (String bad : new String[]{null, "", "about:blank", "file:///sdcard/a.mp4", "content://x/y", "https://user:secret@example.org/", "javascript:alert(1)", "https://"}) {
+            same("no page: " + bad, false, VrAddress.isPage(bad));
+        }
+        same("the same document", true, VrAddress.isSamePage("https://a.org/x?y=1#one", "https://a.org/x?y=1"));
+        same("another document", false, VrAddress.isSamePage("https://a.org/x?y=1", "https://a.org/x?y=2"));
+
+        // Saved videos and websites beside the files.
+        VrFilm page = VrFilm.at(VrFilm.Kind.PAGE, "https://www.example.org/reef", "Reef in 180", now);
+        page.stated = VrShape.of(VrShape.HALF_3D, 5760, 2880);
+        VrFilm hologram = VrFilm.at(VrFilm.Kind.PAGE, "https://www.example.org/dancer", "Dancer", now);
+        hologram.stated = VrShape.of(VrShape.FISHEYE_3D, 8192, 4096).cutting(VrShape.CUT_CORNERS);
+        VrFilm site = VrFilm.at(VrFilm.Kind.SITE, "https://www.zoo.org/", "Zoo VR", 0), other = VrFilm.at(VrFilm.Kind.SITE, "https://aquarium.org/", "", 0);
+        same("a site without a name goes by its address", "aquarium.org", other.title);
+        same("everything has its place", "SAVED=Dancer,Reef in 180 | SITES=Zoo VR,aquarium.org | RECENT=Dive | HALF=Dive,Reef in 180 | AR=Dancer | FOLDER Movies/Sea=Dive",
+                shown(VrShelves.shelves(Arrays.asList(site, other, page, hologram, dive), VrShelves.Sort.NAME, "", true, now)));
+        same("search by website", "SAVED=Dancer,Reef in 180 | HALF=Reef in 180 | AR=Dancer",
+                shown(VrShelves.shelves(Arrays.asList(site, other, page, hologram, dive), VrShelves.Sort.NAME, "example", true, now)));
+        page.position = 40_000;
+        page.seenAt = 7;
+        same("a saved video is gone on with", true, shown(VrShelves.shelves(Arrays.asList(page, dive), VrShelves.Sort.NAME, "", true, now)).startsWith("CONTINUE=Reef in 180 | SAVED"));
+        same("and not in Vanish", true, shown(VrShelves.shelves(Arrays.asList(page, dive), VrShelves.Sort.NAME, "", false, now)).startsWith("SAVED"));
         System.out.println("VR Library: " + checks + " checks passed");
     }
 }
