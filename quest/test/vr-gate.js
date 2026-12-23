@@ -423,7 +423,7 @@ async function vanished(when, { lose = false } = {}) {
   ask('shield', 'off');
   check(`${when}: switched off in Vanish, it is off`, await advert(QUIET) === 'came', visit);
   check(`${when}: in Vanish a dangerous page is warned of`, await dangerous(QUIET) === 'warned');
-  ask('tap', option('anyway', '0.55,0.68'));
+  ask('tap', option('anyway', '0.40,0.70'));
   await until('the page is opened anyway', () => opened.includes('/invoice.pdf.exe'));
   if (lose) { ask('unlink'); check(`${when}: the link is lost`, !linked()); }
   ask('vanish', 'end');
@@ -436,6 +436,13 @@ async function vanished(when, { lose = false } = {}) {
   check(`${when}: the next Vanish warns of the dangerous page`, await dangerous(QUIET) === 'warned');
   ask('vanish', 'end');
   await until('Vanish ends', () => !ask('state').vanish);
+  // The audit door's own questions and answers are in the log too. Those lines are Android's, about this test.
+  const log = adb('logcat', '-d', '-t', '5000').split('\n').filter((line) => line.includes(new URL(QUIET).hostname) && !/ActivityManager|BroadcastQueue|AUDIT/.test(line));
+  check(`${when}: the headset's log does not name the site`, log.length === 0, log.slice(0, 3));
+  if (EMULATOR) { // Only there may anybody look into an app's files.
+    const files = adb('shell', `su 0 grep -rla ${new URL(QUIET).hostname} /data/data/${PACKAGE} /sdcard/Android/data/${PACKAGE} 2>/dev/null || true`).trim();
+    check(`${when}: no file of Cue names it`, files === '', files);
+  }
 }
 /** shield [starts]: its first connection told closed late, then so many ordinary starts, and what Vanish leaves behind. */
 async function shield() {
@@ -443,11 +450,20 @@ async function shield() {
   console.log('\n== The shield starts again as Cue opens, and its first connection is told closed late');
   adb('shell', 'setprop debug.cue.late 3000');
   try {
-    if (!await restart()) throw new Error('headset blocked: Cue never started');
-    await wait(9000);
-    const { shield: link } = ask('state');
-    console.log(`      ${link.order.join(', ')}`);
-    check('that order did happen', link.order.lastIndexOf('opened') < link.order.lastIndexOf('closed') && link.order.filter((one) => one === 'opened').length > 1, link);
+    let link, wrong;
+    const itsOwn = (line) => !/^\w+ (opened|clos)/.test(line) || line.startsWith('cueShield');
+    // It does not start again every time. When it does not by itself, it is told to.
+    for (let start = 1; start <= 20 && !wrong; start++) {
+      if (!await restart()) throw new Error('headset blocked: Cue never started');
+      await wait(5000);
+      try { if (!words.includes('by-itself') && !ask('state').shield.order.some((one) => one.includes('late'))) ask('shield-again'); } catch { /* a copy without that order */ }
+      await wait(5000);
+      link = ask('state').shield;
+      const order = link.order.filter(itsOwn);
+      wrong = order.some((one) => one.includes('late')) && /closed$/.test(order[order.length - 1]);
+      console.log(`      start ${start}: ${order.join(', ')}`);
+    }
+    check('that order did happen', wrong, link);
     check('told closed late: Cue still has its shield', link.linked, link);
     await switched('told closed late');
     await vanished('told closed late');

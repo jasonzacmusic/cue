@@ -5,10 +5,11 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
 
 ---
  app/build.gradle                              |    2 +-
- .../browser/api/impl/GeckoWebExtension.kt     |   13 +-
+ .../browser/api/impl/GeckoWebExtension.kt     |   18 +-
  .../com/igalia/wolvic/FinalizerRunnable.java  |   14 +-
  .../com/igalia/wolvic/VRBrowserActivity.java  |  674 ++++++++++-
  .../wolvic/browser/CueCinemaPlayer.java       |  195 +++-
+ .../com/igalia/wolvic/browser/Services.kt     |    6 +-
  .../content/TrackingProtectionStore.java      |    7 +-
  .../wolvic/browser/engine/SessionStore.java   |    3 +-
  .../wolvic/browser/extensions/CueShield.kt    |   60 +-
@@ -46,7 +47,7 @@ Subject: [PATCH] Cue Quest VR Library and a player with visible controls
  .../igalia/wolvic/ui/CueCinemaCloseTest.java  |  190 +++
  .../igalia/wolvic/ui/CueVrLibraryTest.java    |  815 +++++++++++++
  .../com/igalia/wolvic/ui/LivePortsTest.java   |   48 +
- 42 files changed, 5989 insertions(+), 117 deletions(-)
+ 43 files changed, 5993 insertions(+), 124 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/extensions/LivePorts.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/CueCinemaBarView.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/library/VrLibraryView.java
@@ -82,7 +83,7 @@ index fd2af62..750bac7 100644
  
  android {
 diff --git a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
-index 35bd7d2..1f5b330 100644
+index 35bd7d2..727261d 100644
 --- a/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
 +++ b/app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.kt
 @@ -10,6 +10,7 @@ import com.igalia.wolvic.browser.api.await
@@ -147,6 +148,19 @@ index 35bd7d2..1f5b330 100644
      }
  
      /**
+@@ -142,10 +143,9 @@ class GeckoWebExtension(
+      */
+     override fun disconnectPort(name: String, session: EngineSession?) {
+         val portId = PortId(name, session)
+-        val port = connectedPorts[portId]
+-        port?.let {
++        connectedPorts.get(portId)?.let {
+             it.disconnect()
+-            connectedPorts.remove(portId)
++            connectedPorts.closed(portId, (it as GeckoPort).nativePort)
+         }
+     }
+ 
 diff --git a/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java b/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
 index 3890ffe..94fe653 100644
 --- a/app/src/common/shared/com/igalia/wolvic/FinalizerRunnable.java
@@ -1327,6 +1341,31 @@ index 0d46e5c..74b6a43 100644
 +        }
      }
  }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/Services.kt b/app/src/common/shared/com/igalia/wolvic/browser/Services.kt
+index ac71202..d9ef5ca 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/Services.kt
++++ b/app/src/common/shared/com/igalia/wolvic/browser/Services.kt
+@@ -28,9 +28,7 @@ import mozilla.components.service.fxa.manager.FxaAccountManager
+ import mozilla.components.service.fxa.manager.SCOPE_PROFILE
+ import mozilla.components.service.fxa.manager.SCOPE_SYNC
+ import mozilla.components.service.fxa.sync.GlobalSyncableStoreProvider
+-import mozilla.components.support.base.log.Log
+ import mozilla.components.support.base.log.logger.Logger
+-import mozilla.components.support.base.log.sink.AndroidLogSink
+ import mozilla.components.support.rusthttp.RustHttpConfig
+ import mozilla.components.support.rustlog.RustLog
+ 
+@@ -59,8 +57,8 @@ class Services(val context: Context, places: Places): WSession.NavigationDelegat
+         }
+         RustHttpConfig.setClient(lazy { EngineProvider.createClient(context) })
+ 
+-        // Make sure we get logs out of our android-components.
+-        Log.addSink(AndroidLogSink())
++        // Cue: Mozilla's components are given nowhere to write a log. They would name every page whose icon they load
++        // in the headset's own log, also in Vanish. Cue's own lines are taken out when it is built (proguard-rules.pro).
+ 
+         GlobalSyncableStoreProvider.configureStore(SyncEngine.Bookmarks to lazy {places.bookmarks})
+         GlobalSyncableStoreProvider.configureStore(SyncEngine.History to lazy {places.history})
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java
 index 48bd3fe..638b3fe 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/content/TrackingProtectionStore.java

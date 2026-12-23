@@ -19,15 +19,23 @@ object CueAuditLink {
     fun say(what: String) { said.add(what) }
 
     @JvmStatic
-    fun late(port: Any, again: () -> Unit): Boolean {
+    fun late(port: Any, name: String, again: () -> Unit): Boolean {
         val by = runCatching {
             Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.cue.late").toString().toLong()
         }.getOrDefault(0L)
         if (by <= 0 || waited.any { it === port }) return false
         waited.add(port)
-        said.add("closing, told late")
+        said.add("$name closing, told late")
         Handler(Looper.getMainLooper()).postDelayed({ again() }, by)
         return true
+    }
+
+    /** The shield starts again now, as it does when it is first allowed in Vanish. */
+    @JvmStatic
+    fun again() {
+        val shield = named("extension").get(CueShield) as GeckoWebExtension
+        val all = shield.runtime.webExtensionController
+        all.setAllowedInPrivateBrowsing(shield.nativeExtension, false).accept { all.setAllowedInPrivateBrowsing(shield.nativeExtension, true) }
     }
 
     @JvmStatic

@@ -53,6 +53,6 @@ put('app/src/common/gecko/com/igalia/wolvic/browser/api/impl/GeckoWebExtension.k
      '                messageHandler.onPortMessage(message, GeckoPort(port))\n            }\n\n            override fun onDisconnect(port: GeckoNativeWebExtension.Port) {\n',
      '        val portDelegate = object : GeckoNativeWebExtension.PortDelegate {\n\n            override fun onPortMessage(message: Any, port: GeckoNativeWebExtension.Port) {\n'
      '                messageHandler.onPortMessage(message, GeckoPort(port))\n            }\n\n            override fun onDisconnect(port: GeckoNativeWebExtension.Port) {\n'
-     '                if (CueAuditLink.late(port) { onDisconnect(port) }) return\n                CueAuditLink.say("closed")\n'),
-    ('                connectedPorts.opened(PortId(name), port, geckoPort)\n', '                connectedPorts.opened(PortId(name), port, geckoPort)\n                CueAuditLink.say("opened")\n'))
+     '                if (CueAuditLink.late(port, name) { onDisconnect(port) }) return\n                CueAuditLink.say("$name closed")\n'),
+    ('                connectedPorts.opened(PortId(name), port, geckoPort)\n', '                connectedPorts.opened(PortId(name), port, geckoPort)\n                CueAuditLink.say("$name opened")\n'))
 Path('app/src/common/gecko/com/igalia/wolvic/browser/api/impl/CueAuditLink.kt').write_text((here / 'CueAuditLink.kt.txt').read_text())
