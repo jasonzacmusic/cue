@@ -70,13 +70,6 @@
   const letter = (b) => ((host(b.url) || b.title || '?')[0] || '?').toUpperCase();
 
   function clock(ms) { return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); }
-  function dayLabel(ms) {
-    const d = new Date(ms); const t = new Date(); const start = new Date(t.getFullYear(), t.getMonth(), t.getDate());
-    const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    const diff = Math.round((start - day) / D);
-    if (diff <= 0) return 'Today'; if (diff === 1) return 'Yesterday';
-    return d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === t.getFullYear() ? undefined : 'numeric' });
-  }
   function relative(ms) {
     const diff = Math.round((new Date(new Date().setHours(0, 0, 0, 0)) - new Date(new Date(ms).setHours(0, 0, 0, 0))) / D);
     return diff <= 0 ? 'Today ' + clock(ms) : diff === 1 ? 'Yesterday ' + clock(ms) : new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });

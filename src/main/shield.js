@@ -179,7 +179,7 @@ const plainLetters = (w) => w.replace(/rn/g, 'm').replace(/vv/g, 'w').replace(/[
 // "paypa1.com", "hdfcbank-login.xyz" and "www.paypal.com.check-id.ru", and nothing that merely has
 // one of the names inside a longer word.
 function lookalike(host) {
-  for (const [brand, real] of Object.entries(MONEY_SITES)) {
+  for (const real of Object.values(MONEY_SITES)) {
     if (real.some((r) => host === r || host.endsWith('.' + r))) return null;
   }
   const labels = host.split('.');

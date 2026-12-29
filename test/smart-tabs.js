@@ -1,0 +1,100 @@
+// Run in an isolated CUE_TEST=smart-tabs profile with a mock keychain.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const move = require('../src/main/move-in');
+const wait = ms => new Promise(r => setTimeout(r,ms));
+module.exports = async c => {
+  const srv = http.createServer((req,res)=>{
+    res.setHeader('Content-Type','text/html');
+    res.end('<title>Lesson '+req.url.slice(1)+'</title><h1>Music school</h1>');
+  });
+  try {
+    await new Promise(r=>srv.listen(0,'127.0.0.1',r));
+    await wait(900);
+    const root='http://127.0.0.1:'+srv.address().port+'/';
+    const who=c.openFolder(), ui=code=>c.ui().webContents.executeJavaScript(code,true);
+    const open=(name,opts={})=>c.openTab({identity:who,url:root+name,...opts});
+    assert(c.settings().simpleTabs && c.chromeTop()===90);
+    const initial=c.tabs.find(t=>t.id===c.getState().activeId);
+    const a=open('piano'), b=open('scale?key=C'), d=open('scale?key=D');
+    if(initial && initial.temp && c.byId(initial.id)) c.closeTab(initial.id);
+    assert(a.temp && b.temp && d.temp && b!==d);
+    assert.equal(open('piano'),a);
+    const blank=c.openTab({identity:who,temp:true});
+    c.command('navigate',{text:root+'scale?key=C'});
+    assert(!c.byId(blank.id));assert.equal(c.getState().activeId,b.id);
+    await wait(800);
+    assert.equal(await ui("document.querySelector('.newrow').hidden"),true);
+    assert.equal(await ui("document.querySelectorAll('#ts-row .ts').length"),3);
+    console.log('PASS smart default, two searches, same page and address bar reuse');
+    const other=c.addFolder({name:'Studio'}).folder.id;
+    const isolated=open('piano',{identity:other,background:true});assert.notEqual(isolated,a);
+    const copy=open('piano',{own:true,background:true});assert.notEqual(copy,a);
+    c.closeTab(copy.id);
+    const oldSpace=d.space; d.space='Another'; b.dirty=true;
+    c.activate(a.id);c.command('temp-clear',{ids:[a.id,b.id,d.id,isolated.id]});
+    assert([a,b,d,isolated].every(t=>c.byId(t.id)));
+    d.space=oldSpace;b.dirty=false;
+    for(let i=0;i<3;i++){c.activate(b.id);c.activate(a.id);}
+    await wait(400);
+    assert(!b.temp);
+    assert.equal(await ui('document.querySelectorAll("#groups .tab[data-id=\''+b.id+'\']").length'),1);
+    c.setTemp(b,true); for(let i=0;i<4;i++){c.activate(b.id);c.activate(a.id);}
+    assert(b.temp);
+    c.setTemp(b,false);
+    const old=open('old',{temp:false,background:true});old.lastActive=Date.now()-10*86400000;
+    c.activate(a.id);await wait(600);
+    assert(await ui("document.querySelector('#groups').textContent.includes('Earlier tabs')"));
+    assert(c.byId(old.id));
+    console.log('PASS account isolation, explicit copy, safe clear, promotion, demotion and folded tabs');
+    if(process.env.CUE_OUT) {
+      fs.mkdirSync(process.env.CUE_OUT,{recursive:true});
+      await require('./shoot')(c.win(),path.join(process.env.CUE_OUT,'smart.png'));
+    }
+    c.setSetting('tabLayout','one');await wait(200);assert.equal(c.chromeTop(),52);
+    c.setSetting('tabLayout','smart');await wait(200);assert.equal(c.chromeTop(),90);
+    const file=path.join(c.app.getPath('userData'),'fictional.csv');
+    fs.writeFileSync(file,'Title,URL,Username,Password,Notes,OTPAuth\nTest,https://demo.test/,reader,fictional,,\n');
+    const dialog=require('electron').dialog, original=dialog.showOpenDialog;
+    dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+    const cmd=(name,args={})=>c.invoke('move-'+name,{identity:who,...args});
+    // A headless Linux runner has no desktop keyring. Verify refusal before
+    // substituting the test-only storage backend for the synthetic passwords.
+    if(c.vault.isWeakStorage()) {
+      assert.match((await cmd('preview',{kind:'csv'})).error,/Secure password storage/);
+      c.vault.isWeakStorage=()=>false;
+    }
+    const preview=await cmd('preview',{kind:'csv'});
+    assert.equal(preview.passwords,1);
+    assert(!JSON.stringify(preview).includes('fictional'));
+    assert.equal(c.vault.list(who).length,0);
+    assert.equal((await cmd('apply',preview)).passwords,1);
+    assert((await cmd('apply',preview)).error);
+    fs.writeFileSync(file,'name,url,username,password,note\nTest,https://demo.test/signin,reader,changed,,\nTest,https://demo.test/,reader,fictional,,\n');
+    const second=await cmd('preview',{kind:'csv'});
+    assert.equal(second.conflicts.length,1);assert.equal(second.duplicates,1);
+    assert(c.vault.has(who,'https://demo.test','reader','fictional'));
+    assert.equal(c.vault.list(other).length,0);
+    assert.equal((await cmd('undo',preview)).removed,1);
+    assert.equal(c.vault.list(who).length,0);
+    dialog.showOpenDialog=original;
+    const projected=move.preview(c.lib,c.vault,who,{
+      tabs:[{url:'https://demo.test/one'},{url:'https://demo.test/one'}],
+      bookmarks:move.htmlBookmarks('<A HREF="https://demo.test/two">Two</A><a href="javascript:void(0)">Unsafe</a>'),
+      history:[{url:'https://demo.test/old',lastVisit:Date.now()}]});
+    assert.equal(projected.skipped,1);assert.equal(projected.duplicates,1);
+    assert.equal(move.apply(c.lib,c.vault,projected).tabs,1);
+    assert.equal(c.lib.in(who).bookmarks('demo.test').length,2);
+    c.lib.in(who).visit('https://demo.test/old','Subsequent visit');
+    assert.equal(move.undo(c.lib,c.vault,who,projected.id),2);
+    assert.equal(c.lib.in(who).history('demo.test').length,1);
+    console.log('PASS Apple and Chrome CSV preview, conflicts, account scope, bookmark collection and undo');
+    await ui('openImport("csv");true');await wait(350);
+    assert(await ui("document.querySelector('.movein').textContent.includes('Apple Passwords')"));
+    if(process.env.CUE_OUT) await require('./shoot')(c.win(),path.join(process.env.CUE_OUT,'move.png'));
+    c.app.exit(0);
+  } catch(e){console.error('FAIL',e.stack);c.app.exit(1);}
+  finally {srv.close();}
+};

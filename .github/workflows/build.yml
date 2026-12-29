@@ -170,6 +170,7 @@ jobs:
               npx --no-install electron .
             fi
           }
+          CUE_TEST=smart-tabs CUE_USER_DATA="$RUNNER_TEMP/cue-smart" run_cue
           CUE_TEST=top-strip CUE_USER_DATA="$RUNNER_TEMP/cue-strip" run_cue
           CUE_TEST=preview CUE_USER_DATA="$RUNNER_TEMP/cue-preview" run_cue
           CUE_TEST=pay CUE_USER_DATA="$RUNNER_TEMP/cue-pay" run_cue

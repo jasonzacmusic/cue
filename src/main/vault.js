@@ -119,7 +119,7 @@ class Vault {
     const enc = safeStorage.encryptString(password).toString('base64');
     const u = String(username || '');
     const cur = this.items.find((i) => i.identity === identity && i.origin === cleanOrigin && i.username === u);
-    if (cur) { cur.enc = enc; cur.used = Date.now(); if (auto !== undefined) cur.auto = !!auto; }
+    if (cur) { delete cur.moveBatch; cur.enc = enc; cur.used = Date.now(); if (auto !== undefined) cur.auto = !!auto; }
     else this.items.push({ id: crypto.randomUUID(), identity, origin: cleanOrigin, username: u, enc, auto: !!auto, used: Date.now() });
     this.write();
     return true;
@@ -128,6 +128,7 @@ class Vault {
   update(id, { username, password, auto } = {}) {
     const cur = this.items.find((x) => x.id === id);
     if (!cur) return false;
+    delete cur.moveBatch;
     if (username !== undefined) cur.username = String(username || '');
     if (password !== undefined && password !== '') {
       if (!this.available()) return false;
@@ -138,7 +139,7 @@ class Vault {
     return true;
   }
 
-  importMany(identity, rows) {
+  importMany(identity, rows, batch = null) {
     if (!this.available()) return 0;
     let n = 0;
     for (const r of rows) {
@@ -146,7 +147,9 @@ class Vault {
       if (!r.password || !/^https?:/.test(origin)) continue;
       const enc = safeStorage.encryptString(r.password).toString('base64');
       const cur = this.items.find((i) => i.identity === identity && i.origin === origin && i.username === (r.username || ''));
-      if (cur) cur.enc = enc; else this.items.push({ id: crypto.randomUUID(), identity, origin, username: r.username || '', enc, auto: Vault.ownSite(origin), used: 0 });
+      if (batch && (cur || this.isNever(origin,identity))) continue;
+      if (cur) { delete cur.moveBatch; cur.enc = enc; }
+      else this.items.push({ ...(batch ? {moveBatch: batch} : {}), id: crypto.randomUUID(), identity, origin, username: r.username || '', enc, auto: Vault.ownSite(origin), used: 0 });
       n++;
     }
     if (n) this.write();
@@ -187,7 +190,7 @@ class Vault {
   }
 
   get(id) { return this.items.find((x) => x.id === id) || null; }
-  setAuto(id, on) { const i = this.items.find((x) => x.id === id); if (i) { i.auto = !!on; this.write(); } }
+  setAuto(id, on) { const i = this.items.find((x) => x.id === id); if (i) { delete i.moveBatch; i.auto = !!on; this.write(); } }
   remove(id) { this.items = this.items.filter((x) => x.id !== id); this.write(); }
   // A folder that is removed takes its passwords and "never save" choices with it.
   removeIdentity(identity) {

@@ -4,6 +4,12 @@ Cue is Nathaniel School of Music's free, open-source browser, built on Electron 
 Owner: Jason Zac, a non-coder who works by voice. GitHub (`main`) is the source of truth.
 `AGENTS.md` points here so Codex reads the same file.
 
+## 0.9.0 — Smart tabs and reviewed imports
+
+The default is new tabs above, kept and frequently revisited tabs on the left. Set tabLayout to smart, one, strip or classic. Account and Space scope matter. Never close old tabs on upgrade to tidy them. Earlier tabs and Recent files are folded views. Keep manual placement, the explicit Duplicate action and special handling for live, recording, private and AI tabs. The Smart tabs test uses fictional data.
+
+Use move-in.js for browser migration. Only the active unlocked account can apply a preview. Never carry cookies in bulk. No passwords in renderer previews. Same-account conflicts are skipped, changed rows survive undo. Google sign-in stays inside Cue and keeps existing sessions. Device support for passkeys is independent of password CSV imports. Desktop updates need an explicit installation choice.
+
 ## 0.8.0 — Two kinds of tabs, files beside the page, Pay now, faster agents, Chromium 156
 
 - **Kept tabs on the left, passing tabs along the top.** `topTabs()` (Settings → Tabs, on by default). A new tab or a followed link is a `temp` tab in the strip (`renderTopStrip` in `ui.js`), cleared a day after it was last used. The arrow, or dragging it left, keeps it; dragging a left tab up lets it go. The height of the bars above the page is `chromeTop()`. Tabs opened by AI fold into one section and are put away after `aiTabDays`; "Keep this tab as mine" takes one over. `test/top-strip.js`.
@@ -83,7 +89,7 @@ Read this before anything below; several older sections describe the two-folder 
 - Run tests with their own `CUE_AGENT_PORT` so they never fight the installed Cue for 8813.
 
 ## 0.7.1 (13-Nov-2026)
-- **Updates go in while Cue stays open**, at a quiet moment: 20 idle minutes, or the screen locked 10, and nothing on air, recording, playing, downloading, half-typed, in Vanish or "Just for now". `quietRefusal` in `update-core.js` decides (tested in `test/update-cross.js`), main.js asks every 5 minutes, and the tabs are written down (`saveNow`) before the swap because `app.exit` skips before-quit. Other Macs get Cue the first time from iCloud `Claude Handoffs/Updates/2026-11-13 Cue on every computer/install-cue.sh`.
+- **Update history.** The idle-install policy has been retired. Discovery may run in the background. Installation requires a positive choice.
 - **Full screen owns the screen.** The AI panel and Peek were stacked above a full-screen video and took the mouse over part of it (pointer hidden, controls never back until Escape). In full screen they are hidden and the tab is raised; after the Mac's animation the view is nudged one pixel so it listens over the whole screen. Proved on the real screen with `test/fullscreen-real.js` (`CUE_REAL_SCREEN=1` skips the hidden-window stand-ins; by hand only, nobody teaching).
 - **Google's sign-in steps repaint.** Moving between steps sometimes changed the address but left the old step on screen. If the step in the address changes and no visible word does within 3 s, the page reloads once per step (`skipGooglePasskey` in `src/preload/tab.js`). Passkeys themselves still cannot work (see Honest limits): use "Try another way".
 
@@ -313,17 +319,7 @@ Helium installed and report the numbers.
 - A Vanish page asking to share the screen is refused, but on some runs Chromium never calls Cue's handler and the page's request simply never answers (seen 12-Nov-2026, intermittent, same code passes and hangs). `test/vanish-settings.js` gives it 8 seconds and then fails that one check rather than hanging the suite. Cause not found.
 - YouTube's own ads are removed inside the page (`quietYouTube` in `src/preload/tab.js`), on youtube.com only, never Studio. YouTube can change its page and break this. Videos embedded on other sites aren't covered, and neither are sponsored posts inside Instagram or Facebook feeds.
 - Blocked ad scripts can retry in a tight loop, which costs more than the ad. `CUE_TEST=speed` shows it; a tiny exception in `shield.js` stops it, as with CNN.
-- Google will not run its sign-in form inside Cue, as in every browser built this way: it answers "this browser or app may not be secure". Cue says the user agent and the client hints Chrome says, which is not enough, so from 0.5.3 Cue replaces Google's dead end with `cue://signin-blocked` and carries the Google sign-in over from Chrome instead.
-- Carrying a sign-in over from Chrome (File > Bring This Site's Sign-in Over From Chrome) empties
-  the jar for that site first. Adding Chrome's cookies to the ones already there mixed two
-  generations of the same session, which is what made Google answer "we've detected a problem with
-  your cookie settings". It also takes the Chrome profile that actually holds cookies for that
-  site; the first profile and the email on the identity are both wrong on this Mac.
-- Never open `accounts.google.com/Logout` in a jar that was carried from Chrome. The carried
-  cookies ARE Chrome's session, so signing out there revokes it everywhere it was copied - it
-  signed Chrome itself out of both Google accounts on 31-Oct-2026, and only a fresh sign-in with
-  the password brings it back. To put a different Google account in an identity, sign in to that
-  account; never sign the carried one out.
+- Google uses its own sign-in flow in Cue. Do not transfer a Google session or clear existing sign-ins.
 - WhatsApp Web keeps its link in IndexedDB, not cookies, so it cannot be carried from any browser.
   Each identity has to scan the code once with the phone; after that it stays. That is also how
   Personal and School end up as two separate WhatsApps.
@@ -338,34 +334,6 @@ Helium installed and report the numbers.
 - Windows passwords and sign-ins can't be moved in, because Chrome locks them to itself there.
 - The bill reader works from each page's wording, so a redesigned billing page may need a new phrase in `bills.js`.
 
-## Google sign-ins cannot be carried from Chrome (2-Nov-2026)
+## Google account safety
 
-0.6.2 shipped a Settings button that copied Chrome's cookies into a folder. For Instagram and
-Facebook that works. For Google it does not, and it did real damage: Google ties a session to the
-one browser it was made in, so within the hour it revoked the copies AND the original, and both
-folders landed on `accounts.google.com/CookieMismatch` reading "Signed out". Chrome itself was
-untouched, which is what made it look like a Cue bug rather than a Google one.
-
-There was a second fault underneath. `carryFromChrome` picks the Chrome profile holding the most
-cookies for the site. His Chrome keeps BOTH Google accounts in one profile, so Personal and School
-each received the same jar holding both accounts - the folders stopped meaning anything. The
-`?authuser=` routing added the same day was papering over exactly that.
-
-So: `carryAllFromChrome` carries Meta only. Google is signed into inside Cue, once per folder,
-through `googleSignIn(identity)`, which opens Google's own AccountChooser with the folder's address
-in `Email=`. Google accepts Cue's sign-in form now (the client-hints work in `chromeHints`), and
-when it asks to "verify it's you" that is the account asking, not Google rejecting the browser.
-`test/signin.js` pins both halves: Google must not appear in the carry, and a folder must be able
-to open Google's own page as itself.
-
-## Google refuses the dead jar, not Cue (2-Nov-2026)
-
-Proved by probe (`test/signin.js` pins it): a clean Electron session reaches Google's
-"Enter your password" step under a Chrome, Firefox or Safari identity alike. Google has no
-quarrel with Cue's engine, and the UA/client-hint spoofing is not what decides it.
-
-What Google refuses is a folder still holding the *cancelled* remains of the old Chrome
-carry - on 2-Nov-2026 both folders held ~128 dead Google cookies, and that is what produced
-`signin/rejected` and `CookieMismatch`. So `googleSignIn()` now calls `clearGoogleState()`
-first: it empties that folder's Google cookies and origin storage, then opens Google's own
-form. Never tell him Google rejects Cue by name - it does not.
+Avoid copying a Google session, which previously invalidated the user's Google sessions. The account chooser uses the selected folder. Never clear its existing login for convenience.

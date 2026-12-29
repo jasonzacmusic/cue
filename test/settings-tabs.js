@@ -308,14 +308,15 @@ module.exports = async function run(c) {
   c.closeTab(wa.id);
   await ses.setProxy({ mode: 'direct' });
 
-  // Closed-tab stack: a closed temp tab can come back until the section is cleared, never after.
+  // A manual clear can be undone and protects the active tab.
   const t3 = c.openTab({ url: page('temp closed'), identity: 'personal', temp: true }); await sleep(150);
   c.closeTab(t3.id);
   check('temp: closing one by hand puts it on the closed-tab stack like any tab', c.closedStack.some((x) => x.uid === t3.uid));
   const t4 = c.openTab({ url: page('temp four'), identity: 'personal', temp: true }); await sleep(300);
   await js(`document.querySelector('.tempsec .tclear').click()`); await sleep(500);
-  check('temp: Clear closes the section\'s tabs, without archiving them', !c.byId(t4.id) && !c.byId(t1.id) && !c.store.data.archived.some((a) => /temp/.test(a.url)));
-  check('temp: and after a clear, Reopen Closed Tab brings none of them back', !c.closedStack.some((x) => x.temp && x.identity === 'personal') && !(c.reopenClosed('personal') || {}).temp);
+  check('temp: Clear protects the active tab and closes visible idle tabs', c.byId(t4.id) && !c.byId(t1.id));
+  check('temp: Clear leaves Reopen Closed Tab available', c.closedStack.some(x => x.uid === t1.uid) && c.closedStack.some(x => x.uid === t3.uid));
+  c.closeTab(t4.id);
   check('temp: Clear in my folder left Robin\'s alone', !!c.byId(t2.id));
 
   // The clock: with "after 1 hour", the one-minute sweep clears what is past the hour.

@@ -11,7 +11,7 @@
     '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8d96a0"/><stop offset="1" stop-color="#5a646f"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/><text x="640" y="380" text-anchor="middle" font-family="sans-serif" font-size="64" font-weight="700" fill="rgba(255,255,255,.85)">Your thumbnail</text></svg>');
 
   const FILLER = ['11:08', '8:42', '23:15', '4:51', '15:30', '6:07'];
-  const AV = ['#3b6fb3', '#7a5ab3', '#2f8f6b', '#b3702f', '#b33a6a'];
+
 
   function words() {
     const t = $('title').value.trim() || 'Your video title goes here';

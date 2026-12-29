@@ -299,7 +299,8 @@ module.exports = async function run(c) {
   check('passwords: AI agent tab does not get it', (await ag.view.webContents.executeJavaScript('document.getElementById("pw").value')) === '');
   c.closeTab(ag.id);
   c.vault.setAuto(c.vault.list()[0].id, true);
-  const au = c.openTab({ url: `${base}/login`, identity: 'personal' }); await loaded(au);
+  // Exercise automatic sign-in on a fresh document, not the already filled login tab.
+  const au = c.openTab({ url: `${base}/login`, identity: 'personal', own: true }); await loaded(au);
   const sent = await until(async () => (await au.view.webContents.executeJavaScript('document.title')).startsWith('sent:'));
   check('passwords: auto sign-in presses the button', !!sent);
   // offer to save: type a new password on a page with no saved login
@@ -342,7 +343,7 @@ module.exports = async function run(c) {
   c.closeTab(bl.id);
 
   // ---- archive
-  const ar = c.openTab({ url: `${base}/note?old`, identity: 'personal', background: true }); await loaded(ar);
+  const ar = c.openTab({ url: `${base}/note?old`, identity: 'personal', temp: false, background: true }); await loaded(ar);
   ar.lastActive = Date.now() - 30 * 86400000;
   c.setSetting('archiveDays', 2); // putting tabs away is a choice now (0 = never, the default)
   c.archiveOldTabs();
@@ -637,9 +638,10 @@ module.exports = async function run(c) {
   check('sleep: a half-typed page is kept awake', !!typedIn);
   c.closeTab(zoomTab.id);
 
-  const p1 = c.openTab({ url: `${base}/audio`, identity: 'personal' });
-  const p2 = c.openTab({ url: `${base}/audio`, identity: 'personal' });
-  const p3 = c.openTab({ url: `${base}/audio`, identity: 'personal' }); await sleep(800);
+  // A split with three copies is an intentional Duplicate, not three visits.
+  const p1 = c.openTab({ url: `${base}/audio`, identity: 'personal', own: true });
+  const p2 = c.openTab({ url: `${base}/audio`, identity: 'personal', own: true });
+  const p3 = c.openTab({ url: `${base}/audio`, identity: 'personal', own: true }); await sleep(800);
   c.activate(p1.id); c.store.data.split = { mode: 'cols3', ids: [p1.id, p2.id, p3.id] }; c.layout(); await sleep(200);
   c.closeTab(p3.id); await sleep(200);
   check('split: closing a tab closes up the gap', c.getState().split.mode === 'cols2' && c.getState().panes.length === 2, c.getState().split);

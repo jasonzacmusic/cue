@@ -27,6 +27,7 @@ const tools = require('./page-tools');
 const capture = require('./capture');
 const stageRemote = require('./stage-remote');
 const importer = require('./importer');
+const moveIn = require('./move-in');
 const extensions = require('./extensions');
 const { createVanish } = require('./vanish');
 const { protectVideoPointer } = require('./video-pointer');
@@ -955,6 +956,7 @@ function openApp(url) {
 }
 
 function setFolder(name) {
+  forgetMove();
   if (!isFolder(name)) return;
   // A locked folder asks for its passcode first, in a small sheet in the sidebar. Nothing about
   // it is shown until the right one is typed.
@@ -1059,6 +1061,7 @@ async function tryUnlockTouchId(id) {
 // back when the folder is unlocked), it leaves the screen, the stage and the cue, and the sidebar
 // moves to a folder that is open - or shows the passcode sheet if there is none.
 function lockFolder(id) {
+  forgetMove();
   if (!hasLock(id)) return false;
   unlocked.delete(id);
   for (const t of tabs) {
@@ -1256,7 +1259,7 @@ const sharing = new Map();
 const pairKey = (a, b) => [a, b].sort().join('|');
 const pairs = () => (Array.isArray(settings().sharedPairs) ? settings().sharedPairs : [])
   .filter((p) => Array.isArray(p) && p.length === 2 && p[0] !== p[1] && isPerson(p[0]) && isPerson(p[1]));
-const pairShared = (a, b) => pairs().some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+
 const partnersOf = (id) => pairs().flatMap(([x, y]) => (x === id ? [y] : y === id ? [x] : []));
 function wireSharing() {
   const want = new Map();
@@ -1387,7 +1390,7 @@ function makeTab(opts) {
     private: !!opts.private, obsScene: opts.obsScene || '', agent: !!opts.agent, aiAllowed: !!opts.aiAllowed,
     order: opts.order ?? Date.now(), playing: false, audible: false, loading: false, space: spaces().includes(opts.space) ? opts.space : store.data.space,
     view: null, host: 'main', popout: null, mini: false, lastActive: opts.lastActive || Date.now(), canBack: false, canFwd: false, zoom: opts.zoom || 0, mediaCapable: !!opts.mediaCapable,
-    aiAt: opts.aiAt || 0, iconKey: opts.iconKey && icons && icons.get(opts.iconKey) ? opts.iconKey : null,
+    returns: opts.returns || 0, keepLeft: !!opts.keepLeft, stayTop: !!opts.stayTop, aiAt: opts.aiAt || 0, iconKey: opts.iconKey && icons && icons.get(opts.iconKey) ? opts.iconKey : null,
     badge: 0, marks: [], log: [],
   };
   // "Just for now": the second tier of tabs. Same folder, same sign-ins - this is not Vanish -
@@ -1398,8 +1401,9 @@ function makeTab(opts) {
 }
 
 function groupOf(t) {
+  if (settings().simpleTabs && !settings().simpleGroup) return 'other';
   if (t.groupOverride) return t.groupOverride;
-  if (!settings().autoGroup) return 'other';
+  if (!settings().simpleTabs && !settings().autoGroup) return 'other';
   return groupFor(t.url);
 }
 
@@ -1645,7 +1649,7 @@ const quickKeys = (folder) => quickKeysFor(isFolder(folder) ? folder : openFolde
 const GOOGLE_MISMATCH = /^https:\/\/accounts\.google\.[a-z.]+\/CookieMismatch/i;
 
 // The sign-ins worth carrying over for a Google account, and nothing else.
-const GOOGLE_LOGIN_HOST = /(^|\.)(google\.[a-z.]+|gmail\.com|youtube\.com|googleusercontent\.com)$/i;
+
 
 // Clearing has to reach wider than carrying. A Chrome carry also drags in the ad and
 // measurement crumbs - googleadservices, doubleclick and the rest - and those are not
@@ -2047,7 +2051,9 @@ function wireTab(t) {
   const nav = () => {
     // On the "couldn't reach" page the tab still belongs to the site, so it is the site that is
     // shown, saved, and opened again next time.
-    t.url = offlineSite(wc.getURL()) || wc.getURL(); t.canBack = wc.navigationHistory.canGoBack(); t.canFwd = wc.navigationHistory.canGoForward();
+    const nextUrl = offlineSite(wc.getURL()) || wc.getURL();
+    if (nextUrl !== t.url) t.returns = 0;
+    t.url = nextUrl; t.canBack = wc.navigationHistory.canGoBack(); t.canFwd = wc.navigationHistory.canGoForward();
     pushState(); persist();
   };
   // History is written when the page has settled, not the moment it is asked for,
@@ -2153,6 +2159,7 @@ function wireTab(t) {
     const calm = t.playing && mode === 'stay'; // stay on the video; the new tab opens quietly behind it
     // A link you follow is just for now until you say otherwise: it goes up in the top strip.
     const nt = openTab({ url, identity: t.identity, background: calm || disposition === 'background-tab', after: t, agent: t.agent, temp: passing(t) });
+    if (nt === t) return { action: 'deny' };
     if (!nt.landed && !nt.openedBy) nt.openedBy = t.id;
     if (calm) nt.calm = true; else if (t.playing && mode === 'switch') { nt.from = t.id; nt.openedAt = Date.now(); }
     return { action: 'deny' };
@@ -2308,10 +2315,26 @@ function jumpTo(url) {
 // sites). A plain install has none: anything pinned can be unpinned. The owner's install keeps its
 // four (WhatsApp, Gmail, Instagram, Facebook), and so does the school's starting setup.
 const alwaysPinned = (url) => { const h = hostOf(url); return !!h && presets.hostIn(h, settings().alwaysPinned || []); };
+// Match full destinations. Paths, accounts, timecodes and fragments matter.
+function pageKey(address) {
+  try {
+    const u = new URL(address);
+    return /^(https?|file):$/.test(u.protocol) && !u.username && !u.password ? u.href : '';
+  } catch { return ''; }
+}
+function sameOpenPage(url, who, skip) {
+  if (!settings().simpleTabs || settings().reusePages === false || (settings().reuseHomepages === false && homepageKey(url))) return null;
+  const key = pageKey(url);
+  if (!key) return null;
+  return tabs.filter(t => t !== skip && t.identity === who && t.space === store.data.space &&
+    !t.agent && !t.private && !t.mini && t.host === 'main' && t.id !== programId &&
+    !cueIds.includes(t.id) && !t.aiBusy && !t.dirty && t.id !== recTabId && pageKey(t.url) === key)
+    .sort((a,b) => b.lastActive - a.lastActive)[0];
+}
 function matchingHomepage(url, who, temp = false) {
   const key = settings().reuseHomepages !== false && homepageKey(url);
   if (!key) return null;
-  return tabs.filter(t => t.identity === who && !t.private && !t.agent && t.host === 'main' &&
+  return tabs.filter(t => t.identity === who && (!settings().simpleTabs || (t.space === store.data.space && !t.dirty && !t.mini && !t.aiBusy && t.id !== recTabId)) && !t.private && !t.agent && t.host === 'main' &&
     t.id !== programId && !cueIds.includes(t.id) && !!t.temp === temp && homepageKey(t.url) === key)
     .sort((a, b) => b.lastActive - a.lastActive)[0];
 }
@@ -2347,10 +2370,10 @@ function openTab({ url, requestedUrl = url, identity, background, after, agent, 
   if (isLocked(who)) throw new Error(`${folderName(who)} is locked. Type its passcode first.`);
   // A site there is only ever one of in a folder (WhatsApp allows one linked browser) is never a
   // passing tab, however it was opened.
-  const temporary = !(url && alwaysPinned(url)) && (temp ?? !!(after && after.temp && after.identity === who && !agent));
+  const temporary = !(url && alwaysPinned(url)) && (temp ?? (!agent && !pinned && ((settings().simpleTabs && topTabs() && !!pageKey(url)) || !!(after && after.temp && after.identity === who))));
   const same = (tier) => matchingHomepage(requestedUrl, who, tier) || matchingHomepage(url, who, tier);
   // With the strip on, a homepage you already keep on the left wins over a second copy up top.
-  const only = url && isFolder(who) && !own && !agent && !pinned && (same(temporary) || (temporary && topTabs() && same(false)));
+  const only = url && isFolder(who) && !own && !agent && !pinned && (sameOpenPage(url, who) || same(temporary) || (temporary && topTabs() && same(false)));
   if (only) {
     if (!background) activate(only.id, 'user', { keepUiFocus: focusUi });
     return only;
@@ -2365,7 +2388,11 @@ function openTab({ url, requestedUrl = url, identity, background, after, agent, 
     tabs.splice(i + 1, 0, t);
   } else tabs.push(t);
   ensureView(t);
-  if (!background) activate(t.id, agent ? 'agent' : 'user', { keepUiFocus: focusUi });
+  if (!background) {
+    t.newlyOpened = true;
+    activate(t.id, agent ? 'agent' : 'user', { keepUiFocus: focusUi });
+    delete t.newlyOpened;
+  }
   pushState(); persist();
   return t;
 }
@@ -2388,6 +2415,15 @@ function activate(id, by = 'user', { keepUiFocus = false } = {}) {
   if (previous?.fullscreen && previous !== t && previous.host === 'main') exitPageFullScreen(previous);
   if (t.space !== store.data.space && t.id !== programId) enterSpace(t.space);
   if (t.id !== programId && by === 'user') followFolder(t);
+  // Promote on leaving, never move the tab under the pointer during use.
+  if (settings().simpleTabs && by === 'user' && previous && previous !== t) {
+    const eligible = x => !x.agent && !x.private && !x.pinned && !x.stayTop &&
+      !folderById(x.identity)?.historyOff && /^https?:/.test(x.url) && x.id !== programId;
+    if (eligible(t) && !t.newlyOpened) t.returns = Math.min(1000, t.returns + 1);
+    if (eligible(previous) && previous.temp && previous.returns >= 3 && savesTemp()) {
+      delete previous.temp; delete previous.tempAt;
+    }
+  }
   if (previous) previous.lastActive = Date.now(); // the clock on a passing tab starts when you leave it
   activeId = id; t.lastActive = Date.now();
   if (t.mini) { miniBack(t); } else if (t.host === 'popout' && t.popout) { t.popout.focus(); }
@@ -2485,7 +2521,7 @@ function forgetDeadView(t, view, contentsId) {
 
 function serialize(t) {
   const { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent } = t;
-  return { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}), ...(t.iconKey ? { iconKey: t.iconKey } : {}), ...(t.aiAt ? { aiAt: t.aiAt } : {}) };
+  return { returns: t.returns, keepLeft: t.keepLeft, stayTop: t.stayTop, uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}), ...(t.iconKey ? { iconKey: t.iconKey } : {}), ...(t.aiAt ? { aiAt: t.aiAt } : {}) };
 }
 
 // ---------------------------------------------------------------- the two tiers of tabs
@@ -2502,10 +2538,11 @@ const stripRow = (t) => tabs.filter((x) => x.temp && x.identity === t.identity &
 // Make a tab "Just for now" or keep it. A pinned tab is kept by definition, so making one
 // temporary unpins it - except the strip apps, which are one per folder for good.
 function setTemp(t, on) {
-  if (!t || !isFolder(t.identity)) return { error: 'Only a tab in a folder can be just for now.' };
+  if (!t || !isFolder(t.identity) || isLocked(t.identity) || t.agent) return { error: 'Only a tab in a folder can be just for now.' };
   on = !!on;
   if (on && t.pinned && alwaysPinned(t.url)) return { error: `${tabName(t)} lives in the strip, one in each folder, so it is always kept.` };
   if (on === !!t.temp) return { ok: true };
+  t.keepLeft = !on; t.stayTop = on; t.returns = 0;
   if (on) { t.temp = true; t.tempAt = Date.now(); t.pinned = false; } else { delete t.temp; delete t.tempAt; }
   t.order = Date.now();
   pushState(); persist();
@@ -2513,10 +2550,20 @@ function setTemp(t, on) {
 }
 // Throw "Just for now" tabs away: no archive, and out of Reopen Closed Tab for good.
 // `folder` limits it to one person's folder; `olderThan` (ms timestamp) to tabs past the limit.
-function clearTemp({ folder, olderThan, spare = [] } = {}) {
+function archivePassing(t) {
+  if (!settings().simpleTabs || !savesTemp() || t.private || t.agent || folderById(t.identity)?.historyOff || !pageKey(t.url)) return;
+  store.data.archived = store.data.archived.filter(a => a.identity !== t.identity || a.url !== t.url);
+  store.data.archived.unshift({id: Date.now()+Math.random(), url:t.url, title:t.title, identity:t.identity, space:t.space, archivedAt:Date.now()});
+  store.data.archived.length = Math.min(store.data.archived.length, 500);
+}
+function clearTemp({ folder, olderThan, spare = [], manual = false } = {}) {
   const gone = tabs.filter((t) => t.temp && (!folder || t.identity === folder) && (!olderThan || tempSince(t) <= olderThan) && !spare.includes(t.id));
   const uids = new Set(gone.map((t) => t.uid));
-  for (const t of gone) closeTab(t.id);
+  for (const t of gone) {
+    if (!manual) archivePassing(t);
+    closeTab(t.id);
+  }
+  if (manual) return gone.length;
   for (let i = closedStack.length - 1; i >= 0; i--) {
     const c = closedStack[i];
     if (uids.has(c.uid) || (c.temp && (!folder || c.identity === folder) && (!olderThan || tempSince(c) <= olderThan))) closedStack.splice(i, 1);
@@ -2530,7 +2577,7 @@ function sweepTemp(now = Date.now()) {
   if (!h) return 0;
   // The tab you are reading and the one on air wait for the next sweep after you leave them.
   // So does one that is playing, half-typed, lined up for a class or in a split view.
-  const busy = tabs.filter((t) => t.temp && (t.playing || t.audible || t.dirty || t.mini || t.host !== 'main' || cueIds.includes(t.id) || store.data.split.ids.includes(t.id))).map((t) => t.id);
+  const busy = tabs.filter((t) => t.temp && (t.id === recTabId || t.playing || t.audible || t.dirty || t.mini || t.host !== 'main' || cueIds.includes(t.id) || store.data.split.ids.includes(t.id))).map((t) => t.id);
   return clearTemp({ olderThan: now - h * 3600000, spare: [activeId, programId, ...busy].filter(Boolean) });
 }
 
@@ -3313,9 +3360,13 @@ function navigate({ text, engine, newTab, identity }) {
     return openTab({ url: googleForFolder(secure, who || store.data.folder), requestedUrl: secure, identity: who, temp: topTabs() && !/^cue:/i.test(secure) ? true : undefined });
   }
   const url = googleForFolder(secure, t.identity);
+  if (!isStart(t.url) && !t.private && !t.agent && !t.pinned && !sharesSplit(t) && t.id !== programId) {
+    const existing = sameOpenPage(url, t.identity, t);
+    if (existing && pageKey(t.url) !== pageKey(url)) { activate(existing.id); return; }
+  }
   if (isStart(t.url) && !t.private && !t.agent && !t.pinned && !sharesSplit(t) && !cueIds.includes(t.id)) {
     const tier = (k) => matchingHomepage(secure, t.identity, k) || matchingHomepage(url, t.identity, k);
-    let existing = tier(!!t.temp) || (t.temp && topTabs() && tier(false));
+    let existing = sameOpenPage(url, t.identity, t) || tier(!!t.temp) || (t.temp && topTabs() && tier(false));
     // One per folder, so typing its address in a passing tab goes to it, or makes this tab it.
     if (!existing && t.temp && alwaysPinned(url)) {
       existing = tabs.filter((x) => x !== t && x.identity === t.identity && !x.private && !x.agent && hostOf(x.url) === hostOf(url)).sort((a, b) => b.lastActive - a.lastActive)[0];
@@ -3328,6 +3379,7 @@ function navigate({ text, engine, newTab, identity }) {
     }
   }
   ensureView(t);
+  if (t.url !== url) t.returns = 0;
   t.url = url;
   if (url !== typed) t.httpsFrom = typed;
   t.view.webContents.loadURL(guardUrl(url)).catch(() => {});
@@ -3416,7 +3468,7 @@ function tabMenuItems(t) {
         store.data.permissions[notificationKey] = item.checked; store.save();
       },
     }] : []),
-    { label: 'Duplicate', click: () => openTab({ url: t.url, identity: t.identity, after: t }) },
+    { label: 'Duplicate', click: () => openTab({ url: t.url, identity: t.identity, after: t, own: true }) },
     // Two different things, named for what they do: one leaves this tab where
     // it is and opens a second copy elsewhere; the other takes this tab with you.
     { label: 'Move to folder', enabled: isFolder(t.identity) && moveTo.length > 0, submenu: moveTo.length ? moveTo.map((i) => ({ label: folderName(i), click: () => moveToFolder({ id: t.id, to: i }) })) : [{ label: 'No other folder', enabled: false }] },
@@ -3573,7 +3625,7 @@ function sendState() {
       aiHanded: !t.private && t.id !== programId && !t.url.startsWith('cue://') && (t.agent || t.aiAllowed || HANDED_OVER(t) || t.identity === 'agent'),
       playing: t.playing, mediaCapable: t.mediaCapable, mediaEffects: mediaEffects(t), audible: t.audible, loading: t.loading, sleeping: !t.view,
       host: t.host, mini: !!t.mini, canBack: t.canBack, canFwd: t.canFwd, crashed: !!t.crashed, space: t.space, badge: t.badge,
-      lastActive: t.lastActive, temp: !!t.temp, tempAt: t.tempAt || 0,
+      returns: t.returns, keepLeft: t.keepLeft, lastActive: t.lastActive, busyTab: !!(t.dirty || t.id === recTabId || cueIds.includes(t.id)), temp: !!t.temp, tempAt: t.tempAt || 0,
       aiBusy: !!t.aiBusy,
       blocked: shield ? shield.blockedOn(liveContents(t.view)?.id) : 0,
       adsOk: !!(shield && t.url && shield.isAllowed(t.url)),
@@ -4070,7 +4122,21 @@ function uiCommandRaw(cmd, a = {}) {
     }
     case 'tab-temp': { const r = setTemp(t, a.on === undefined ? !(t && t.temp) : !!a.on); if (r && r.error) sendEvent('toast', r.error); break; }
     case 'ai-tab-keep': keepAiTab(t); break;
-    case 'temp-clear': clearTemp({ folder: openFolder() }); break;
+    case 'temp-clear': {
+      const folder = openFolder();
+      if (isLocked(folder) || !Array.isArray(a.ids)) break;
+      const selected = new Set(a.ids);
+      const spare = tabs.filter(x => !selected.has(x.id) || x.space !== store.data.space ||
+        x.host !== 'main' || x.id === recTabId || keepForever(x, new Set(store.data.split.ids))).map(x => x.id);
+      const n = clearTemp({ folder, spare, manual: true });
+      sendEvent('toast', n ? 'Closed ' + n + '. Use Reopen Closed Tab to restore.' : 'Tabs in use stayed open.');
+      break;
+    }
+    case 'restore-archive': {
+      const f = openFolder();
+      if (!isLocked(f)) restoreArchived(a.id, f);
+      break;
+    }
     case 'ai-tabs-clear': {
       if (isLocked(openFolder())) break;
       const n = putAwayAiTabs({ folder: openFolder(), all: true });
@@ -4346,28 +4412,14 @@ ipcMain.on('ui:cmd', (e, cmd, a = {}) => { if (fromUi(e)) uiCommand(cmd, a); });
 
 ipcMain.handle('ui:invoke', (e, cmd, a = {}) => { if (!fromUi(e)) throw new Error('Not allowed'); return uiInvoke(cmd, a); });
 async function uiInvoke(cmd, a = {}) {
-  if (cmd === 'password-csv') {
-    const identity = openFolder();
-    const available = () => isPerson(identity) && openFolder() === identity && !isLocked(identity);
-    if (!available() || !vault.available()) return { error: 'Unlock this folder and its password vault first.' };
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWin, {
-      title: 'Import passwords into ' + folderName(identity), properties: ['openFile'],
-      filters: [{ name: 'Password CSV', extensions: ['csv'] }],
-    });
-    if (canceled || !filePaths.length) return { canceled: true };
-    try {
-      const file = filePaths[0];
-      if ((await fs.promises.stat(file)).size > 16 * 1024 * 1024) return { error: 'Choose an export smaller than 16 MB.' };
-      const rows = require('./password-csv').passwordRows(await fs.promises.readFile(file, 'utf8'));
-      if (!available()) return { error: 'Reopen the destination folder and try again.' };
-      const count = vault.importMany(identity, rows);
-      return { count, skipped: rows.length - count };
-    } catch (e) { return { error: e.code ? 'Cue could not read or save this import.' : 'Check that your file has URL, Username and Password columns and complete quoted fields.' }; }
+  if (cmd === 'move-preview' || cmd === 'move-apply' || cmd === 'move-cancel' || cmd === 'move-undo' || cmd === 'move-receipt') {
+    try { return await moveCommand(cmd,a); }
+    catch { forgetMove(); return {error:'Could not complete the copy. Check the export format, available space and secure storage.'}; }
   }
   if (cmd === 'obs-scenes') return obs.scenes();
   if (cmd === 'suggest') { const r = suggestions(a.q); warmUp(r); return r; }
   if (cmd === 'import-find') return findImports();
-  if (cmd === 'import-run') return runImport(a);
+
   if (cmd === 'open-disk-access') return shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles');
   if (cmd === 'passwords') return isLocked(openFolder()) ? [] : vault.list(openFolder());
   if (cmd === 'passwords-info') {
@@ -4383,6 +4435,7 @@ async function uiInvoke(cmd, a = {}) {
       try { await systemPreferences.promptTouchID(`view a saved password for ${hostName(pw.origin)} in Cue`); }
       catch { return { error: 'Touch ID was cancelled.' }; }
     }
+    if (isLocked(here) || here !== openFolder() || vault.get(pw.id) !== pw) return { error: 'Reopen this account first.' };
     const secret = vault.reveal(pw.id);
     return secret === null ? { error: 'Could not unlock that password.' } : { password: secret };
   }
@@ -4513,12 +4566,14 @@ async function uiInvoke(cmd, a = {}) {
 }
 
 function reorder({ id, beforeId, group }) {
-  const t = byId(id); if (!t) return;
+  const t = byId(id); if (!t || isLocked(t.identity)) return;
+  const target = byId(beforeId);
+  if (target && (target.identity !== t.identity || target.space !== t.space || target === t)) return;
   if (group && group !== groupOf(t)) t.groupOverride = group;
   if (beforeId) {
     const b = byId(beforeId);
     if (b) {
-      const list = b.temp ? stripRow(b).filter((x) => x !== t) : sidebarOrder().filter((x) => !x.temp && groupOf(x) === groupOf(b) && x !== t);
+      const list = b.temp ? stripRow(b).filter((x) => x !== t) : sidebarOrder().filter((x) => x.identity === t.identity && x.space === t.space && !x.temp && groupOf(x) === groupOf(b) && x !== t);
       const i = list.indexOf(b);
       const prev = list[i - 1];
       t.order = prev ? (prev.order + b.order) / 2 : b.order - 1;
@@ -4620,7 +4675,9 @@ function setSetting(key, value) {
   else if (key === 'archiveDays') s.archiveDays = Math.max(0, Math.round(Number(value) || 0));
   // 'quit' (never written to disk) or a number of hours. Saving at once means switching to
   // "when Cue closes" takes the "Just for now" tabs out of cue.json there and then.
-  else if (key === 'topTabs') { s.topTabs = !!value; if (mainWin) { placeLights(); buildMenu(); layout(); } }
+  else if (key === 'tabLayout' || key === 'topTabs') {
+    s.simpleTabs = key === 'tabLayout' && ['smart','one'].includes(value);
+    s.topTabs = key === 'topTabs' ? !!value : ['smart','strip'].includes(value); if (mainWin) { placeLights(); buildMenu(); layout(); } }
   else if (key === 'aiTabDays') s.aiTabDays = Math.max(0, Math.round(Number(value) || 0));
   else if (key === 'tempClear') { s.tempClear = [1, 4, 12, 24].includes(Number(value)) ? Number(value) : 'quit'; if (store) persist(); }
   else if (key === 'muteSites') {
@@ -4672,12 +4729,22 @@ function countIn(t, title) {
 
 // ---------------------------------------------------------------- one bar, Cmd+K
 // Only the open folder's history, bookmarks and Boards - and nothing at all from a locked one.
+function restoreArchived(id, folder) {
+  const row = store.data.archived.find(x => x.id === id && x.identity === folder);
+  if (!row || isLocked(folder)) return;
+  if (openTab({ url: row.url, identity: folder })) {
+    store.data.archived = store.data.archived.filter(x => x !== row);
+    store.save();
+  }
+}
+
 function suggestions(q, folder = openFolder()) {
   const ql = String(q || '').trim().toLowerCase();
   if (!ql || isLocked(folder)) return { history: [], bookmarks: [], boards: [], apps: [], repos: [] };
   const hit = (x) => `${x.name} ${x.what || ''}`.toLowerCase().includes(ql);
   const mine = lib.in(folder);
   return {
+    archived: store.data.archived.filter(x => x.identity === folder && (x.title + ' ' + x.url).toLowerCase().includes(ql)).slice(0, 4),
     history: mine.suggest(ql, 6),
     bookmarks: mine.bookmarks(ql, 5),
     boards: kit('designer') ? mine.searchBoards(ql) : [],
@@ -5167,9 +5234,9 @@ function bookmarkTab(t) {
 // Nothing is ever lost, so the sweep can be brisk. A blank "New tab" that was
 // never used is not worth archiving at all - it just goes.
 function keepForever(t, inSplit) {
-  return t.pinned || !!t.name || t.id === activeId || t.id === programId || cueIds.includes(t.id)
+  return t.pinned || t.keepLeft || !!t.name || t.id === activeId || t.id === programId || cueIds.includes(t.id)
     || t.identity === 'vanish' || t.agent || t.playing || t.audible || t.dirty
-    || mustStayAwake(t) || inSplit.has(t.id) || t.mini;
+    || t.id === recTabId || t.host !== 'main' || mustStayAwake(t) || inSplit.has(t.id) || t.mini;
 }
 
 function archiveOldTabs() {
@@ -5368,11 +5435,7 @@ const internal = {
     return true;
   },
   'library.archived': inPage((_a, f) => store.data.archived.filter((x) => x.identity === f), []),
-  'library.restore': inPage(({ id }, f) => {
-    const a = store.data.archived.find((x) => x.id === id && x.identity === f); if (!a) return;
-    store.data.archived = store.data.archived.filter((x) => x !== a);
-    openTab({ url: a.url, identity: a.identity });
-  }),
+  'library.restore': inPage(({ id }, f) => restoreArchived(id, f)),
   'library.history.clear': inPage((_a, f) => lib.in(f).clearHistory()),
   // The two ways on from cue://signin-blocked. The name 'signin.from-chrome' is the old one and is
   // kept for the page; nothing is carried from Chrome - it clears this folder's Google state and
@@ -5415,46 +5478,66 @@ const internal = {
 function findImports() {
   return importer.findBrowsers().map((b) => ({
     id: b.id, name: b.name,
-    profiles: b.profiles.map((p) => ({ ...p, counts: importer.summarize(b, p), identity: guessIdentity(p) })),
+    profiles: b.profiles.map(({dir,name,email}) => ({dir,name,email})),
   }));
 }
-// The folder whose Google address matches that browser profile's, or the one that is open.
-function guessIdentity(p) {
-  const want = String(p.email || '').toLowerCase();
-  const hit = want && userFolders().find((f) => !isLocked(f.id) && emailOf(f.id).toLowerCase() === want);
-  return hit ? hit.id : openFolder();
-}
-// Everything moved in goes into the ONE folder picked for it: its bookmarks, history, tabs,
-// passwords and sign-ins, and nowhere else.
-async function runImport({ browser, profile, identity, what }) {
-  const b = importer.findBrowsers().find((x) => x.id === browser);
-  const p = b && b.profiles.find((x) => x.dir === profile);
-  if (!b || !p) return { error: 'That browser was not found.' };
-  if (!isPerson(identity)) return { error: 'Pick the folder to move it into.' };
-  if (isLocked(identity)) return { error: `${folderName(identity)} is locked. Unlock it first.` };
-  const done = {};
-  const mine = lib.in(identity);
-  if (what.bookmarks) done.bookmarks = mine.importBookmarks(importer.readBookmarks(b, p));
-  if (what.history) done.history = mine.importHistory(importer.readHistory(b, p));
-  if (what.tabs) { const list = importer.readOpenTabs(b, p); list.forEach((x) => { const t = makeTab({ url: x.url, title: x.title, identity }); tabs.push(t); }); done.tabs = list.length; pushState(); persist(); }
-  if (what.passwords || what.cookies) {
-    const key = await importer.getKey(b);
-    if (!key) done.note = 'Sign-ins and passwords could not be unlocked.';
-    else {
-      if (what.passwords) done.passwords = vault.importMany(identity, importer.readPasswords(b, p, key));
-      if (what.cookies) {
-        const ses = sessionFor(identity); let n = 0;
-        for (const c of importer.readCookies(b, p, key)) { try { await ses.cookies.set(c); n++; } catch {} }
-        await ses.cookies.flushStore(); done.cookies = n;
-        await syncShared(identity);
-        if (await teamImportOffered(identity)) { // only ever true with a starting setup that has a team site
-          const team = await loadTeamVault(teamSite(), { quiet: true, into: [identity] });
-          if (team.count) done.passwords = (done.passwords || 0) + team.count;
-        }
-      }
+// The renderer receives counts and conflict names only. A preview belongs to
+// the open account and expires even if the sheet is left open.
+let pendingMove, moveTimer;
+function forgetMove() { pendingMove = null; clearTimeout(moveTimer); }
+async function moveCommand(cmd,a) {
+  const identity=openFolder();
+  const valid=()=>isPerson(identity) && !isLocked(identity) && identity===openFolder() && a.identity===identity;
+  const changed={error:'Open the destination account and preview again.'};
+  if (!valid()) return changed;
+  const person=folderById(identity);
+  if (cmd==='move-receipt') return person.lastMove || null;
+  if (cmd==='move-cancel') { if (pendingMove?.id===a.id) forgetMove(); return {}; }
+  if (cmd==='move-undo') {
+    if (!a.id || person.lastMove?.id!==a.id) return changed;
+    const removed=moveIn.undo(lib,vault,identity,a.id);
+    delete person.lastMove; store.flush();
+    return {removed};
+  }
+  if (cmd==='move-apply') {
+    const p=pendingMove;
+    if (!p || p.id!==a.id || p.folder!==identity || (p.history.length && person.historyOff)) return changed;
+    forgetMove();
+    const totals=moveIn.apply(lib,vault,p);
+    const count=Object.values(totals).reduce((n,v)=>n+v,0);
+    if (count) { person.lastMove={id:p.id,count,at:Date.now()}; store.flush(); }
+    return {...totals,count};
+  }
+  forgetMove();
+  const what=a.what || {};
+  let data={};
+  if (['csv','html','zip'].includes(a.kind)) {
+    const {canceled,filePaths}=await dialog.showOpenDialog(mainWin,{title:'Preview for '+folderName(identity),properties:['openFile'],
+      filters:[{name:'Browser export',extensions:a.kind==='html'?['html','htm']:[a.kind]}]});
+    if (canceled || !filePaths.length) return {canceled:true};
+    if (!valid()) return changed;
+    data=await moveIn.readExport(filePaths[0],a.kind);
+    if (a.kind==='zip' && !what.history) delete data.history;
+  } else {
+    const b=importer.findBrowsers().find(x=>x.id===a.browser);
+    const p=b?.profiles.find(x=>x.dir===a.profile);
+    if (!p) return {error:'Choose an available browser profile.'};
+    if (what.bookmarks) data.bookmarks=importer.readBookmarks(b,p);
+    if (what.tabs) data.tabs=importer.readOpenTabs(b,p);
+    if (what.history && !person.historyOff) data.history=importer.readHistory(b,p);
+    if (what.passwords && b.id!=='safari') {
+      const key=await importer.getKey(b);
+      if (!valid()) return changed;
+      if (key) data.passwords=importer.readPasswords(b,p,key);
+      if (!data.passwords?.length) data.note='No passwords could be imported directly. Try a password CSV.';
     }
   }
-  return done;
+  if (!valid()) return changed;
+  if (person.historyOff) delete data.history;
+  if (data.passwords?.length && (!vault.available() || vault.isWeakStorage())) return {error:'Secure password storage is unavailable.'};
+  pendingMove=moveIn.preview(lib,vault,identity,data);
+  moveTimer=setTimeout(forgetMove,180000);
+  return moveIn.summary(pendingMove);
 }
 
 // ---------------------------------------------------------------- the school's own password vault
@@ -5657,7 +5740,7 @@ async function runTool(name, t, boardId) {
       t.marks.push(`${saved.label} ${link}`);
       const prior = store.data.mediaMarks || [];
       const mine = prior.filter(m => m.folder === t.identity);
-      if (!t.private && !t.temp && !folderById(t.identity)?.historyOff) {
+      if (!t.private && !t.agent && (!t.temp || (settings().simpleTabs && savesTemp())) && !folderById(t.identity)?.historyOff) {
         store.data.mediaMarks = [saved, ...mine.slice(0, 149), ...prior.filter(m => m.folder !== t.identity)];
         store.save();
       } else (t.temporaryMarks ||= []).unshift(saved);
@@ -6458,7 +6541,22 @@ function createMain() {
   // "Just for now" tabs come back only when they are saved by the hours setting, and only until
   // their time is up. With "when Cue closes" they were never written, and a stray one is dropped.
   const tempCut = tempHours() ? Date.now() - tempHours() * 3600000 : Infinity;
-  for (const s of saved) if (isFolder(s.identity) && !(s.temp && tempSince(s) <= tempCut)) tabs.push(makeTab(s));
+  const resume = saved[store.data.activeIndex]?.uid;
+  const protectedIds = new Set([resume, ...(store.data.cue || []), ...(store.data.savedSplit?.uids || []),
+    ...Object.values(store.data.savedSpaceSplit || {}).flatMap(x=>x?.uids || [])]);
+  const visits = lib.db.prepare('SELECT visits FROM history WHERE folder=? AND url=? AND move_batch IS NULL');
+  for (const s of saved) {
+    if (!isFolder(s.identity)) continue;
+    if (s.temp && tempSince(s) <= tempCut && !(savesTemp() && protectedIds.has(s.uid))) {
+      archivePassing(s); continue;
+    }
+    const t = makeTab(s);
+    // Seed the sidebar from local history for existing tabs only. A fresh link still opens on top.
+    if (settings().simpleTabs && !t.temp && !t.agent && !t.private && !t.pinned &&
+        !isLocked(t.identity) && !folderById(t.identity)?.historyOff && /^https?:/.test(t.url) &&
+        visits.get(t.identity,t.url)?.visits >= 3) t.returns = Math.max(3,t.returns);
+    tabs.push(t);
+  }
   // Deliberately NOT merged at launch. Closing his tabs for him, unasked, is
   // the kind of help nobody wants: the rule in openTab stops new copies being
   // made, and the button in Settings tidies the old ones when he says so.
@@ -6473,14 +6571,14 @@ function createMain() {
     if (open) store.data.folder = open.id;
   }
   const usable = () => tabs.filter((t) => !isLocked(t.identity));
-  if (!usable().some((t) => t.identity === openFolder()) && !isLocked(openFolder())) tabs.push(makeTab({ url: START_URL, identity: openFolder() }));
+  if (!usable().some((t) => t.identity === openFolder()) && !isLocked(openFolder())) tabs.push(makeTab({ url: START_URL, identity: openFolder(), temp: settings().simpleTabs && topTabs() }));
   // Where Cue lands when you open it. "The app I start in" puts you in the
   // folder's own WhatsApp (your own in Personal, the school's in School) rather
   // than wherever you happened to stop last night. Anything else, and it is the
   // tab you were last on, as before.
   const list = usable();
   if (!list.length) { askUnlock(openFolder()); return; } // every folder is locked: the sheet asks first
-  let first = tabs[Math.max(0, Math.min(store.data.activeIndex || 0, tabs.length - 1))];
+  let first = tabs.find(t=>t.uid === resume) || tabs[Math.max(0, Math.min(store.data.activeIndex || 0, tabs.length - 1))];
   if (!first || isLocked(first.identity) || first.identity !== openFolder()) first = list.filter((t) => t.identity === openFolder()).sort((a, b) => b.lastActive - a.lastActive)[0] || list[0];
   if (settings().openOn === 'home') {
     const who = openFolder();
@@ -6518,7 +6616,7 @@ let pendingUrls = [];
 let lockedPending = [];
 function openFromApp(url, { file = false } = {}) {
   if (!file && !/^https?:\/\//i.test(String(url || ''))) return null;
-  const item = { url, temp: !file && settings().linksJustForNow === true };
+  const item = { url, temp: settings().simpleTabs ? topTabs() && (file || settings().linksJustForNow !== false) : !file && settings().linksJustForNow === true };
   const who = folderForNewTab();
   if (isLocked(who)) { lockedPending.push(item); if (mainWin) askUnlock(who); return null; }
   try { return openTab(item); } catch (e) { logProblem('open-link', e); return null; }
@@ -6869,7 +6967,7 @@ app.whenReady().then(async () => {
     Object.assign(store.data.settings, { topTabs: true, linksJustForNow: true });
     if (store.data.settings.tempClear === 'quit' || store.data.settings.tempClear == null) store.data.settings.tempClear = 24;
   }
-  store.data.settings = { ...{ sideWidth: 248, sideHidden: false, aiWidth: 440, autoGroup: true, onePlayer: false, syncScroll: false, syncPlay: false, originalSound: false, safeShare: true, stageWidth: 1920, stageHeight: 1080, defaultIdentity: 'personal', agentPort: false, sleepMinutes: 15, archiveDays: 0, topTabs: true, tempClear: 24, linksJustForNow: true, aiTabDays: 3, reuseHomepages: true, cacheCapMB: 1024, lowDiskGB: 5, tidyInstallers: true, githubUser: '', blockAds: true, warnDangerous: true, httpsFirst: true, hideRealIP: true, autoUpdate: true, adsAllowed: [], newTabPlace: 'next', videoSwitch: 'both', vanishOnePlayer: false, vanishNewTab: 'go', vanishNewTabPlace: 'next', vanishPauseOnBlur: false, vanishHideFromCapture: true, vanishFullScreen: false, showDownloads: true, quietSites: [], muteSites: [], openOn: 'last', homeApp: '', agentSites: { whatsapp: false, gmail: false }, alwaysPinned: [], everyday: [] }, ...store.data.settings };
+  store.data.settings = { ...{ simpleTabs: true, simpleGroup: false, sideWidth: 248, sideHidden: false, aiWidth: 440, autoGroup: true, onePlayer: false, syncScroll: false, syncPlay: false, originalSound: false, safeShare: true, stageWidth: 1920, stageHeight: 1080, defaultIdentity: 'personal', agentPort: false, sleepMinutes: 15, archiveDays: 0, topTabs: true, tempClear: 24, linksJustForNow: true, aiTabDays: 3, reuseHomepages: true, cacheCapMB: 1024, lowDiskGB: 5, tidyInstallers: true, githubUser: '', blockAds: true, warnDangerous: true, httpsFirst: true, hideRealIP: true, autoUpdate: true, adsAllowed: [], newTabPlace: 'next', videoSwitch: 'both', vanishOnePlayer: false, vanishNewTab: 'go', vanishNewTabPlace: 'next', vanishPauseOnBlur: false, vanishHideFromCapture: true, vanishFullScreen: false, showDownloads: true, quietSites: [], muteSites: [], openOn: 'last', homeApp: '', agentSites: { whatsapp: false, gmail: false }, alwaysPinned: [], everyday: [] }, ...store.data.settings };
   if (!Array.isArray(store.data.settings.adsAllowed)) store.data.settings.adsAllowed = [];
   // Teacher (on air, OBS) and Business (bills) are one person's tools; a plain install starts
   // without them, and they are one switch away in Settings > What you see.

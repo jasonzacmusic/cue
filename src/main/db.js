@@ -25,6 +25,12 @@ class Library {
       CREATE TABLE IF NOT EXISTS board_items (id TEXT PRIMARY KEY, board TEXT, img TEXT, source TEXT, title TEXT, thumb TEXT, added INTEGER, folder TEXT NOT NULL DEFAULT 'personal');
     `);
     this.upgrade();
+    // Replaced rows lose their marker by default. An edit/visit makes the row the user's own.
+    for (const table of ['bookmarks', 'history']) {
+      if (!this.cols(table).includes('move_batch')) this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN move_batch TEXT');
+      this.db.exec('CREATE TRIGGER IF NOT EXISTS keep_changed_' + table + ' AFTER UPDATE ON ' + table +
+        ' WHEN NEW.move_batch IS NOT NULL BEGIN UPDATE ' + table + ' SET move_batch=NULL WHERE rowid=NEW.rowid; END');
+    }
     if (!this.cols('board_items').includes('picture')) this.db.exec('ALTER TABLE board_items ADD COLUMN picture BLOB');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS history_last ON history(folder, last DESC);
@@ -87,7 +93,7 @@ class Library {
   foldOldHistory() {
     const done = this.db.prepare('SELECT COUNT(*) AS n FROM sites').get();
     if (done.n > 0) return;
-    const rows = this.db.prepare('SELECT folder, url, title, visits, last FROM history').all();
+    const rows = this.db.prepare('SELECT folder, url, title, visits, last FROM history WHERE move_batch IS NULL').all();
     if (!rows.length) return;
     const by = new Map();
     for (const r of rows) {
@@ -102,7 +108,7 @@ class Library {
     const ins = this.db.prepare('INSERT OR REPLACE INTO sites (folder, host, title, visits, last) VALUES (?, ?, ?, ?, ?)');
     this.tx(() => {
       for (const v of by.values()) ins.run(v.folder, v.host, v.title || v.host, v.visits, v.last);
-      this.db.exec('DELETE FROM history');
+      this.db.exec('DELETE FROM history WHERE move_batch IS NULL');
     });
   }
 
@@ -145,7 +151,10 @@ class Library {
     const like = Library.like(q);
     return this.db.prepare(`SELECT s.host, s.title, s.visits, s.last AS lastVisit,
         (SELECT COUNT(*) FROM history h WHERE h.folder = s.folder AND h.host = s.host) AS pages
-      FROM sites s WHERE s.folder = ? AND (s.host LIKE ? ESCAPE '\\' OR s.title LIKE ? ESCAPE '\\')
+      FROM (SELECT folder,host,title,visits,last FROM sites UNION ALL
+        SELECT h.folder,h.host,h.title,SUM(h.visits),MAX(h.last) FROM history h
+        WHERE h.move_batch IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.folder=h.folder AND z.host=h.host)
+        GROUP BY h.folder,h.host) s WHERE s.folder = ? AND (s.host LIKE ? ESCAPE '\\' OR s.title LIKE ? ESCAPE '\\')
       ORDER BY s.last DESC LIMIT ?`).all(f, like, like, limit);
   }
 

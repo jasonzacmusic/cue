@@ -211,7 +211,7 @@ function favEl(t) {
 }
 
 // ---------------------------------------------------------------- render
-let lastSpace = null;
+
 const inSpace = (t) => t.space === S.space;
 // The two axes, kept apart on purpose: WHOSE account (the folder) and WHICH
 // job (the Space). A tab shows in the sidebar when it is in both.
@@ -262,7 +262,7 @@ function sidebarChanged() {
   const tabs = S.tabs.map(({ blocked, loading, adsOk, canBack, canFwd, ...row }) => row);
   const key = JSON.stringify([tabs, S.activeId, S.folder, S.folderInfo, S.identities, S.labels, S.whose,
     S.folders, S.pickFolders, S.space, S.spaces, S.spaceList, S.groups, S.collapsed, S.split, S.live,
-    S.programId, S.settings.tempClear, S.settings.topTabs, S.settings.kits, S.aiCount, S.aiPaused, aiFilter, S.sideWidth]);
+    S.programId, S.settings.tempClear, S.settings.topTabs, S.settings.simpleTabs, S.settings.simpleGroup, S.settings.kits, S.aiCount, S.aiPaused, aiFilter, S.sideWidth]);
   if (sidebarSignature === key) return false;
   sidebarSignature = key;
   return true;
@@ -270,6 +270,7 @@ function sidebarChanged() {
 
 function render() {
   if (!S) return;
+  if (reviewId && (S.folderLocked || S.folder !== reviewId.identity)) closeModal();
   document.body.dataset.live = S.live ? '1' : '';
   document.body.classList.toggle('mac', IS_MAC);
   document.body.classList.toggle('toptabs', topStrip());
@@ -277,7 +278,9 @@ function render() {
   // The sidebar's colour is the Space's own tint (Settings > Spaces), never read off its name.
   document.body.dataset.tint = ((S.spaceList || []).find((x) => x.name === S.space) || {}).tint || 'rose';
   applySide();
-  lastSpace = S.space;
+  document.body.classList.toggle('one-sidebar', !!S.settings.simpleTabs);
+  $('.newrow').hidden = !!S.settings.simpleTabs && topStrip();
+  $('#newtab').title = topStrip() ? 'New tab to keep' : 'New tab';
   if (!editingName && !draggingSidebar && sidebarChanged()) { renderSpaces(); renderFolders(); renderAI(); renderPins(); renderGroups(); renderElsewhere(); if (VP.id != null) refreshVolPop(); }
   renderTopStrip();
   renderUpdate();
@@ -514,6 +517,7 @@ function renderElsewhere() {
   }
 }
 
+let showSpaces = false;
 function renderSpaces() {
   // Two levels, not one wrapped row: the Space you are in is the heading, the
   // others are a quiet row underneath you can tab across.
@@ -544,6 +548,14 @@ function renderSpaces() {
     };
     (here ? box : rest).append(b);
   });
+  if (S.settings.simpleTabs) {
+    const toggle = el('button', 'space-more', 'Spaces ▾');
+    toggle.type = 'button';
+    rest.hidden = !showSpaces;
+    toggle.setAttribute('aria-expanded', String(showSpaces));
+    toggle.onclick = () => { showSpaces = !showSpaces; renderSpaces(); };
+    box.append(toggle);
+  }
   box.append(rest);
 }
 
@@ -648,7 +660,7 @@ function renderPins() {
   for (const x of S.tabs) {
     const host = hostOf(x.url);
     const key = x.pinned && !host ? `tab:${x.id}` : host;
-    if (!key || (!x.pinned && !pinnedHosts.has(key))) continue;
+    if ((S.settings.simpleTabs && !x.pinned && (x.temp || x.agent)) || !key || (!x.pinned && !pinnedHosts.has(key))) continue;
     if (better(x, byHost.get(key))) byHost.set(key, x);
   }
   for (const t of byHost.values()) {
@@ -886,6 +898,65 @@ addEventListener('blur', () => { if (VP.id != null && Date.now() - (VP.at || 0) 
 addEventListener('resize', () => { if (VP.id != null) placeVolPop(); });
 
 const groupNodes = new Map();
+// Old tabs stay open and retain their position. Only mount folded rows on demand.
+const expandedLists = new Set();
+function simpleList(box, splitIds, aiTabs) {
+  const sections = [], files = [], earlier = [], open = [], extra = [], seen = new Set();
+  let frequent = 0;
+  const cutoff = Date.now() - 7 * 86400000;
+  for (const t of S.tabs) {
+    if ((topStrip() && t.temp) || !here(t) || t.away || t.pinned || stripIds.has(t.id) || (t.agent && !aiFilter)) continue;
+    const inUse = t.id === S.activeId || t.id === S.programId || t.busyTab || t.audible || t.playing || t.mini || splitIds.includes(t.id);
+    if (!inUse && !t.temp && !t.name && !t.keepLeft && !aiFilter) {
+      if (seen.has(t.url)) { extra.push(t); continue; }
+      seen.add(t.url);
+      if (t.url.startsWith('file:')) { files.push(t); continue; }
+      if (t.lastActive < cutoff || (topStrip() && (t.returns < 3 || frequent >= 6))) { earlier.push(t); continue; }
+      frequent++;
+    }
+    open.push(t);
+  }
+  const add = (label, rows, fold) => {
+    if (!rows.length) return;
+    const key = JSON.stringify([S.folder, S.space, label]);
+    const shown = !fold || expandedLists.has(key);
+    const sec = el('section', 'group simple-list');
+    const head = el(fold ? 'button' : 'div', 'ghead', (fold ? (shown ? '▾ ' : '▸ ') : '') + esc(label) + '<span class="n">' + rows.length + '</span>');
+    if (fold) {
+      head.type = 'button'; head.setAttribute('aria-expanded', String(shown));
+      head.onclick = () => {
+        if (shown) expandedLists.delete(key); else expandedLists.add(key);
+        renderGroups();
+        [...box.querySelectorAll('button.ghead')].find(x => x.dataset.key === key)?.focus({ preventScroll: true });
+      };
+      head.dataset.key = key;
+    }
+    sec.append(head);
+    if (shown) {
+      const ul = el('div', 'tablist');
+      for (const t of rows) {
+        const row = tabRow(t, splitIds);
+        if (t.temp) {
+          const keep = el('button', 'once-keep', 'Keep');
+          tip(keep, 'Keep this temporary tab', 'Otherwise it clears ' + clearsWhen());
+          keep.onclick = e => { e.stopPropagation(); send('tab-temp', {id:t.id, on:false}); };
+          row.querySelector('.title').after(keep);
+        }
+        ul.append(row);
+      }
+      sec.append(ul);
+    }
+    sections.push(sec);
+  };
+  add(topStrip() ? 'Kept & frequent' : 'Open tabs', open, false);
+  const newest = (a,b) => b.lastActive - a.lastActive;
+  add('Recent files', files.sort(newest), true);
+  add('Earlier tabs', earlier.sort(newest), true);
+  add('Other copies', extra.sort(newest), true);
+  if (aiTabs.length) sections.push(aiSection(aiTabs, splitIds));
+  if (!sections.length && !S.folderLocked) sections.push(el('div','note',topStrip() ? 'Drag a tab here to keep it' : 'Open a tab with +'));
+  box.replaceChildren(...sections);
+}
 function renderGroups() {
   const box = $('#groups');
   const scroll = box.scrollTop;
@@ -893,9 +964,24 @@ function renderGroups() {
   const used = new Set();
   const splitIds = S.split.mode !== 'single' ? S.split.ids : [];
   const aiTabs = aiFilter ? [] : S.tabs.filter((t) => t.agent && inFolder(t) && !t.pinned && !stripIds.has(t.id));
+  if (S.settings.simpleTabs && !S.settings.simpleGroup) {
+    box.ondragover = e => { e.preventDefault(); box.classList.add('drop'); };
+    box.ondragleave = e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop'); };
+    box.ondrop = e => {
+      e.preventDefault(); box.classList.remove('drop');
+      const id = Number(e.dataTransfer.getData('text/cue-tab'));
+      const t = S.tabs.find(x => x.id === id);
+      if (t?.temp) send('tab-temp', {id, on:false});
+      else if (t?.agent) send('ai-tab-keep', {id});
+      else if (t?.pinned) send('pin', {id, on:false});
+    };
+    simpleList(box, splitIds, aiTabs);
+    box.scrollTop = scroll;
+    return;
+  }
   const byAI = new Set(aiTabs.map((t) => t.id));
   // With the strip on, the tabs you were just in are across the top, so this row has nothing to add.
-  const recent = topStrip() ? [] : S.tabs.filter((t) => here(t) && !t.agent && !t.temp && !stripIds.has(t.id) && t.id !== S.activeId && /^https?:/.test(t.url))
+  const recent = topStrip() || S.settings.simpleTabs ? [] : S.tabs.filter((t) => here(t) && !t.agent && !t.temp && !stripIds.has(t.id) && t.id !== S.activeId && /^https?:/.test(t.url))
     .sort((a, b) => b.lastActive - a.lastActive).slice(0, 3);
   if (recent.length) {
     const nav = el('nav', 'recent-tabs');
@@ -975,13 +1061,14 @@ function renderGroups() {
 // list. They used to be mixed in with the person's own and, never being closed, came to outnumber
 // them. The one in front of you, and any an agent is busy in, show even while it is folded.
 function aiSection(list, splitIds) {
-  const open = !!S.collapsed['ai-open'];
+  const aiKey = S.settings.simpleTabs ? 'sidebar-ai-open' : 'ai-open';
+  const open = !!S.collapsed[aiKey];
   const sec = el('section', 'group aisec'); sec.dataset.section = 'ai';
   const head = el('div', 'ghead', `<span class="caret">▾</span>Opened by AI<span class="n">${list.length}</span>`);
   head.tabIndex = 0; head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', String(open));
   const days = Number(S.settings.aiTabDays) || 0;
   tip(head, open ? 'Fold these away' : `Show the ${list.length} tab${list.length === 1 ? '' : 's'} AI agents opened`, days ? `One left alone for ${days} days goes to Library > Archived` : 'They stay until you close them');
-  head.onclick = () => send('collapse', { group: 'ai-open' });
+  head.onclick = () => send('collapse', { group: aiKey });
   head.onkeydown = (e) => { if (e.target === head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); head.click(); } };
   const clr = el('button', 'aiclear', 'Put away'); clr.type = 'button';
   tip(clr, 'Put all of these away', 'They go to Library > Archived. Any in use stay.');
@@ -1011,8 +1098,8 @@ function tempSection(splitIds) {
   head.append(add);
   if (list.length) {
     const clr = el('button', 'tclear', 'Clear'); clr.type = 'button';
-    tip(clr, `Close these ${list.length} tab${list.length === 1 ? '' : 's'} now`, 'They are not archived and Reopen Closed Tab will not bring them back');
-    clr.onclick = (e) => { e.stopPropagation(); send('temp-clear'); };
+    tip(clr, `Close these ${list.length} tab${list.length === 1 ? '' : 's'} now`, 'Only idle tabs here close. Reopen Closed Tab restores them.');
+    clr.onclick = (e) => { e.stopPropagation(); send('temp-clear', { ids: list.map(t=>t.id) }); };
     head.append(clr);
   }
   sec.append(head);
@@ -1186,7 +1273,7 @@ function tabRow(t, splitIds) {
 // Tabs that are just for now, across the top. Everything you keep stays on the left. The strip is
 // redrawn only when something in it changed, and never while a tab is being dragged along it.
 let stripSig = ''; let stripDrag = false;
-const stripTabs = () => S.tabs.filter((t) => t.temp && !t.pinned && !t.away && !stripIds.has(t.id) && inSpace(t) && inFolder(t)).sort((a, b) => S.tabs.indexOf(a) - S.tabs.indexOf(b));
+const stripTabs = () => S.tabs.filter((t) => t.temp && !t.pinned && !t.away && !stripIds.has(t.id) && inSpace(t) && inFolder(t));
 function clearsWhen() {
   const h = Number(S.settings.tempClear) || 0;
   return !h ? 'when Cue closes' : h === 24 ? 'a day after you last use them' : `${h} hour${h === 1 ? '' : 's'} after you last use them`;
@@ -1200,6 +1287,8 @@ function stripTab(t) {
   const title = el('span', 'title', esc(shortName(t))); n.append(title);
   tip(n, t.title || shortName(t), t.muted ? 'Muted' : hostOf(t.url));
   if (t.badge) n.append(el('span', 'badge', t.badge > 99 ? '99+' : String(t.badge)));
+  if (t.mediaCapable || t.playing || t.audible) n.append(mediaControl(t));
+  if (t.mediaEffects?.length) n.append(processingBadge(t));
   if (t.playing || t.audible || t.muted) {
     const m = el('button', 'ts-btn', t.muted ? SPK.off : SPK.on); m.type = 'button'; m.style.display = 'grid';
     tip(m, t.muted ? `Unmute ${shortName(t)}` : `Mute ${shortName(t)}`);
@@ -1233,6 +1322,7 @@ function stripTab(t) {
     if (d && d.agent) send('ai-tab-keep', { id });
     if (d && !d.temp) send('tab-temp', { id, on: true });
     const next = after(e) ? n.nextElementSibling : n;
+    if (next && Number(next.dataset.id) === id) return;
     send('reorder', { id, beforeId: next ? Number(next.dataset.id) : undefined });
   };
   return n;
@@ -1240,9 +1330,9 @@ function stripTab(t) {
 function renderTopStrip() {
   const bar = $('#tabstrip'); const on = topStrip();
   bar.hidden = !on;
-  if (!on || stripDrag) return;
+  if (!on || stripDrag) { if (!on) stripSig = ''; return; }
   const list = stripTabs();
-  const hint = !S.settings.topTabsHint && !S.folderLocked;
+  const hint = !S.settings.simpleTabs && !S.settings.topTabsHint && !S.folderLocked;
   const sig = JSON.stringify([list.map(({ blocked, adsOk, canBack, canFwd, lastActive, ...t }) => t), S.activeId, S.live, S.programId, S.folderLocked, S.folder, S.identities, S.settings.tempClear, hint]);
   if (sig === stripSig) return;
   stripSig = sig;
@@ -1255,7 +1345,8 @@ function renderTopStrip() {
   if (focused) row.querySelector(`.ts[data-id="${focused}"]`)?.focus({ preventScroll: true });
   const add = $('#ts-add'); add.disabled = !!S.folderLocked;
   const clr = $('#ts-clear'); clr.hidden = list.length < 2;
-  tip(clr, `Close these ${list.length} tabs now`, `Left alone, they clear ${clearsWhen()}`);
+  clr.textContent = 'Close idle';
+  tip(clr, `Close idle tabs in this Space`, `Left alone, they clear ${clearsWhen()}`);
   const h = $('#ts-hint'); h.hidden = !hint;
   if (hint) {
     h.replaceChildren(el('span', '', `New tabs open here and clear ${esc(clearsWhen())}. Press the arrow on one to keep it on the left.`));
@@ -1266,7 +1357,7 @@ function renderTopStrip() {
 $('#ts-add').innerHTML = ICONS.plus;
 tip($('#ts-add'), 'New tab', '⌘T · just for now, until you keep it');
 $('#ts-add').onclick = () => send('new-tab', { temp: true });
-$('#ts-clear').onclick = () => send('temp-clear');
+$('#ts-clear').onclick = () => send('temp-clear', { ids: stripTabs().map(t=>t.id) });
 $('#ts-row').addEventListener('wheel', (e) => { if (!e.deltaX && e.deltaY) { $('#ts-row').scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
 $('#tabstrip').ondragover = (e) => { e.preventDefault(); $('#tabstrip').classList.add('drop'); };
 $('#tabstrip').ondragleave = (e) => { if (!$('#tabstrip').contains(e.relatedTarget)) $('#tabstrip').classList.remove('drop'); };
@@ -1734,6 +1825,7 @@ let sugItems = []; let sugSel = 0;
 const openUrl = (url) => () => send('navigate', { text: url, newTab: true });
 function libraryHits(r) {
   return [
+    ...(r.archived || []).map(x => ({ k: 'Archived', v: x.title || x.url, run: () => send('restore-archive', { id: x.id }) })),
     ...r.bookmarks.map((x) => ({ k: 'Bookmark', v: x.title || x.url, url: x.url, run: openUrl(x.url) })),
     ...r.history.map((x) => ({ k: 'History', v: x.title || x.url, url: x.url, run: openUrl(x.url) })),
     ...r.boards.map((x) => ({ k: 'Board', v: x.title || x.url, run: openUrl(x.url) })),
@@ -1748,7 +1840,7 @@ async function showSuggest() {
   if (!q) { hideSuggest(); return; }
   const ql = q.toLowerCase();
   const tabHits = S.tabs.filter((t) => !t.away && (t.title + ' ' + t.url).toLowerCase().includes(ql) && t.id !== S.activeId).slice(0, 5)
-    .map((t) => ({ k: 'Switch to', v: t.title, run: () => send('activate', { id: t.id }) }));
+    .map((t) => ({ k: 'Switch to', v: t.name || t.title, run: () => send('activate', { id: t.id }) }));
   const engines = Object.keys(ENGINE_NAMES).map((e) => ({ k: ENGINE_NAMES[e], v: q, run: () => send('navigate', { text: q, engine: e }) }));
   const lib = libraryHits(await window.cue.invoke('suggest', { q }));
   if ($('#omnibox').value.trim() !== q) return;
@@ -1874,7 +1966,7 @@ function openPalette() {
     };
     const update = async () => {
       const q = box.value.trim(); const ql = q.toLowerCase();
-      const tabs = S.tabs.filter((t) => !t.away && (t.title + ' ' + t.url).toLowerCase().includes(ql)).slice(0, q ? 6 : 8)
+      const tabs = S.tabs.filter((t) => !t.away && ((t.name || '') + ' ' + t.title + ' ' + t.url).toLowerCase().includes(ql)).sort((a,b) => b.lastActive - a.lastActive).slice(0, q ? 6 : 8)
         .map((t) => ({ k: t.space === S.space ? 'Tab' : t.space, v: t.title, run: () => send('activate', { id: t.id }) }));
       const cmds = commands().filter(([n]) => n.toLowerCase().includes(ql)).slice(0, q ? 5 : 3).map(([n, run]) => ({ k: 'Do', v: n, run }));
       const lib = q ? libraryHits(await window.cue.invoke('suggest', { q })) : [];
@@ -1895,63 +1987,125 @@ function openPalette() {
 }
 
 // ---------------------------------------------------------------- move in
+let reviewId = null;
 function passwordImport() {
-  const card = el('div', 'impcard');
-  card.append(el('b', '', esc('Import passwords into ' + folderName(S.folder))));
-  card.append(el('p', 'note', 'In Chrome, export from Google Password Manager → Settings. On a Mac, use Passwords → File → Export All Passwords to File. Choose the exported CSV here.'));
-  const button = el('button', 'btn', 'Choose password CSV…');
-  const result = el('span', 'note'); result.setAttribute('role', 'status');
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      const r = await window.cue.invoke('password-csv');
-      result.textContent = r.error || (r.canceled ? '' : `Imported ${r.count} · skipped ${r.skipped}. You can now delete the unencrypted CSV.`);
-    } finally { button.disabled = false; }
-  };
-  card.append(button, result);
+  const card = el('div','impcard');
+  const button = el('button','btn','Import Apple or Chrome passwords…');
+  button.onclick = () => { closeModal(); openImport('csv'); };
+  card.append(button, el('div','note','Preview duplicates and conflicts before copying. Passkeys and verification codes stay with their provider.'));
   return card;
 }
-async function openImport() {
-  const found = await window.cue.invoke('import-find');
-  openModal((sh) => {
-    sh.append(el('h2', '', 'Move in to Cue'));
-    sh.append(passwordImport());
-    if (!found.length) sh.append(el('div', 'note', 'No other browser was found on this computer.'));
-    sh.append(el('div', 'note', 'Copies your things into Cue. The other browser is not changed. Your computer may ask to unlock its keychain once for passwords and sign-ins.'));
-    const rank = (b) => { const i = ['chrome', 'safari'].indexOf(b.id); return i < 0 ? 9 : i; };
-    found.sort((a, b) => rank(a) - rank(b));
-    for (const b of found) {
-      for (const p of b.profiles) {
-        const card = el('div', 'impcard');
-        const c = p.counts || {};
-        card.append(el('b', '', esc(`${b.name}${b.profiles.length > 1 ? ` · ${p.name}` : ''}`)));
-        if (b.id === 'safari' && !c.bookmarks) {
-          const allow = el('button', 'btn', 'Let Cue read Safari');
-          allow.onclick = () => window.cue.invoke('open-disk-access');
-          card.append(el('div', 'note', 'Your Mac keeps Safari private. Switch Cue on under Full Disk Access, reopen Cue, then come back here.'), allow);
-        }
-        if (p.email) card.append(el('span', 'note', esc(p.email)));
-        const what = { bookmarks: true, history: true, tabs: true, passwords: b.id !== 'safari', cookies: b.id !== 'safari' };
-        const opts = el('div', 'impopts');
-        [['bookmarks', `Bookmarks${c.bookmarks != null ? ` (${c.bookmarks})` : ''}`], ['history', `History${c.history != null ? ` (${c.history})` : ''}`], ['tabs', 'Open tabs'], ['passwords', 'Passwords'], ['cookies', 'Sign-ins']].forEach(([k, label]) => {
-          if (b.id === 'safari' && k !== 'bookmarks') { what[k] = false; return; }
-          const l = el('label'); const i = el('input'); i.type = 'checkbox'; i.checked = what[k]; i.onchange = () => { what[k] = i.checked; };
-          l.append(i, document.createTextNode(` ${label}`)); opts.append(l);
-        });
-        card.append(opts);
-        const row = el('div', 'row'); const who = el('select');
-        personFolders().forEach((k) => { const o = el('option', '', `Into ${S.identities[k].name}`); o.value = k; o.selected = k === p.identity; who.append(o); });
-        const go = el('button', 'btn', 'Move in'); const out = el('span', 'note');
-        go.onclick = async () => {
-          go.disabled = true; out.textContent = 'Moving in…';
-          const r = await window.cue.invoke('import-run', { browser: b.id, profile: p.dir, identity: who.value, what });
-          go.disabled = false;
-          out.textContent = r.error || [r.bookmarks != null && `${r.bookmarks} bookmarks`, r.history != null && `${r.history} history`, r.tabs != null && `${r.tabs} tabs`, r.passwords != null && `${r.passwords} passwords`, r.cookies != null && `${r.cookies} sign-ins`, r.note].filter(Boolean).join(' · ');
-        };
-        row.append(who, out, go); card.append(row); sh.append(card);
+async function openImport(initial = '') {
+  const identity = S.folder;
+  if (S.folderLocked) return toast('Unlock the destination account first.');
+  const receipt = await window.cue.invoke('move-receipt',{identity});
+  if (S.folder !== identity || S.folderLocked) return;
+  openModal(sh => {
+    sh.classList.add('movein');
+    const dest = folderName(identity);
+    const content = el('div','impcard');
+    const foot = el('div','foot');
+    const result = el('div','note'); result.setAttribute('role','status');
+    const btn = (name,fn) => { const b=el('button','btn',esc(name)); b.type='button'; b.onclick=fn; return b; };
+    const line = t => el('p','note',esc(t));
+    sh.append(el('h2','',esc('Move in to '+dest)),line('Switch accounts first to choose a different destination. Your original browser stays unchanged.'),content,result,foot);
+    const done=btn('Done',closeModal);
+    const show = (title,items,actions=[])=>{
+      content.replaceChildren(el('b','',esc(title)),...items);
+      result.textContent='';
+      foot.replaceChildren(...actions,done);
+    };
+    const call=async(cmd,a={})=>{
+      const r=await window.cue.invoke(cmd,{...a,identity});
+      if (!sh.isConnected || S.folder!==identity || S.folderLocked) return;
+      if (r?.error) {result.textContent=r.error;return;}
+      return r;
+    };
+    const offerUndo = rec => btn('Undo last import',()=>show('Undo in '+dest+'?',[
+      line('Remove up to '+rec.count+' additions from '+new Date(rec.at).toLocaleString()+'. Edited entries and pages visited since importing will stay.')
+    ],[btn('Cancel',start),btn('Undo import',async e=>{
+      e.currentTarget.disabled=true;
+      const r=await call('move-undo',{id:rec.id});
+      if (r) show('Import undone',[line(r.removed+' additions removed.')]);
+    })]));
+    const preview=async args=>{
+      show('Checking for duplicates…',[],[btn('Back',start)]);
+      const r=await call('move-preview',args);
+      if(!r) return;
+      if(r.canceled) return start();
+      reviewId={id:r.id,identity};
+      const n=r.bookmarks+r.history+r.tabs+r.passwords;
+      const items=[line(r.bookmarks+' bookmarks · '+r.history+' history entries · '+r.tabs+' saved tabs · '+r.passwords+' passwords'),
+        line(r.duplicates+' duplicates ignored · '+r.skipped+' unsupported or excluded · '+r.conflicts.length+' password conflicts')];
+      if(r.conflicts.length) {
+        const details=el('details');
+        details.append(el('summary','','Review conflicts · keep existing passwords'));
+        for(const c of r.conflicts) details.append(line(c.site+' · '+(c.username||'No username')));
+        items.push(details,line('Conflicting logins are skipped. To change a password later, use Settings → Passwords.'));
       }
+      if(r.note) items.push(line(r.note));
+      if(r.tabs) items.push(line('Find these pages in Library → Bookmarks → Imported tabs.'));
+      if(r.passwords) items.push(line('Saved in this account. Paired accounts may offer these logins on sites that share sign-ins.'));
+      if(n) items.push(line('Preview expires after three minutes. You can undo the latest import in this account.'));
+      const actions=[btn('Back',start)];
+      if(n) actions.push(btn('Copy into '+dest,async e=>{
+        e.currentTarget.disabled=true;
+        const copy=await call('move-apply',{id:r.id});
+        if(!copy)return;
+        reviewId=null;
+        show('Copied into '+dest,[line(copy.bookmarks+' bookmarks · '+copy.tabs+' saved tabs · '+copy.history+' history entries · '+copy.passwords+' passwords'),
+          line('Sign in to each website yourself. Remove any unencrypted export file after verifying the copy.')],
+          copy.count?[offerUndo({count:copy.count,id:r.id,at:Date.now()})]:[]);
+      }));
+      show(n+' additions for '+dest,items,actions);
+    };
+    function cancelReview(){
+      if(reviewId) window.cue.invoke('move-cancel',reviewId);
+      reviewId=null;
     }
-    const foot = el('div', 'foot'); const done = el('button', 'btn', 'Done'); done.onclick = closeModal; foot.append(done); sh.append(foot);
+    function choose(kind){
+      if(kind==='csv') return show('Apple Passwords or Google Password Manager',[
+        line('On Mac, use Passwords → File → Export All Passwords to File. In Chrome, export from Google Password Manager → Settings.'),
+        line('Choose the CSV locally. Anyone with the file can read it. Keep it outside cloud storage and delete it after checking the import.'),
+        line('Only website, username and password are copied. Passkeys, notes and verification codes stay with their provider.')
+      ],[btn('Back',start),btn('Choose password CSV…',()=>preview({kind}))]);
+      const what={};
+      const items=[];
+      const option=(key,label,on)=>{
+        const l=el('label','move-check'); const box=el('input'); box.type='checkbox';
+        what[key]=box.checked=on; box.onchange=()=>{what[key]=box.checked;};
+        l.append(box,document.createTextNode(' '+label)); items.push(l);
+      };
+      if(kind==='zip'){
+        items.push(line('Choose a Safari browsing data ZIP. Only bookmarks and optional history are read. Export passwords separately. Delete the unencrypted ZIP after checking the copy.'));
+        if(S.recordHistory) option('history','Include history',false);
+        return show('Safari export',items,[btn('Back',start),btn('Choose ZIP…',()=>preview({kind,what}))]);
+      }
+      const {b,p}=kind;
+      option('bookmarks','Bookmarks',true);
+      if(b.id!=='safari'){
+        option('tabs','Save open tabs in a bookmark folder',true);
+        if(S.recordHistory)option('history','Browsing history',false);
+        if(!/Win/i.test(navigator.platform))option('passwords','Passwords · may prompt for keychain access',false);
+      } else items.push(line('If your Mac limits access, choose a Safari export instead.'));
+      items.push(line('Sign in again in Cue. For supported sites the separate Chrome sign-in command remains available.'));
+      show(b.name+' · '+(p.email||p.name||'Default'),items,[btn('Back',start),btn('Preview',()=>preview({browser:b.id,profile:p.dir,what}))]);
+    }
+    async function browsers(){
+      show('Finding browsers…',[]);
+      const list=await call('import-find'); if(!list)return;
+      const items=[];
+      for(const b of list) for(const p of b.profiles) items.push(btn(b.name+' · '+(p.email||p.name||'Default'),()=>choose({b,p})));
+      show('Choose a profile',items.length?items:[line('No supported profile found. Choose a file instead.')],[btn('Back',start)]);
+    }
+    function start(){
+      cancelReview();
+      const items=[btn('Browser on this computer',browsers),btn('Apple or Chrome passwords',()=>choose('csv')),btn('Bookmarks HTML…',()=>preview({kind:'html'}))];
+      if(IS_MAC)items.push(btn('Safari browsing data…',()=>choose('zip')));
+      items.push(line('Preview first. Existing passwords and bookmarks are kept. Active sign-ins are never copied by this assistant.'));
+      show('Where are you moving from?',items,receipt?.id?[offerUndo(receipt)]:[]);
+    }
+    if(initial==='csv') choose('csv'); else start();
   });
 }
 
@@ -2293,6 +2447,7 @@ function openModal(build) {
   m.onclick = (e) => { if (e.target === m) closeModal(); };
 }
 function closeModal() {
+  if (reviewId) { window.cue.invoke('move-cancel',reviewId); reviewId=null; }
   const m = $('#modal');
   if (m.hidden) return;
   if (sharePending) { send('share-choose', { requestId: sharePending }); sharePending = null; }
@@ -2382,7 +2537,6 @@ function confirmButton(label, question, run) {
   };
   return b;
 }
-function check(key, val) { const i = el('input'); i.type = 'checkbox'; i.checked = !!val; i.onchange = () => send('setting', { key, value: i.checked }); return i; }
 function choice(key, val, opts) {
   const c = el('select');
   const numeric = opts.every(([v]) => typeof v === 'number');
@@ -2416,13 +2570,16 @@ function settingsRooms(lockTarget) {
           toggle('onePlayer', s.onePlayer, 'Only one video plays at a time', 'Off is how other browsers behave. Turn it on and starting a video pauses the others. This is the main window only; Vanish has its own setting.'),
           toggle('originalSound', s.originalSound, 'Original sound for music', 'Turns off echo cancelling, noise cutting and automatic volume on your microphone in web calls. Reload the call page after changing it.'));
         heading(p, 'Tabs');
-        toggles(p, toggle('topTabs', s.topTabs !== false, 'Show passing tabs across the top', 'New tabs and links open in a strip across the top, just for now. Tabs you keep stay on the left. Off puts everything on the left, with a Just for now section under your tabs.'));
+        p.append(settingRow('Tab layout', choice('tabLayout', s.simpleTabs ? (s.topTabs ? 'smart' : 'one') : s.topTabs ? 'strip' : 'classic',
+          [['smart','Frequent on left · new on top'],['one','One sidebar'],['strip','Classic · top and left'],['classic','Classic · left only']]),
+          'New pages go on top. Returning to a tab three times keeps it on the left when you leave. Drag it back up to keep it temporary. Earlier tabs and files unfold on the left.'));
+        if (s.simpleTabs) toggles(p, toggle('reusePages', s.reusePages !== false, 'Return to an open page', 'Match the full address in this account and Space. Use Duplicate for an intentional copy.'));
         toggles(p, toggle('reuseHomepages', s.reuseHomepages !== false, 'Reuse website homepages', 'Opening a homepage again switches to its tab in this folder. Individual videos, files and folders open separately.'));
         p.append(settingRow('New tabs open', choice('newTabPlace', s.newTabPlace || 'next', [['next', 'Next to the current tab'], ['start', 'At the beginning'], ['end', 'At the end']])));
         p.append(settingRow('Let unused tabs sleep after', amount(text('sleepMinutes', s.sleepMinutes, '15', 'number'), 'minutes'),
           'A sleeping tab gives its memory back and wakes when you click it. Anything playing, recording or half-typed stays awake.'));
         toggles(p,
-          toggle('autoGroup', s.autoGroup, 'Group tabs automatically', 'Sorts the sidebar into Google, Shopping, Watch & listen and so on. Right-click a tab to move it to another group.'),
+          toggle(s.simpleTabs ? 'simpleGroup' : 'autoGroup', s.simpleTabs ? !!s.simpleGroup : s.autoGroup, 'Group tabs automatically', 'Sorts the sidebar into Google, Shopping, Watch & listen and so on. Right-click a tab to move it to another group.'),
           toggle('syncScroll', s.syncScroll, 'Scroll split tabs together'),
           toggle('syncPlay', s.syncPlay, 'Play and pause split tabs together'));
         const dup = el('span', 'btnline');

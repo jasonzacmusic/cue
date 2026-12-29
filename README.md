@@ -8,8 +8,13 @@ On top of that it adds the things creators reach for every day.
 
 ## What it does
 
-- **Tabs you keep, tabs that pass.** Kept tabs stay on the left. New tabs and links open in a strip across
-  the top and clear a day after you last used them. The arrow on a top tab keeps it.
+- **New tabs across the top, favourites on the left.** A page you return to three times can move to the
+  sidebar when you leave it. Drag it up to keep it temporary. The arrow keeps a tab on the left.
+  Cue returns to an identical open page in the same account and Space. Right-click and choose Duplicate
+  for a second copy. Switch to one sidebar or either classic layout under Settings → Tabs.
+- **Earlier tabs and recent files** fold away without closing. For timed tabs the default is a day.
+  Look in Library → Archived to recover expired pages when history is enabled. Close idle applies
+  only to visible passing tabs in this Space. Reopen Closed Tab undoes a manual close.
 - **Files beside the page.** A PDF from WhatsApp Web, Gmail or a portal opens next to the chat. Pictures, sound,
   video and text open in the same pane.
 - **Pay now.** Open a bill from its reminder, in the right account, with a bar that says which site you are on.
@@ -19,7 +24,7 @@ On top of that it adds the things creators reach for every day.
 - **One player at a time.** Start a YouTube video and the other tab that was playing pauses.
 - **Your accounts, kept apart.** Any number of folders, each with its own Google, WhatsApp, cookies, history,
   passwords and downloads, and its own passcode if you want one. Vanish tabs keep nothing at all.
-- **Tabs that sort themselves.** Nathaniel School, AI & Subscriptions (with billing pages),
+- **Optional automatic grouping.** Nathaniel School, AI & Subscriptions (with billing pages),
   Google & YouTube, Social, Code. Drag to reorder; collapse a group; mute a group.
 - **Split views.** Two side by side, top and bottom, three columns, or a grid of four, with
   synced scrolling.
@@ -35,11 +40,16 @@ On top of that it adds the things creators reach for every day.
   Code, Codex and other AI tools open tabs, read, click and type, using your logins, without
   touching your private tabs or the tab that is on air. `cue_batch` runs up to 25 steps in one call, and a page is
   read as soon as it is ready. Every call is logged.
-- **Ad and tracker blocking** built in, except on YouTube, which is left exactly as it is in Chrome. Idle tabs sleep after 30 minutes and unused ones archive after a week.
-- **Spaces.** Teach, Create, Business and Build each keep their own tabs, usual login and layout.
-- **Move in.** Bookmarks, history, open tabs, passwords and sign-ins from Helium, Chrome, Brave, Edge and Arc (bookmarks from Safari). The old browser is left untouched.
+- **Ad and tracker blocking** is built in. Idle tabs can sleep to free memory. Archive timing is configurable.
+- **Spaces.** Switch projects without changing accounts.
+- **Move in.** Choose the destination account, preview a profile or file, then copy. Open pages become
+  bookmarks under Imported tabs. History and direct password import are optional. Choose an HTML bookmark
+  file, Safari bookmark and history ZIP on Mac, or an Apple Passwords or Chrome password CSV.
+  Existing entries are kept. Conflicts are listed and skipped. Undo the latest import per account from Move in.
+  Delete unencrypted export files after checking the result. Passkeys and verification codes stay with their
+  provider. Sign in separately in Cue. The wizard never copies cookies.
 - **Passwords** kept with your computer's keychain, per login, with optional auto sign-in per site. Never for Vanish tabs or AI agents.
-- **⌘K finds anything.** Tabs in every Space, history, bookmarks, Boards, NSM apps, GitHub repos and commands.
+- **⌘K finds anything.** Tabs in every Space, archived tabs, history, bookmarks, Boards, NSM apps, GitHub repos and commands.
 - **Peek.** Alt-click a link to read it in a side panel without leaving your page.
 - **Claude and ChatGPT side panel** with your own accounts. Ask about the page you are on.
 - **Bills radar and alert tray.** Reads billing pages for due dates and failed cards, warns before you are charged, and gathers notifications in one place. During a live class they are held back.

@@ -148,6 +148,8 @@ module.exports = async (c) => {
     c.setSetting('previewPdf', false); await click('fees'); const fee2 = await done('Fee receipt (1).pdf'); await sleep(400);
     check('switched off, a PDF waits on the bar', !c.preview.open && await ui(`/Fee receipt \\(1\\)/.test(document.getElementById('shelf-row').textContent)`));
     c.setSetting('previewPdf', true);
+    // macOS may still hold the just-completed download for provenance checks.
+    await sleep(1200);
     fs.renameSync(fee2.file, `${fee2.file}.moved`); c.command('download-preview', { id: fee2.id }); await sleep(200);
     check('a file you have moved says so', !c.preview.open && await ui(`/moved or removed/.test(document.getElementById('toast').textContent)`));
     await ui(`document.getElementById('shelf-x').click()`); await sleep(300);

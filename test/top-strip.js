@@ -34,7 +34,9 @@ module.exports = async (c) => {
     const left = () => ui(`[...document.querySelectorAll('#groups .tab')].map((n) => Number(n.dataset.id))`);
     const folder = c.openFolder();
 
-    check('a new install has the strip, and passing tabs last a day', c.settings().topTabs === true && c.settings().tempClear === 24 && c.settings().linksJustForNow === true);
+    check('smart layout is on by default', c.settings().simpleTabs && c.chromeTop() === 90);
+    c.setSetting('tabLayout', 'strip'); await sleep(400);
+    check('classic layout has the strip, and passing tabs last a day', c.settings().topTabs === true && c.settings().tempClear === 24 && c.settings().linksJustForNow === true);
     check('the page starts below the strip and the toolbar', c.chromeTop() === 90);
     check('the strip explains itself once', await ui(`!document.querySelector('#ts-hint').hidden && /keep it on the left/.test(document.querySelector('#ts-hint').textContent)`));
     await pic('1-first-look');
