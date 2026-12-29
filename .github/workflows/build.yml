@@ -461,10 +461,14 @@ jobs:
 
 
   verify-mac:
-    name: Check Mac tabs, migration and existing features
+    name: Check Mac (${{ matrix.suite }})
     if: github.event_name == 'workflow_dispatch' && inputs.verify_pointer
     runs-on: macos-15
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [tabs, settings, features]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -476,13 +480,26 @@ jobs:
         env:
           CUE_QUIET: '1'
           CUE_OUT: ${{ runner.temp }}/mac-fixtures
+          SUITE: ${{ matrix.suite }}
         run: |
           npm ci
           mkdir -p "$CUE_OUT"
           node test/move-in.js
-          for suite in smart-tabs music-workspace top-strip first-run settings-tabs features; do
+          case "$SUITE" in
+            tabs) suites='smart-tabs music-workspace top-strip' ;;
+            settings) suites='first-run settings-tabs' ;;
+            features) suites='features' ;;
+          esac
+          for suite in $suites; do
+            echo "Testing $suite"
             export CUE_USER_DATA="$RUNNER_TEMP/$suite" CUE_TEST="$suite"
             npx --no-install electron .
             if [[ "$suite" == settings-tabs ]]; then CUE_PHASE=2 npx --no-install electron .; fi
           done
-          node -e "if (require(process.env.CUE_OUT+'/features.json').some(r=>!r.ok)) process.exit(1)"
+          node <<'NODE'
+          const files = {tabs:[], settings:['first-run','settings-tabs-1','settings-tabs-2'], features:['features']};
+          for (const f of files[process.env.SUITE]) {
+            const rows = require(process.env.CUE_OUT+'/'+f+'.json');
+            if (!rows.length || rows.some(r=>!r.ok)) process.exitCode=1;
+          }
+          NODE

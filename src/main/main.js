@@ -1390,7 +1390,7 @@ function makeTab(opts) {
     private: !!opts.private, obsScene: opts.obsScene || '', agent: !!opts.agent, aiAllowed: !!opts.aiAllowed,
     order: opts.order ?? Date.now(), playing: false, audible: false, loading: false, space: spaces().includes(opts.space) ? opts.space : store.data.space,
     view: null, host: 'main', popout: null, mini: false, lastActive: opts.lastActive || Date.now(), canBack: false, canFwd: false, zoom: opts.zoom || 0, mediaCapable: !!opts.mediaCapable,
-    returns: opts.returns || 0, keepLeft: !!opts.keepLeft, stayTop: !!opts.stayTop, aiAt: opts.aiAt || 0, iconKey: opts.iconKey && icons && icons.get(opts.iconKey) ? opts.iconKey : null,
+    ownCopy: !!opts.ownCopy, returns: opts.returns || 0, keepLeft: !!opts.keepLeft, stayTop: !!opts.stayTop, aiAt: opts.aiAt || 0, iconKey: opts.iconKey && icons && icons.get(opts.iconKey) ? opts.iconKey : null,
     badge: 0, marks: [], log: [],
   };
   // "Just for now": the second tier of tabs. Same folder, same sign-ins - this is not Vanish -
@@ -2288,14 +2288,14 @@ function placeTab(t, from) {
     else t.order = (row[i].order + row[i + 1].order) / 2;
     return;
   }
-  const list = spaceOrder().filter((x) => !x.pinned && !x.temp && x !== t);
+  const list = spaceOrder().filter((x) => x.identity === t.identity && !x.pinned && !x.temp && x !== t);
   const how = (from.pinned || from.temp) && settings().newTabPlace === 'next' ? 'start' : settings().newTabPlace;
   const beside = how === 'start' ? list[0] : how === 'end' ? list[list.length - 1] : from;
   if (!beside) { t.order = from.order + 0.001; return; }
   const group = groupOf(beside);
   const next = list[list.indexOf(beside) + 1];
   if (how === 'start') t.order = beside.order - 1;
-  else if (how === 'end' || !next || groupOf(next) !== group) t.order = beside.order + 1;
+  else if (how === 'end' || !next || (!flatList() && groupOf(next) !== group)) t.order = beside.order + 1;
   else t.order = (beside.order + next.order) / 2;
 }
 
@@ -2305,7 +2305,8 @@ function jumpTo(url) {
   const folder = openFolder();
   if (isLocked(folder)) { askUnlock(folder); return; }
   if (!url) { openTab({ temp: topTabs() }); return; }
-  const existing = tabs.find(t => t.identity === folder && !t.private && !t.agent && t.id !== programId && t.url === url);
+  const existing = settings().simpleTabs ? sameOpenPage(url, folder)
+    : tabs.find(t => t.identity === folder && !t.private && !t.agent && t.id !== programId && t.url === url);
   if (existing) { activate(existing.id); return; }
   openTab({ url, identity: folder });
 }
@@ -2339,29 +2340,22 @@ function matchingHomepage(url, who, temp = false) {
     .sort((a, b) => b.lastActive - a.lastActive)[0];
 }
 
+// Explicit cleanup in the visible account and Space. Use the normal close stack for undo.
 function mergeDupes() {
-  const keep = new Map();
-  const drop = [];
-  for (const t of [...tabs].sort((a, b) => (b.pinned - a.pinned) || (b.lastActive - a.lastActive))) {
-    if (!isFolder(t.identity) || t.private || t.id === programId || t.agent || isStart(t.url) || !t.url) continue;
-    // Either a site that is only ever one place, or the very same address open
-    // twice in the same folder — three Chord Trees tabs are three of one thing.
+  const folder = openFolder();
+  if (isLocked(folder)) return 0;
+  const split = new Set(store.data.split.ids);
+  const protectedTab = t => keepForever(t,split) || t.aiBusy || t.ownCopy || t.stayTop;
+  const rows = spaceOrder().filter(t => t.identity === folder && !t.agent && !t.private && homepageKey(t.url));
+  rows.sort((a,b) => Number(!!protectedTab(b)) - Number(!!protectedTab(a)) || b.lastActive - a.lastActive);
+  const seen = new Set();
+  let closed = 0;
+  for (const t of rows) {
     const key = homepageKey(t.url);
-    if (!key) continue;
-    const k = JSON.stringify([t.identity, t.space, !!t.temp, key]);
-    // A pinned tab counts as the one this folder keeps. It used to be skipped
-    // altogether, so a pinned WhatsApp and a loose second one both survived -
-    // an icon at the top and a row under Social at the same time. The pinned one
-    // wins (it sorts first) and the loose copy goes; a pinned tab is never the
-    // one closed.
-    if (keep.has(k)) { if (!t.pinned && t.id !== activeId && !t.dirty && !t.playing && !t.audible && !cueIds.includes(t.id) && !sharesSplit(t) && t.host === 'main') drop.push(t); } else keep.set(k, t);
+    if (seen.has(key) && !protectedTab(t)) { closeTab(t.id); closed++; }
+    else seen.add(key);
   }
-  for (const t of drop) {
-    const i = tabs.indexOf(t);
-    if (i >= 0) tabs.splice(i, 1);
-    destroyView(t);
-  }
-  return drop.length;
+  return closed;
 }
 
 function openTab({ url, requestedUrl = url, identity, background, after, agent, pinned, focusUi, own, temp } = {}) {
@@ -2380,7 +2374,7 @@ function openTab({ url, requestedUrl = url, identity, background, after, agent, 
   }
   const safe = settings().httpsFirst !== false && url ? secureVersion(url) : null;
   // A link opened from a "Just for now" tab is just for now too, unless asked otherwise.
-  const t = makeTab({ url: safe || url || START_URL, identity: who, agent, pinned, temp: temporary });
+  const t = makeTab({ url: safe || url || START_URL, identity: who, agent, pinned, ownCopy: !!own && !agent, temp: temporary });
   if (safe) t.httpsFrom = url;
   if (after) {
     const i = tabs.indexOf(after);
@@ -2521,7 +2515,7 @@ function forgetDeadView(t, view, contentsId) {
 
 function serialize(t) {
   const { uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent } = t;
-  return { returns: t.returns, keepLeft: t.keepLeft, stayTop: t.stayTop, uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}), ...(t.iconKey ? { iconKey: t.iconKey } : {}), ...(t.aiAt ? { aiAt: t.aiAt } : {}) };
+  return { ownCopy: t.ownCopy, returns: t.returns, keepLeft: t.keepLeft, stayTop: t.stayTop, uid, url, title, name, favicon, identity, pinned, groupOverride, volume, muted, private: p, obsScene, order, zoom, mediaCapable, aiAllowed, space, lastActive, agent, ...(t.temp ? { temp: true, tempAt: t.tempAt } : {}), ...(t.iconKey ? { iconKey: t.iconKey } : {}), ...(t.aiAt ? { aiAt: t.aiAt } : {}) };
 }
 
 // ---------------------------------------------------------------- the two tiers of tabs
@@ -3626,7 +3620,7 @@ function sendState() {
       aiHanded: !t.private && t.id !== programId && !t.url.startsWith('cue://') && (t.agent || t.aiAllowed || HANDED_OVER(t) || t.identity === 'agent'),
       playing: t.playing, mediaCapable: t.mediaCapable, mediaEffects: mediaEffects(t), audible: t.audible, loading: t.loading, sleeping: !t.view,
       host: t.host, mini: !!t.mini, canBack: t.canBack, canFwd: t.canFwd, crashed: !!t.crashed, space: t.space, badge: t.badge,
-      returns: t.returns, keepLeft: t.keepLeft, lastActive: t.lastActive, busyTab: !!(t.dirty || t.id === recTabId || cueIds.includes(t.id)), temp: !!t.temp, tempAt: t.tempAt || 0,
+      ownCopy: t.ownCopy, stayTop: t.stayTop, returns: t.returns, keepLeft: t.keepLeft, lastActive: t.lastActive, busyTab: !!(t.dirty || t.id === recTabId || cueIds.includes(t.id)), temp: !!t.temp, tempAt: t.tempAt || 0,
       aiBusy: !!t.aiBusy,
       blocked: shield ? shield.blockedOn(liveContents(t.view)?.id) : 0,
       adsOk: !!(shield && t.url && shield.isAllowed(t.url)),
@@ -4003,7 +3997,7 @@ function folderCommand(cmd, a) {
 function tidyDupes() {
   const n = mergeDupes();
   layout(); pushState(); persist();
-  return n ? `Closed ${n} duplicate${n === 1 ? '' : 's'}. Kept separate pages and videos.` : 'Nothing to tidy: you already have one of each.';
+  return n ? `Closed ${n} duplicate${n === 1 ? '' : 's'}. Kept separate pages and videos.` : 'No idle duplicate homepages here.';
 }
 // Spaces, by name. Renaming carries every tab, login, layout and collapsed group filed under the
 // old name, so the only thing that changes is the word. Removing never closes a tab: they move
@@ -7171,7 +7165,7 @@ app.whenReady().then(async () => {
   wireSharing();
   sharedLogins = { syncNow: () => syncShared() };
   if (sharing.size) setTimeout(() => syncShared().catch(() => {}), 3000); // after the first pages, so start-up stays quick
-  if (process.env.CUE_TEST) require(path.join(ROOT, '..', 'test', process.env.CUE_TEST === '1' ? 'in-app.js' : `${process.env.CUE_TEST}.js`))({ app, tabs, byId, openTab, activate, closeTab, setSplit, take, setLive, setVolume, setMuted, layout, captureTab, lib, vault, store, addAlert, checkBills, archiveOldTabs, switchSpace, openPeek, closePeek, toggleAI, runTool, internal, sendEvent, setSetting, suggestions, command: uiCommand, setFolder, moveToFolder, openFolder, rememberWhose, addToBoard, lensFile, bookmarkTab, newerVersion, sidebarOrder, loadTeamVault, agentApi, siteName: tabName, siteLogo, quickKeys, jumpTo, midiOk, sessionFor, persist, vanish, shield: () => shield, secureVersion, extensions, trimCaches, storageReport, resizeSplit, setSideHidden, setSideReveal, setOverlay, sharedLogins: () => sharedLogins, mustStayAwake, getPeek: () => peek, getAI: () => aiView, getState: () => ({ activeId, programId, live, panes, split: store.data.split }), win: () => mainWin, stage: () => stageWin, ui: () => uiView,
+  if (process.env.CUE_TEST) Promise.resolve().then(() => require(path.join(ROOT, '..', 'test', process.env.CUE_TEST === '1' ? 'in-app.js' : `${process.env.CUE_TEST}.js`))({ app, tabs, byId, openTab, activate, closeTab, setSplit, take, setLive, setVolume, setMuted, layout, captureTab, lib, vault, store, addAlert, checkBills, archiveOldTabs, switchSpace, openPeek, closePeek, toggleAI, runTool, internal, sendEvent, setSetting, suggestions, command: uiCommand, setFolder, moveToFolder, openFolder, rememberWhose, addToBoard, lensFile, bookmarkTab, newerVersion, sidebarOrder, loadTeamVault, agentApi, siteName: tabName, siteLogo, quickKeys, jumpTo, midiOk, sessionFor, persist, vanish, shield: () => shield, secureVersion, extensions, trimCaches, storageReport, resizeSplit, setSideHidden, setSideReveal, setOverlay, sharedLogins: () => sharedLogins, mustStayAwake, getPeek: () => peek, getAI: () => aiView, getState: () => ({ activeId, programId, live, panes, split: store.data.split }), win: () => mainWin, stage: () => stageWin, ui: () => uiView,
     // people's folders (test/people.js)
     addFolder, removeFolder, renameFolder, lockFolder, tryUnlock, tryUnlockTouchId, setPasscode, setPasscodeTouchId, setFolderTouchId, reorderFolder, stepFolder, lockSweep, lockForSleep, isLocked, canTouchId, folderRows, userFolders, setShared, reopenClosed,
     credContext, credsFor, popupIdentity, rememberStepUser, recallStepUser,
@@ -7190,7 +7184,10 @@ app.whenReady().then(async () => {
     // Volume on the pinned apps (test/tile-volume.js): put a tab to sleep the way Cue does
     destroyView,
     // AI per-tab agent & MCP connect (test/ai-per-tab.js)
-    AI_HOME, openAI, driveTab, stopDriveTab, setGeminiKey, getGeminiKey, hasGeminiKey, openAgentPort, agentBridgePath, agentTokenFile, mcpConnect });
+    AI_HOME, openAI, driveTab, stopDriveTab, setGeminiKey, getGeminiKey, hasGeminiKey, openAgentPort, agentBridgePath, agentTokenFile, mcpConnect })).catch(error => {
+      console.error('Cue test failed:', error.stack || error);
+      app.exit(1);
+    });
 });
 
 // HTTP Basic / Digest / Proxy authentication prompt so corporate portals and staging sites never silently hang.

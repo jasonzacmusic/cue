@@ -32,7 +32,17 @@ module.exports = async c => {
     const other=c.addFolder({name:'Studio'}).folder.id;
     const isolated=open('piano',{identity:other,background:true});assert.notEqual(isolated,a);
     const copy=open('piano',{own:true,background:true});assert.notEqual(copy,a);
-    c.closeTab(copy.id);
+    await wait(500);
+    const onTop=id=>ui('!!document.querySelector(\'#ts-row .ts[data-id="'+id+'"]\')');
+    assert(await onTop(a.id) && await onTop(copy.id));
+    // Simulate two copies restored from an older session, then check a draft stays visible.
+    copy.ownCopy=false; c.activate(a.id); c.sendState(); await wait(400);
+    assert(await onTop(a.id) && !await onTop(copy.id));
+    assert(await ui("document.querySelector('#groups').textContent.includes('Other copies')"));
+    assert(c.byId(copy.id));
+    copy.dirty=true; c.sendState(); await wait(400);
+    assert(await onTop(copy.id));
+    copy.dirty=false; c.closeTab(copy.id);
     const oldSpace=d.space; d.space='Another'; b.dirty=true;
     c.activate(a.id);c.command('temp-clear',{ids:[a.id,b.id,d.id,isolated.id]});
     assert([a,b,d,isolated].every(t=>c.byId(t.id)));

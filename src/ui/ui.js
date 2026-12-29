@@ -262,7 +262,7 @@ function sidebarChanged() {
   const tabs = S.tabs.map(({ blocked, loading, adsOk, canBack, canFwd, ...row }) => row);
   const key = JSON.stringify([tabs, S.activeId, S.folder, S.folderInfo, S.identities, S.labels, S.whose,
     S.folders, S.pickFolders, S.space, S.spaces, S.spaceList, S.groups, S.collapsed, S.split, S.live,
-    S.programId, S.settings.tempClear, S.settings.topTabs, S.settings.simpleTabs, S.settings.simpleGroup, S.settings.kits, S.aiCount, S.aiPaused, aiFilter, S.sideWidth]);
+    S.programId, S.settings.tempClear, S.settings.topTabs, S.settings.reusePages, S.settings.simpleTabs, S.settings.simpleGroup, S.settings.kits, S.aiCount, S.aiPaused, aiFilter, S.sideWidth]);
   if (sidebarSignature === key) return false;
   sidebarSignature = key;
   return true;
@@ -904,25 +904,33 @@ addEventListener('resize', () => { if (VP.id != null) placeVolPop(); });
 const groupNodes = new Map();
 // Old tabs stay open and retain their position. Only mount folded rows on demand.
 const expandedLists = new Set();
+const foldedCopies = new Set();
 function simpleList(box, splitIds, aiTabs) {
   const sections = [], files = [], earlier = [], open = [], extra = [];
   const cutoff = Date.now() - 7 * 86400000;
-  const visible = S.tabs.filter(t => !(topStrip() && t.temp) && here(t) && !t.away &&
-    !stripIds.has(t.id) && (!t.agent || aiFilter));
-  const protectedRow = t => t.temp || t.name || t.keepLeft || aiFilter || t.id === S.activeId ||
-    t.id === S.programId || t.busyTab || t.audible || t.playing || t.mini || splitIds.includes(t.id);
+  const local = S.tabs.filter(t => here(t) && !t.away && (!t.agent || aiFilter));
+  const protectedRow = t => t.name || t.keepLeft || t.stayTop || t.ownCopy || t.private || t.aiBusy ||
+    aiFilter || t.id === S.activeId || t.id === S.programId || t.busyTab || t.audible || t.playing ||
+    t.mini || t.host !== 'main' || splitIds.includes(t.id);
   // Rank only to choose membership. Keep the actual rows in drag order.
-  const seen = new Set(S.tabs.filter(t => here(t) && (stripIds.has(t.id) || protectedRow(t))).map(t => t.url).filter(Boolean));
-  const frequent = new Set(), copies = new Set();
-  const ranked = visible.filter(t => !protectedRow(t)).sort((a,b) => b.returns - a.returns || b.lastActive - a.lastActive);
+  // An explicit Duplicate stays visible alongside the original.
+  const seen = new Set(local.filter(t => !t.ownCopy && (stripIds.has(t.id) || protectedRow(t))).map(t => t.url));
+  const frequent = new Set();
+  const ranked = local.filter(t => !stripIds.has(t.id) && !protectedRow(t))
+    .sort((a,b) => Number(a.temp) - Number(b.temp) || b.returns - a.returns || b.lastActive - a.lastActive);
   for (const t of ranked) {
-    if (t.url && seen.has(t.url)) { copies.add(t); continue; }
-    if (t.url) seen.add(t.url);
-    if (t.lastActive >= cutoff && t.returns >= 3 && frequent.size < 6 && /^https?:/.test(t.url)) frequent.add(t);
+    if (S.settings.reusePages !== false && /^(https?|file):/.test(t.url) && seen.has(t.url)) {
+      foldedCopies.add(t.id);
+      continue;
+    }
+    seen.add(t.url);
+    if (!t.temp && t.lastActive >= cutoff && t.returns >= 3 && frequent.size < 6 && /^https?:/.test(t.url)) frequent.add(t);
   }
-  for (const t of visible) {
-    if (protectedRow(t)) open.push(t);
-    else if (copies.has(t)) extra.push(t);
+  for (const t of local) {
+    if (stripIds.has(t.id)) continue;
+    if (foldedCopies.has(t.id)) extra.push(t);
+    else if (topStrip() && t.temp) continue;
+    else if (protectedRow(t) || t.temp) open.push(t);
     else if (t.url.startsWith('file:')) files.push(t);
     else if (topStrip() ? frequent.has(t) : t.lastActive >= cutoff) open.push(t);
     else earlier.push(t);
@@ -969,6 +977,7 @@ function simpleList(box, splitIds, aiTabs) {
   box.replaceChildren(...sections);
 }
 function renderGroups() {
+  foldedCopies.clear();
   const box = $('#groups');
   const scroll = box.scrollTop;
   const next = [];
@@ -1285,7 +1294,7 @@ function tabRow(t, splitIds) {
 // Tabs that are just for now, across the top. Everything you keep stays on the left. The strip is
 // redrawn only when something in it changed, and never while a tab is being dragged along it.
 let stripSig = ''; let stripDrag = false;
-const stripTabs = () => S.tabs.filter((t) => t.temp && !t.pinned && !t.away && !stripIds.has(t.id) && inSpace(t) && inFolder(t));
+const stripTabs = () => S.tabs.filter((t) => t.temp && !t.pinned && !t.away && !foldedCopies.has(t.id) && !stripIds.has(t.id) && inSpace(t) && inFolder(t));
 function clearsWhen() {
   const h = Number(S.settings.tempClear) || 0;
   return !h ? 'when Cue closes' : h === 24 ? 'a day after you last use them' : `${h} hour${h === 1 ? '' : 's'} after you last use them`;
@@ -2603,7 +2612,7 @@ function settingsRooms(lockTarget) {
         const tell = said(dup);
         tb.onclick = async () => { tb.disabled = true; const r = await ask('tidy-dupes'); tell(r && r.said); tb.disabled = false; };
         dup.prepend(tb);
-        p.append(settingRow('Copies of the same page', dup, 'Closes spare homepage tabs in the same folder and Space. Pinned tabs, split views, queued apps and active work stay open.'));
+        p.append(settingRow('Copies of the same page', dup, 'Closes idle homepage copies in this account and Space. Use Reopen Closed Tab to undo. Pinned tabs, split views, queued apps and active work stay open.'));
       } },
 
     { id: 'keep', name: 'Keeping tabs', line: 'Kept tabs stay until you close them; Just for now tabs do not.',
