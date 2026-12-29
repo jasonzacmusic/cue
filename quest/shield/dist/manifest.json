@@ -1,0 +1,49 @@
+{
+  "manifest_version": 2,
+  "name": "Cue Shield",
+  "version": "0.7.25",
+  "description": "Blocks ads, trackers and dangerous sites with the same lists as desktop Cue.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "shield@cue.nathanielschool.com"
+    }
+  },
+  "incognito": "spanning",
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "webNavigation",
+    "tabs",
+    "storage",
+    "nativeMessaging",
+    "geckoViewAddons",
+    "http://*/*",
+    "https://*/*",
+    "https://malware-filter.gitlab.io/*",
+    "https://feodotracker.abuse.ch/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "web_accessible_resources": [
+    "blocked.html",
+    "blocked.css",
+    "blocked.js"
+  ]
+}
