@@ -436,6 +436,24 @@ module.exports = async function run(c) {
   const awc = au2.view.webContents;
   await awc.executeJavaScript('document.getElementById("a").play().then(()=>1)', true);
   await sleep(500);
+  // A static blank page with no controls and a muted output can yield a header-only
+  // recording on virtual Macs. Give the captured tab a real moving playhead.
+  await awc.executeJavaScript(`(() => {
+    const canvas=document.createElement('canvas'); canvas.width=640; canvas.height=240;
+    document.body.append(canvas);
+    const ctx=canvas.getContext('2d');
+    const paint=()=>{
+      ctx.fillStyle='#1c2229'; ctx.fillRect(0,0,640,240);
+      ctx.fillStyle='#f5bd7a';
+      for(let x=0;x<640;x+=5){
+        const h=50+35*Math.sin(performance.now()/300+x/16);
+        ctx.fillRect(x,120-h,3,2*h);
+      }
+      ctx.fillStyle='white'; ctx.fillRect(640*a.currentTime/a.duration,0,3,240);
+      if(canvas.isConnected) requestAnimationFrame(paint);
+    };
+    paint();
+  })()`);
   c.sendEvent('rec-start');
   // The main process reserves the tab before Chromium supplies the first frame.
   const recording = await until(() => ui("typeof rec !== 'undefined' && rec?.recorder?.state === 'recording'"),15000);
@@ -445,7 +463,7 @@ module.exports = async function run(c) {
   const recFile = await until(() => fs.readdirSync(dir).find((f) => /\.(mp4|webm)$/.test(f)), 30000);
   // When this fails, say what the app actually reported rather than just "null".
   const recToast = events.filter((e) => e[0] === 'toast').map((e) => e[1]).slice(-4);
-  check('record: file saved', !!recFile, recFile || { lastToasts: recToast });
+  check('record: file saved', !!recFile, recFile || { status:await ui("document.querySelector('#toast')?.textContent"), lastToasts: recToast });
   if (recFile) {
     try {
       const probe = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name', '-of', 'csv=p=0', path.join(dir, recFile)]).toString().trim().replace(/\n/g, ' ');
