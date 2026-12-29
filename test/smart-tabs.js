@@ -60,14 +60,14 @@ module.exports = async c => {
     const dialog=require('electron').dialog, original=dialog.showOpenDialog;
     dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
     const cmd=(name,args={})=>c.invoke('move-'+name,{identity:who,...args});
-    // A headless Linux runner has no desktop keyring. Verify refusal before
-    // substituting the test-only storage backend for the synthetic passwords.
-    if(c.vault.isWeakStorage()) {
-      assert.match((await cmd('preview',{kind:'csv'})).error,/Secure password storage/);
-      c.vault.isWeakStorage=()=>false;
-    }
+    // Exercise refusal without writing even a fictional password to weak storage.
+    const available=c.vault.available;
+    c.vault.available=()=>false;
+    assert.match((await cmd('preview',{kind:'csv'})).error,/Secure password storage/);
+    c.vault.available=available;
+    assert(c.vault.available() && !c.vault.isWeakStorage(),'The test needs a secure keyring: '+c.vault.storageBackend());
     const preview=await cmd('preview',{kind:'csv'});
-    assert.equal(preview.passwords,1);
+    assert.equal(preview.passwords,1,preview.error);
     assert(!JSON.stringify(preview).includes('fictional'));
     assert.equal(c.vault.list(who).length,0);
     assert.equal((await cmd('apply',preview)).passwords,1);

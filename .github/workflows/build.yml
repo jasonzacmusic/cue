@@ -105,7 +105,7 @@ jobs:
 
       - name: Install Xvfb (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb
+        run: sudo apt-get update && sudo apt-get install -y xvfb gnome-keyring dbus-x11
 
       - name: Verify tab lifecycle (Windows)
         if: runner.os == 'Windows'
@@ -170,7 +170,14 @@ jobs:
               npx --no-install electron .
             fi
           }
-          CUE_TEST=smart-tabs CUE_USER_DATA="$RUNNER_TEMP/cue-smart" run_cue
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # Isolated runner account, ephemeral Secret Service for synthetic imports.
+            CUE_TEST=smart-tabs CUE_USER_DATA="$RUNNER_TEMP/cue-smart" dbus-run-session -- bash -ec '
+              printf "%s" "runner-fixtures" | gnome-keyring-daemon --unlock --components=secrets
+              xvfb-run -a npx --no-install electron . --no-sandbox --disable-gpu --password-store=gnome-libsecret'
+          else
+            CUE_TEST=smart-tabs CUE_USER_DATA="$RUNNER_TEMP/cue-smart" run_cue
+          fi
           CUE_TEST=top-strip CUE_USER_DATA="$RUNNER_TEMP/cue-strip" run_cue
           CUE_TEST=preview CUE_USER_DATA="$RUNNER_TEMP/cue-preview" run_cue
           CUE_TEST=pay CUE_USER_DATA="$RUNNER_TEMP/cue-pay" run_cue
@@ -450,3 +457,30 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/cursor-python"
           "$RUNNER_TEMP/cursor-python/bin/pip" install Pillow
           PATH="$RUNNER_TEMP/cursor-python/bin:$PATH" npx --no-install electron .
+
+
+  verify-mac:
+    name: Check Mac tabs, migration and existing features
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_pointer
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Exercise tabs and imports in disposable profiles
+        env:
+          CUE_QUIET: '1'
+          CUE_OUT: ${{ runner.temp }}/mac-fixtures
+        run: |
+          npm ci
+          mkdir -p "$CUE_OUT"
+          for suite in smart-tabs music-workspace top-strip first-run settings-tabs features; do
+            export CUE_USER_DATA="$RUNNER_TEMP/$suite" CUE_TEST="$suite"
+            npx --no-install electron .
+            if [[ "$suite" == settings-tabs ]]; then CUE_PHASE=2 npx --no-install electron .; fi
+          done
+          node -e "if (require(process.env.CUE_OUT+'/features.json').some(r=>!r.ok)) process.exit(1)"
