@@ -65,7 +65,7 @@ module.exports = async (c) => {
     check('a logo only the signed-in page can have is drawn', await until(async () => /^data:image\/svg/.test(await src())), await src());
     const plain = c.openTab({ url: `${B.url}one`, identity: folder, temp: true });
     await until(() => /Plain page/.test(plain.title)); await sleep(900);
-    check('a site with no logo gets a coloured letter', await until(() => ui(`document.querySelector('.ts[data-id="${plain.id}"] .ltr')?.textContent === 'P'`)));
+    check('a site with no logo gets the first two initials', await until(() => ui(`document.querySelector('.ts[data-id="${plain.id}"] .ltr')?.textContent === 'PP'`)));
     c.command('navigate', { text: `${A.url}moved` }); await until(() => /moved/.test(plain.url) && plain.iconKey);
     check('going to another site changes the logo', await until(() => ui(`!!document.querySelector('.ts[data-id="${plain.id}"] .fav img')`)));
     c.command('navigate', { text: `${B.url}back` }); await until(() => /Plain page back/.test(plain.title)); await sleep(600);
