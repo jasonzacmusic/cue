@@ -53,6 +53,21 @@ module.exports = async c => {
       fs.mkdirSync(process.env.CUE_OUT,{recursive:true});
       await require('./shoot')(c.win(),path.join(process.env.CUE_OUT,'smart.png'));
     }
+    // Two directions of the actual drag UI. A group change must not override a drop.
+    b.groupOverride='watch';d.groupOverride='other';
+    const drop=async(from,to)=>{
+      const moved=await ui('(()=>{const src=document.querySelector(\''+from+'\'),dst=document.querySelector(\''+to+'\'); if(!src||!dst)return false;const dataTransfer=new DataTransfer(); for(const [type,node] of [["dragstart",src],["dragover",dst],["drop",dst],["dragend",src]])node.dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));return true})()');
+      assert(moved); await wait(500);
+    };
+    const row=id=>'#groups .tab[data-id="'+id+'"]',top=id=>'#ts-row .ts[data-id="'+id+'"]';
+    await drop(top(d.id),row(b.id));
+    assert(!d.temp && d.keepLeft);
+    const order=c.sidebarOrder().filter(t=>t.identity===who);
+    assert.equal(order.indexOf(d),order.indexOf(b)-1);
+    await drop(row(d.id),'#tabstrip');
+    assert(d.temp && d.stayTop);
+    assert.equal(await ui('document.querySelectorAll(\''+row(d.id)+'\').length'),0);
+    console.log('PASS drag between tiers, stable manual order across groups');
     c.setSetting('tabLayout','one');await wait(200);assert.equal(c.chromeTop(),52);
     c.setSetting('tabLayout','smart');await wait(200);assert.equal(c.chromeTop(),90);
     const file=path.join(c.app.getPath('userData'),'fictional.csv');
@@ -66,6 +81,13 @@ module.exports = async c => {
     assert.match((await cmd('preview',{kind:'csv'})).error,/Secure password storage/);
     c.vault.available=available;
     assert(c.vault.available() && !c.vault.isWeakStorage(),'The test needs a secure keyring: '+c.vault.storageBackend());
+    const canceled=await cmd('preview',{kind:'csv'});
+    await cmd('cancel',canceled);
+    assert((await cmd('apply',canceled)).error);
+    const switched=await cmd('preview',{kind:'csv'});
+    c.setFolder(other); c.setFolder(who);
+    assert((await cmd('apply',switched)).error);
+    assert.equal(c.vault.list(who).length,0);
     const preview=await cmd('preview',{kind:'csv'});
     assert.equal(preview.passwords,1,preview.error);
     assert(!JSON.stringify(preview).includes('fictional'));

@@ -35,6 +35,7 @@ class Library {
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS history_last ON history(folder, last DESC);
       CREATE INDEX IF NOT EXISTS history_host ON history(folder, host, last DESC);
+      CREATE INDEX IF NOT EXISTS imported_history ON history(folder, host) WHERE move_batch IS NOT NULL;
       CREATE INDEX IF NOT EXISTS sites_last ON sites(folder, last DESC);
     `);
     this.foldOldHistory();
@@ -153,9 +154,9 @@ class Library {
         (SELECT COUNT(*) FROM history h WHERE h.folder = s.folder AND h.host = s.host) AS pages
       FROM (SELECT folder,host,title,visits,last FROM sites UNION ALL
         SELECT h.folder,h.host,h.title,SUM(h.visits),MAX(h.last) FROM history h
-        WHERE h.move_batch IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.folder=h.folder AND z.host=h.host)
+        WHERE h.folder = ? AND h.move_batch IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.folder=h.folder AND z.host=h.host)
         GROUP BY h.folder,h.host) s WHERE s.folder = ? AND (s.host LIKE ? ESCAPE '\\' OR s.title LIKE ? ESCAPE '\\')
-      ORDER BY s.last DESC LIMIT ?`).all(f, like, like, limit);
+      ORDER BY s.last DESC LIMIT ?`).all(f, f, like, like, limit);
   }
 
   // Everything Cue has kept from one site, for when you open it up.

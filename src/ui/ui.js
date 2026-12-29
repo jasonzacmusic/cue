@@ -656,7 +656,11 @@ function renderPins() {
   // has that tab open, so it simply comes forward.
   const pinnedHosts = new Set(S.tabs.filter((y) => y.pinned).map((y) => hostOf(y.url)).filter(Boolean));
   const byHost = new Map();
-  const better = (x, seen) => !seen || (here(x) && !here(seen)) || (here(x) === here(seen) && x.lastActive > seen.lastActive);
+  const better = (x, seen) => {
+    if (!seen || here(x) !== here(seen)) return !seen || here(x);
+    if (S.settings.simpleTabs && !!x.pinned !== !!seen.pinned) return x.pinned;
+    return x.lastActive > seen.lastActive;
+  };
   for (const x of S.tabs) {
     const host = hostOf(x.url);
     const key = x.pinned && !host ? `tab:${x.id}` : host;
@@ -901,20 +905,27 @@ const groupNodes = new Map();
 // Old tabs stay open and retain their position. Only mount folded rows on demand.
 const expandedLists = new Set();
 function simpleList(box, splitIds, aiTabs) {
-  const sections = [], files = [], earlier = [], open = [], extra = [], seen = new Set();
-  let frequent = 0;
+  const sections = [], files = [], earlier = [], open = [], extra = [];
   const cutoff = Date.now() - 7 * 86400000;
-  for (const t of S.tabs) {
-    if ((topStrip() && t.temp) || !here(t) || t.away || t.pinned || stripIds.has(t.id) || (t.agent && !aiFilter)) continue;
-    const inUse = t.id === S.activeId || t.id === S.programId || t.busyTab || t.audible || t.playing || t.mini || splitIds.includes(t.id);
-    if (!inUse && !t.temp && !t.name && !t.keepLeft && !aiFilter) {
-      if (seen.has(t.url)) { extra.push(t); continue; }
-      seen.add(t.url);
-      if (t.url.startsWith('file:')) { files.push(t); continue; }
-      if (t.lastActive < cutoff || (topStrip() && (t.returns < 3 || frequent >= 6))) { earlier.push(t); continue; }
-      frequent++;
-    }
-    open.push(t);
+  const visible = S.tabs.filter(t => !(topStrip() && t.temp) && here(t) && !t.away &&
+    !stripIds.has(t.id) && (!t.agent || aiFilter));
+  const protectedRow = t => t.temp || t.name || t.keepLeft || aiFilter || t.id === S.activeId ||
+    t.id === S.programId || t.busyTab || t.audible || t.playing || t.mini || splitIds.includes(t.id);
+  // Rank only to choose membership. Keep the actual rows in drag order.
+  const seen = new Set(S.tabs.filter(t => here(t) && (stripIds.has(t.id) || protectedRow(t))).map(t => t.url).filter(Boolean));
+  const frequent = new Set(), copies = new Set();
+  const ranked = visible.filter(t => !protectedRow(t)).sort((a,b) => b.returns - a.returns || b.lastActive - a.lastActive);
+  for (const t of ranked) {
+    if (t.url && seen.has(t.url)) { copies.add(t); continue; }
+    if (t.url) seen.add(t.url);
+    if (t.lastActive >= cutoff && t.returns >= 3 && frequent.size < 6 && /^https?:/.test(t.url)) frequent.add(t);
+  }
+  for (const t of visible) {
+    if (protectedRow(t)) open.push(t);
+    else if (copies.has(t)) extra.push(t);
+    else if (t.url.startsWith('file:')) files.push(t);
+    else if (topStrip() ? frequent.has(t) : t.lastActive >= cutoff) open.push(t);
+    else earlier.push(t);
   }
   const add = (label, rows, fold) => {
     if (!rows.length) return;
@@ -1259,6 +1270,7 @@ function tabRow(t, splitIds) {
   row.ondragleave = () => row.classList.remove('dropbefore');
   row.ondrop = (e) => {
     e.preventDefault(); e.stopPropagation(); row.classList.remove('dropbefore');
+    $('#groups').classList.remove('drop');
     const id = Number(e.dataTransfer.getData('text/cue-tab')); if (!id || id === t.id) return;
     // Dropping between the two tiers moves the tab into that tier.
     const d = S.tabs.find((x) => x.id === id);
@@ -1316,7 +1328,8 @@ function stripTab(t) {
   n.ondragover = (e) => { e.preventDefault(); const a = after(e); n.classList.toggle('dropafter', a); n.classList.toggle('dropbefore', !a); };
   n.ondragleave = () => n.classList.remove('dropbefore', 'dropafter');
   n.ondrop = (e) => {
-    e.preventDefault(); e.stopPropagation(); n.classList.remove('dropbefore', 'dropafter'); $('#tabstrip').classList.remove('drop');
+    e.preventDefault(); e.stopPropagation(); n.classList.remove('dropbefore', 'dropafter');
+    $('#tabstrip').classList.remove('drop'); $('#tabstrip').classList.remove('drop');
     const id = Number(e.dataTransfer.getData('text/cue-tab')); if (!id || id === t.id) return;
     const d = S.tabs.find((y) => y.id === id);
     if (d && d.agent) send('ai-tab-keep', { id });
@@ -2077,8 +2090,11 @@ async function openImport(initial = '') {
         l.append(box,document.createTextNode(' '+label)); items.push(l);
       };
       if(kind==='zip'){
-        items.push(line('Choose a Safari browsing data ZIP. Only bookmarks and optional history are read. Export passwords separately. Delete the unencrypted ZIP after checking the copy.'));
-        if(S.recordHistory) option('history','Include history',false);
+        items.push(line('In Safari, choose File → Export Browsing Data. Keep the ZIP outside cloud storage and delete it after checking the copy.'));
+        option('bookmarks','Bookmarks',true);
+        if(S.recordHistory) option('history','History from one profile',false);
+        option('passwords','Website passwords',false);
+        items.push(line('Passkeys, verification codes and cards stay with Apple. Anyone with the export can read it.'));
         return show('Safari export',items,[btn('Back',start),btn('Choose ZIP…',()=>preview({kind,what}))]);
       }
       const {b,p}=kind;

@@ -14,21 +14,36 @@ function htmlBookmarks(html) {
     .map(m => ({url:decode(m[1]),title:decode(m[2]),folder:'Imported bookmarks'}));
 }
 
-async function readExport(file, kind) {
+async function readExport(file, kind, options = {}) {
   if ((await fs.stat(file)).size > (kind === 'zip' ? 128 : 16) * 1024 * 1024) throw Error('Choose a smaller file.');
   if (kind === 'csv') return {passwords:passwordRows(await fs.readFile(file,'utf8'))};
   if (kind === 'html') return {bookmarks:htmlBookmarks(await fs.readFile(file,'utf8'))};
   if (kind !== 'zip' || process.platform !== 'darwin') throw Error('Unsupported export.');
-  // Safari export. Only read bookmark and history members, never extract files to disk.
+  // Read selected Safari members into memory. Never unpack files to disk or read payment cards.
   const unzip = async args => (await exec('/usr/bin/unzip',args,{maxBuffer:limit,timeout:10000})).stdout;
   const names = (await unzip(['-Z1',file])).split(/\r?\n/);
   const result = {bookmarks:[],history:[]};
-  const selected = names.filter(n => /(^|\/)(Bookmarks\.html?|History\.json)$/i.test(n) &&
-    !/[?*\[\]\\]/.test(n) && !n.startsWith('-'));
-  if (!selected.length || selected.length > 24) throw Error('Choose a Safari export with bookmarks or history.');
+  const safe = names.filter(n => !/[?*\[\]\\\x00-\x1f]/.test(n) && !n.startsWith('-') && !n.startsWith('__MACOSX/'));
+  const bookmarks = safe.filter(n => /(^|\/)Bookmarks\.html?$/i.test(n));
+  const logins = safe.filter(n => /(^|\/)Passwords\.csv$/i.test(n));
+  const history = safe.filter(n => /(^|\/)History(?:[ _(-][^/]*)?\.json$/i.test(n));
+  if (bookmarks.length > 1 || logins.length > 1 || history.length > 24 || new Set(history).size !== history.length)
+    throw Error('Ambiguous Safari export.');
+  const selected = options.bookmarks === false ? [] : bookmarks;
+  if (options.passwords) {
+    if (logins.length) selected.push(logins[0]);
+    else result.note = 'No Passwords.csv found. You can choose a password CSV separately.';
+  }
+  if (options.history && history.length) {
+    const i = history.length === 1 ? 0 : await options.chooseHistory(history.map(n => n.split('/').pop()));
+    if (!history[i]) return {canceled:true};
+    selected.push(history[i]);
+  }
+  if (!selected.length) return {note:result.note || 'No selected data found. Try a separate HTML or CSV export.'};
   for (const name of selected) {
     const text = await unzip(['-p',file,name]);
-    if (/html?$/i.test(name)) result.bookmarks.push(...htmlBookmarks(text));
+    if (/\.csv$/i.test(name)) result.passwords = passwordRows(text);
+    else if (/html?$/i.test(name)) result.bookmarks.push(...htmlBookmarks(text));
     else {
       const data = JSON.parse(text);
       const list = Array.isArray(data) ? data : data.history || data.visits || [];
@@ -68,7 +83,7 @@ function preview(lib,vault,folder,data) {
   const existing = new Set(vault.items.filter(x=>x.identity===folder).map(x=>JSON.stringify([x.origin,x.username])));
   for (const row of data.passwords || []) {
     const u = web(row.origin);
-    if (!u || !row.password || vault.isNever(u.origin,folder)) { plan.skipped++; continue; }
+    if (!u || (u.protocol !== 'https:' && !['localhost','127.0.0.1'].includes(u.hostname)) || !row.password || vault.isNever(u.origin,folder)) { plan.skipped++; continue; }
     const username = String(row.username || '');
     const key = JSON.stringify([u.origin,username]);
     const prev = logins.get(key);

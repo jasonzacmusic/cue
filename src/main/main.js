@@ -2532,6 +2532,7 @@ function serialize(t) {
 // saved, and cleared once that long has passed since they were last looked at.
 const tempHours = () => { const v = settings().tempClear; return v === 'quit' || v == null ? 0 : Math.max(1, Number(v) || 0); };
 const savesTemp = () => tempHours() > 0;
+const flatList = () => settings().simpleTabs && !settings().simpleGroup;
 const tempSince = (t) => Math.max(t.tempAt || 0, t.lastActive || 0);
 // The strip a tab sits in, left to right: one folder, one Space.
 const stripRow = (t) => tabs.filter((x) => x.temp && x.identity === t.identity && x.space === t.space).sort((a, b) => a.order - b.order);
@@ -2548,11 +2549,10 @@ function setTemp(t, on) {
   pushState(); persist();
   return { ok: true };
 }
-// Throw "Just for now" tabs away: no archive, and out of Reopen Closed Tab for good.
-// `folder` limits it to one person's folder; `olderThan` (ms timestamp) to tabs past the limit.
+// Timed cleanup can be recovered from Archive. Manual cleanup uses Reopen Closed Tab.
 function archivePassing(t) {
   if (!settings().simpleTabs || !savesTemp() || t.private || t.agent || folderById(t.identity)?.historyOff || !pageKey(t.url)) return;
-  store.data.archived = store.data.archived.filter(a => a.identity !== t.identity || a.url !== t.url);
+  store.data.archived = store.data.archived.filter(a => a.identity !== t.identity || a.space !== t.space || a.url !== t.url);
   store.data.archived.unshift({id: Date.now()+Math.random(), url:t.url, title:t.title, identity:t.identity, space:t.space, archivedAt:Date.now()});
   store.data.archived.length = Math.min(store.data.archived.length, 500);
 }
@@ -2577,7 +2577,7 @@ function sweepTemp(now = Date.now()) {
   if (!h) return 0;
   // The tab you are reading and the one on air wait for the next sweep after you leave them.
   // So does one that is playing, half-typed, lined up for a class or in a split view.
-  const busy = tabs.filter((t) => t.temp && (t.id === recTabId || t.playing || t.audible || t.dirty || t.mini || t.host !== 'main' || cueIds.includes(t.id) || store.data.split.ids.includes(t.id))).map((t) => t.id);
+  const busy = tabs.filter((t) => t.temp && (t.aiBusy || !!t.name || t.id === recTabId || t.playing || t.audible || t.dirty || t.mini || t.host !== 'main' || cueIds.includes(t.id) || store.data.split.ids.includes(t.id))).map((t) => t.id);
   return clearTemp({ olderThan: now - h * 3600000, spare: [activeId, programId, ...busy].filter(Boolean) });
 }
 
@@ -2890,7 +2890,7 @@ function addToSplit(id) {
 // not Ctrl-Tab's. They are still there, asleep, for when the folder is unlocked.
 function sidebarOrder() {
   const order = groupList().map((g) => g.id);
-  return tabs.filter((t) => !isLocked(t.identity)).sort((a, b) => (b.pinned - a.pinned) || (!!a.temp - !!b.temp) || (a.temp ? 0 : order.indexOf(groupOf(a)) - order.indexOf(groupOf(b))) || (a.order - b.order));
+  return tabs.filter((t) => !isLocked(t.identity)).sort((a, b) => (b.pinned - a.pinned) || (!!a.temp - !!b.temp) || (a.temp || flatList() ? 0 : order.indexOf(groupOf(a)) - order.indexOf(groupOf(b))) || (a.order - b.order));
 }
 function spaceOrder() { return sidebarOrder().filter((t) => t.space === store.data.space); }
 
@@ -3606,6 +3606,7 @@ function sendState() {
   const s = settings();
   const here = openFolder();
   const shut = isLocked(here);
+  if (pendingMove && (pendingMove.folder !== here || shut)) forgetMove();
   const faces = folderFaces(here);
   const mine = shut ? [] : sidebarOrder().filter((t) => t.identity === here);
   const shown = new Set([programId, ...stageIds, ...cueIds]);
@@ -4089,6 +4090,7 @@ function uiCommandRaw(cmd, a = {}) {
       if (a.identity === 'vanish' || (!a.identity && vanish.focused())) { vanish.add(a.url && !isStart(a.url) ? a.url : undefined); break; }
       { const temp = a.temp === undefined ? topTabs() : !!a.temp;
         const nt = openTab({ identity: a.identity, url: a.url, after: !(temp && topTabs()) && t && t.space === store.data.space ? t : undefined, focusUi: true, temp });
+        if (flatList() && a.temp === false && !nt.temp) { nt.keepLeft = true; persist(); pushState(); }
         uiView.webContents.focus(); sendEvent('focus-omnibox'); holdOmnibox(nt); }
       break;
     case 'back': if (wc && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); break;
@@ -4117,6 +4119,7 @@ function uiCommandRaw(cmd, a = {}) {
       // into a row to tidy up later.
       if (!on && alwaysPinned(t.url)) { sendEvent('toast', `${hostOf(t.url)} lives in the strip at the top \u2014 one in each folder. Nothing to unpin.`); break; }
       t.pinned = on; t.order = Date.now();
+      if (flatList()) { t.keepLeft = true; t.stayTop = false; }
       if (on) { delete t.temp; delete t.tempAt; } // pinning keeps it
       pushState(); persist(); break;
     }
@@ -4127,7 +4130,7 @@ function uiCommandRaw(cmd, a = {}) {
       if (isLocked(folder) || !Array.isArray(a.ids)) break;
       const selected = new Set(a.ids);
       const spare = tabs.filter(x => !selected.has(x.id) || x.space !== store.data.space ||
-        x.host !== 'main' || x.id === recTabId || keepForever(x, new Set(store.data.split.ids))).map(x => x.id);
+        x.aiBusy || x.host !== 'main' || x.id === recTabId || keepForever(x, new Set(store.data.split.ids))).map(x => x.id);
       const n = clearTemp({ folder, spare, manual: true });
       sendEvent('toast', n ? 'Closed ' + n + '. Use Reopen Closed Tab to restore.' : 'Tabs in use stayed open.');
       break;
@@ -4472,14 +4475,17 @@ async function uiInvoke(cmd, a = {}) {
       try { await systemPreferences.promptTouchID(`export saved passwords for ${folderName(here)} in Cue`); }
       catch { return { error: 'Touch ID was cancelled.' }; }
     }
-    const { csv, count } = vault.exportCsv(here);
-    if (!count) return { error: 'No saved passwords to export.' };
+    if (isLocked(here) || here !== openFolder()) return { error: 'Reopen this account first.' };
+    if (!vault.list(here).length) return { error: 'No saved passwords to export.' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWin, {
       title: `Export passwords for ${folderName(here)}`,
       defaultPath: `cue-passwords-${folderName(here).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'account'}.csv`,
       filters: [{ name: 'CSV', extensions: ['csv'] }],
     });
     if (canceled || !filePath) return { canceled: true };
+    if (isLocked(here) || here !== openFolder()) return { error: 'Reopen this account first.' };
+    const { csv, count } = vault.exportCsv(here);
+    if (!count) return { error: 'No saved passwords to export.' };
     fs.writeFileSync(filePath, csv, { mode: 0o600 });
     return { ok: true, count, file: filePath };
   }
@@ -4534,7 +4540,6 @@ async function uiInvoke(cmd, a = {}) {
     return { ...r, clients: mcpConnect.listClients() };
   }
   if (cmd === 'tidy-dupes') return { ok: true, said: tidyDupes() };
-  if (cmd === 'temp.clear') return { ok: true, n: clearTemp({ folder: openFolder() }) };
   if (cmd === 'team-vault') return teamSite() ? loadTeamVault(teamSite(), { into: [openFolder()] }) : { signedIn: false };
   if (cmd === 'team-offered') return teamImportOffered();
   if (cmd === 'welcome.finish') return finishWelcome(a);
@@ -4568,12 +4573,13 @@ async function uiInvoke(cmd, a = {}) {
 function reorder({ id, beforeId, group }) {
   const t = byId(id); if (!t || isLocked(t.identity)) return;
   const target = byId(beforeId);
+  if (target && t.pinned && !target.pinned && alwaysPinned(t.url)) return;
   if (target && (target.identity !== t.identity || target.space !== t.space || target === t)) return;
   if (group && group !== groupOf(t)) t.groupOverride = group;
   if (beforeId) {
     const b = byId(beforeId);
     if (b) {
-      const list = b.temp ? stripRow(b).filter((x) => x !== t) : sidebarOrder().filter((x) => x.identity === t.identity && x.space === t.space && !x.temp && groupOf(x) === groupOf(b) && x !== t);
+      const list = b.temp ? stripRow(b).filter((x) => x !== t) : sidebarOrder().filter((x) => x.identity === t.identity && x.space === t.space && !x.temp && (flatList() || groupOf(x) === groupOf(b)) && x.pinned === b.pinned && x !== t);
       const i = list.indexOf(b);
       const prev = list[i - 1];
       t.order = prev ? (prev.order + b.order) / 2 : b.order - 1;
@@ -4581,6 +4587,7 @@ function reorder({ id, beforeId, group }) {
       if (t.pinned) { delete t.temp; delete t.tempAt; }
     }
   } else t.order = Date.now();
+  if (flatList() && !t.temp && !t.agent) { t.keepLeft = true; t.stayTop = false; }
   pushState(); persist();
 }
 
@@ -4623,7 +4630,7 @@ async function moveToFolder({ id, to, confirmed }) {
 
 function moveTab({ id, dir }) {
   const t = byId(id); if (!t || !dir) return;
-  const list = t.temp ? stripRow(t) : sidebarOrder().filter((x) => !x.temp && groupOf(x) === groupOf(t) && x.pinned === t.pinned);
+  const list = t.temp ? stripRow(t) : sidebarOrder().filter((x) => !x.temp && x.identity === t.identity && x.space === t.space && (flatList() || groupOf(x) === groupOf(t)) && x.pinned === t.pinned);
   const i = list.indexOf(t);
   if (i < 0) return;
   const j = i + (dir < 0 ? -1 : 1);
@@ -5276,6 +5283,7 @@ const aiTabIdle = (t) => t.agent && isFolder(t.identity) && !t.pinned && !t.name
 function keepAiTab(t) {
   if (!t || !t.agent || !isFolder(t.identity)) return;
   t.agent = false; t.aiAllowed = true; t.order = Date.now();
+  if (flatList()) t.keepLeft = true;
   pushState(); persist();
 }
 function putAwayTab(t) {
@@ -5483,11 +5491,12 @@ function findImports() {
 }
 // The renderer receives counts and conflict names only. A preview belongs to
 // the open account and expires even if the sheet is left open.
-let pendingMove, moveTimer;
-function forgetMove() { pendingMove = null; clearTimeout(moveTimer); }
+let pendingMove, moveTimer, moveSerial = 0;
+function forgetMove() { moveSerial++; pendingMove = null; clearTimeout(moveTimer); }
 async function moveCommand(cmd,a) {
   const identity=openFolder();
-  const valid=()=>isPerson(identity) && !isLocked(identity) && identity===openFolder() && a.identity===identity;
+  let serial=moveSerial;
+  const valid=()=>serial===moveSerial && isPerson(identity) && !isLocked(identity) && identity===openFolder() && a.identity===identity;
   const changed={error:'Open the destination account and preview again.'};
   if (!valid()) return changed;
   const person=folderById(identity);
@@ -5509,15 +5518,26 @@ async function moveCommand(cmd,a) {
     return {...totals,count};
   }
   forgetMove();
+  serial=moveSerial;
   const what=a.what || {};
+  if ((a.kind==='csv' || what.passwords) && (!vault.available() || vault.isWeakStorage()))
+    return {error:'Secure password storage is unavailable. Unlock your system keyring or import without passwords.'};
   let data={};
   if (['csv','html','zip'].includes(a.kind)) {
     const {canceled,filePaths}=await dialog.showOpenDialog(mainWin,{title:'Preview for '+folderName(identity),properties:['openFile'],
       filters:[{name:'Browser export',extensions:a.kind==='html'?['html','htm']:[a.kind]}]});
     if (canceled || !filePaths.length) return {canceled:true};
     if (!valid()) return changed;
-    data=await moveIn.readExport(filePaths[0],a.kind);
-    if (a.kind==='zip' && !what.history) delete data.history;
+    data=await moveIn.readExport(filePaths[0],a.kind,{
+      bookmarks:what.bookmarks!==false, passwords:!!what.passwords, history:!!what.history && !person.historyOff,
+      chooseHistory:async names=>{
+        if (!valid()) return -1;
+        const {response}=await dialog.showMessageBox(mainWin,{message:'Which Safari history belongs in '+folderName(identity)+'?',
+          buttons:[...names,'Cancel'],cancelId:names.length,defaultId:names.length,noLink:true});
+        return valid() ? response : -1;
+      },
+    });
+    if (data.canceled) return {canceled:true};
   } else {
     const b=importer.findBrowsers().find(x=>x.id===a.browser);
     const p=b?.profiles.find(x=>x.dir===a.profile);
@@ -5528,13 +5548,12 @@ async function moveCommand(cmd,a) {
     if (what.passwords && b.id!=='safari') {
       const key=await importer.getKey(b);
       if (!valid()) return changed;
-      if (key) data.passwords=importer.readPasswords(b,p,key);
+      if (key) data.passwords=importer.readPasswords(b,p,key,{review:true});
       if (!data.passwords?.length) data.note='No passwords could be imported directly. Try a password CSV.';
     }
   }
   if (!valid()) return changed;
   if (person.historyOff) delete data.history;
-  if (data.passwords?.length && (!vault.available() || vault.isWeakStorage())) return {error:'Secure password storage is unavailable.'};
   pendingMove=moveIn.preview(lib,vault,identity,data);
   moveTimer=setTimeout(forgetMove,180000);
   return moveIn.summary(pendingMove);

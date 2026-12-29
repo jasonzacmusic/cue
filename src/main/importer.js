@@ -371,7 +371,7 @@ function readHistory(browser, profile, limit = 20000) {
 
 // ---------------------------------------------------------------- passwords
 
-function readPasswords(browser, profile, key) {
+function readPasswords(browser, profile, key, { review = false } = {}) {
   try {
     if (!browser || isSafari(browser) || !key) return [];
     const dir = profilePath(browser, profile);
@@ -393,6 +393,8 @@ function readPasswords(browser, profile, key) {
         }
         return list;
       }, []);
+      // The preview must see conflicts between local and synced entries.
+      if (review) { out.push(...part); continue; }
       for (const item of part) {
         const k = `${item.origin}\0${item.username}`;
         if (seen.has(k)) out[seen.get(k)] = item;

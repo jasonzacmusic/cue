@@ -44,7 +44,7 @@ On top of that it adds the things creators reach for every day.
 - **Spaces.** Switch projects without changing accounts.
 - **Move in.** Choose the destination account, preview a profile or file, then copy. Open pages become
   bookmarks under Imported tabs. History and direct password import are optional. Choose an HTML bookmark
-  file, Safari bookmark and history ZIP on Mac, or an Apple Passwords or Chrome password CSV.
+  file, Safari ZIP on Mac with optional history and passwords, or an Apple Passwords or Chrome password CSV.
   Existing entries are kept. Conflicts are listed and skipped. Undo the latest import per account from Move in.
   Delete unencrypted export files after checking the result. Passkeys and verification codes stay with their
   provider. Sign in separately in Cue. The wizard never copies cookies.
