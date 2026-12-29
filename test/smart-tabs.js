@@ -29,6 +29,32 @@ module.exports = async c => {
     assert.equal(await ui("document.querySelector('.newrow').hidden"),true);
     assert.equal(await ui("document.querySelectorAll('#ts-row .ts').length"),3);
     console.log('PASS smart default, two searches, same page and address bar reuse');
+    // A background picture can leave a loaded, focused page underneath
+    // Cue's opaque shell. Check native stacking, not just DOM visibility.
+    const above=(v,w)=>{const views=c.win().contentView.children;return views.includes(w)&&views.indexOf(v)>views.indexOf(w);};
+    const page=open('capture',{background:true,own:true});
+    await wait(500);
+    await c.agentApi.wake(page);
+    const shot=await c.agentApi.shoot(page,{width:320,png:true});
+    assert(shot?.base64 && c.getState().activeId===b.id);
+    c.activate(page.id);
+    assert(page.view.getVisible() && above(page.view,c.ui()),'captured page behind Cue');
+    c.setOverlay(true); c.layout(); assert(above(c.ui(),page.view));
+    c.setOverlay(false); assert(above(page.view,c.ui()));
+    c.activate(b.id);
+    const during=c.agentApi.shoot(page,{width:320,png:true});
+    c.activate(page.id);
+    await during;
+    assert(page.view.getVisible() && above(page.view,c.ui()) && page.view.getBounds().x>=0);
+    c.activate(b.id); c.closeTab(page.id);
+    const hidden=open('hidden',{background:true,own:true});
+    await wait(400);
+    const picture=c.captureTab(hidden);
+    c.activate(hidden.id);
+    await picture;
+    assert(hidden.view.getVisible() && above(hidden.view,c.ui()),'selection during a hidden capture');
+    c.activate(b.id); c.closeTab(hidden.id);
+    console.log('PASS background capture, switching during capture and overlay order');
     const other=c.addFolder({name:'Studio'}).folder.id;
     const isolated=open('piano',{identity:other,background:true});assert.notEqual(isolated,a);
     const copy=open('piano',{own:true,background:true});assert.notEqual(copy,a);

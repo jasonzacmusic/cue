@@ -2759,6 +2759,17 @@ function onTop(view) {
   if (kids[kids.length - 1] !== view) mainWin.contentView.addChildView(view);
 }
 
+// A background capture temporarily puts the page below the opaque UI.
+// Return just that view above it, leaving other in-flight captures covered.
+// Moving a child from before the UI shifts the UI down one index.
+function restoreCapturedPage(view) {
+  if (overlay || sideReveal || !mainWin || mainWin.isDestroyed()) return;
+  const root = mainWin.contentView, kids = root.children;
+  if (kids[0] === uiView) return;
+  const layer = kids.indexOf(view), shell = kids.indexOf(uiView);
+  if (layer >= 0 && layer < shell) root.addChildView(view, shell);
+}
+
 let panes = [];
 let gutters = [];
 let wasFull = false;
@@ -2796,7 +2807,11 @@ function layout() {
   for (const t of tabs) {
     if (!t.view || t.host !== 'main') continue;
     const k = shown.indexOf(t.id);
-    if (k >= 0 && rects[k]) { unsize(t); t.view.setBounds(rects[k]); t.view.setVisible(true); panes.push({ id: t.id, rect: rects[k] }); }
+    if (k >= 0 && rects[k]) {
+      // The user can switch to the page before capture finishes.
+      restoreCapturedPage(t.view);
+      unsize(t); t.view.setBounds(rects[k]); t.view.setVisible(true); panes.push({ id: t.id, rect: rects[k] });
+    }
     // A tab an agent is working in stays drawn, but outside the window's visible area: see wake().
     else if (t.awake) { t.view.setBounds(offStage()); t.view.setVisible(true); }
     else { t.view.setVisible(false); t.view.setBounds(rects[0] || contentRect()); }
@@ -3510,7 +3525,10 @@ async function captureTab(t) {
       await wait(250);
     }
     return null;
-  } finally { if (hidden && t.view === v) v.setVisible(false); }
+  } finally {
+    // Never hide a tab selected or moved to another window while awaiting pixels.
+    if (hidden && t.view === v && t.host === 'main' && !panes.some(p => p.id === t.id) && !t.awake) v.setVisible(false);
+  }
 }
 
 function setMuted(t, m) { t.muted = m; pageMute(liveContents(t.view), m); pushState(); persist(); }
@@ -6045,7 +6063,10 @@ const agentApi = {
       }), wait(3000)]);
       if (r && r.data) return { mime, base64: r.data };
     } catch {} finally {
-      if (away && liveContents(t.view) === wc && !panes.some((p) => p.id === t.id)) t.view.setBounds(offStage());
+      if (away && liveContents(t.view) === wc && t.host === 'main') {
+        if (!panes.some(p => p.id === t.id)) t.view.setBounds(offStage());
+        restoreCapturedPage(t.view);
+      }
     }
     const img = await captureTab(t); if (!img) return null;
     const out = img.resize({ width: Math.min(width, img.getSize().width) });
