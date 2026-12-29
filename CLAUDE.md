@@ -279,24 +279,22 @@ and Cue says on screen when an agent reaches into a tab he did not hand it.
    the Trash within about 90 seconds, mid-notarisation (cause not found). `ditto` the app into the
    session scratch folder first and notarise it there.
    Never re-sign an Electron build after packaging.
-4. `~/.claude/skills/nsm-mac-app/scripts/nsm-publish.sh cue <version> <dmg> --notes "..."`
+4. Complete step 6's acceptance checks before publishing any package or tag. Update the catalogue only once.
 5. Push a `v<version>` tag. That builds Windows and Linux in GitHub Actions
    (`.github/workflows/build.yml`; not code-signed, smoke test must pass) AND it is where
    labs.nathanielschool.com reads Cue's version from, so without the tag the Labs page keeps
    showing the old release however the registry reads.
-6. `nsm-publish.sh` does NOT write the Mac update feed. Write `cue-update.json` by hand
-   (version, date, notes, sha256, size, the rolling `downloads/Cue.dmg` url; `size` must be exact, the app checks it) and
-   `gh release upload downloads cue-update.json --repo jasonzacmusic/labs-downloads --clobber`.
-   The Windows/Linux feed (`cue-feed.json`) is written and signed by CI on the tag; nothing to do by hand.
-   It lists x64 and ARM64 separately. On macOS, keep the original arm64 feed and download filenames
-   (`cue-update.json`, `Cue.dmg`) for existing users. Build Intel with `CUE_ARCH=x64 npm run dist:mac`,
-   notarize separately, and publish `Cue-Intel.dmg` and `cue-update-intel.json`. Give each feed the
-   immutable versioned URL, size and hash for its own installer.
-   To verify Intel before publication, build a lower-version Intel fixture with
-   `CUE_UPGRADE_FIXTURE=<older-version>` and stage both notarized DMGs on Cue's unpublished
-   `cue-intel-acceptance-v<version>` draft. Name them `Cue-Intel-Baseline.dmg` and `Cue-Intel.dmg`.
-   Dispatch the existing build workflow with `verify_intel=true`. The baseline points at the test's
-   loopback feed and is never a customer download. Publish only the candidate tested by that job.
+6. The two Mac feeds use the existing release signing key in Actions. Build and notarize both
+   architectures separately, plus one loopback-only predecessor each with CUE_UPGRADE_FIXTURE=0.8.0.
+   Stage Cue.dmg, Cue-Intel.dmg, Cue-Baseline.dmg and Cue-Intel-Baseline.dmg in the unpublished
+   cue-intel-acceptance-v<version> draft with the exact notes as its body. Dispatch build.yml with
+   verify_intel=true. The two Mac runners must each finish a native upgrade and attach their signed
+   cue-update.json or cue-update-intel.json to this draft. Verify both signatures, version, notes,
+   size and hashes against the exact accepted packages before publishing. The signed platform entry
+   and the legacy top-level installer fields must match. Keep the baseline DMGs private.
+   Publish only the two candidates at immutable labs-downloads/cue-v<version> URLs. Keep the same
+   names in the rolling downloads release and switch the two signed feeds after verifying the bytes.
+   Windows and Linux still use the signed cue-feed.json produced by the version tag workflow.
 7. Check the registry really changed: `release.version` in `product-registry/registry.yaml`. The Windows and
    Linux links should be the fixed `releases/latest/download/Cue-win-x64.zip` and `Cue-linux-x64.tar.gz`.
 8. Prove it from outside: the Labs page, the three download links and the feed, each with a

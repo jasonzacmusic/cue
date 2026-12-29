@@ -388,6 +388,18 @@ const settle = async (u) => {
     check('Mac: and the old download link is the one it would fetch', s.feed && s.feed.url === old.url && s.feed.sha256 === old.sha256, s.feed);
     check('Mac: the feed default is still labs-downloads cue-update.json', require(path.join(ROOT, 'src', 'main', 'updater.js')).FEED.endsWith('/labs-downloads/releases/download/downloads/cue-update.json'));
     check('Mac: versionAt still reads a bundle', (() => { const a = path.join(fresh('mac-ver'), 'Cue.app'); fs.mkdirSync(path.join(a, 'Contents'), { recursive: true }); fs.writeFileSync(path.join(a, 'Contents', 'Info.plist'), '<key>CFBundleShortVersionString</key><string>0.6.18</string>'); return versionAt(a) === '0.6.18'; })());
+    const entry = {url:old.url,sha256:old.sha256,size:old.size};
+    const signed = core.signFeed({...old,platforms:{'darwin-arm64':entry}},PEM);
+    const macOffer=async body=>{
+      routes={'/cue-update.json':Buffer.from(JSON.stringify(body))};
+      const reader=createUpdater({onState(){},platform:'darwin',arch:'arm64',appsDir:apps,
+        feedUrl:BASE_URL+'/cue-update.json',publicKey:PUB,updatesDir:fresh('mac-signed'),auto:()=>false});
+      return reader.check({quiet:false});
+    };
+    check('Mac: signed feed also works for older clients', (await macOffer(signed)).state==='available');
+    check('Mac: signed and legacy fields must match', (await macOffer({...signed,size:124})).state==='error');
+    check('Mac: modified notes are rejected', (await macOffer({...signed,notes:'changed'})).state==='error');
+    routes = { '/cue-update.json': Buffer.from(JSON.stringify(old)) };
     const dev = createUpdater({ onState() {}, platform: 'darwin', isPackaged: false, feedUrl: `${BASE_URL}/cue-update.json`, updatesDir: fresh('mac-dev') });
     resetHits();
     await dev.check();

@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       verify_intel:
-        description: Verify the signed Intel packages staged in the unpublished acceptance draft
+        description: Verify both signed Mac packages and prepare signed feeds in the unpublished acceptance draft
         type: boolean
         default: false
 
@@ -397,12 +397,24 @@ jobs:
         run: node test/published-upgrade.js
 
   verify-intel:
-    name: Verify signed Intel Mac installer and update
+    name: Verify signed Mac installer and update (${{ matrix.arch }})
     if: github.event_name == 'workflow_dispatch' && inputs.verify_intel
     # GitHub grants access to unpublished release assets only to callers with push access.
     permissions:
       contents: write
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            arch: x64
+            dmg: Cue-Intel
+            feed: cue-update-intel
+          - os: macos-15
+            arch: arm64
+            dmg: Cue
+            feed: cue-update
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -411,25 +423,41 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-          architecture: x64
+          architecture: ${{ matrix.arch }}
       - name: Find the signed installers in the private release draft
-        id: intel
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="cue-intel-acceptance-v$(node -p "require('./package.json').version")"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true
-          mkdir -p intel
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.dmg' --dir intel
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          mkdir -p mac
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '${{ matrix.dmg }}.dmg' --pattern '${{ matrix.dmg }}-Baseline.dmg' --dir mac
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > mac/notes.txt
       - name: Verify Apple notarization and perform the native in-app update
         env:
-          CUE_EXPECT_ARCH: x64
-          CUE_UPDATE_BASELINE: intel/Cue-Intel-Baseline.dmg
-          CUE_UPDATE_CANDIDATE: intel/Cue-Intel.dmg
+          CUE_EXPECT_ARCH: ${{ matrix.arch }}
+          CUE_UPGRADE_BASELINE_VERSION: '0.8.0'
+          CUE_UPDATE_BASELINE: mac/${{ matrix.dmg }}-Baseline.dmg
+          CUE_UPDATE_CANDIDATE: mac/${{ matrix.dmg }}.dmg
         run: |
           xcrun stapler validate "$CUE_UPDATE_BASELINE"
           xcrun stapler validate "$CUE_UPDATE_CANDIDATE"
+          shasum -a 256 "$CUE_UPDATE_CANDIDATE" > mac/verified.sha256
           node test/published-upgrade.js
+          shasum -a 256 -c mac/verified.sha256
+      - name: Sign the tested installer metadata
+        env:
+          CUE_FEED_KEY: ${{ secrets.CUE_FEED_KEY }}
+        run: node scripts/mac-feed.js mac
+      - name: Stage the feed without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" mac/${{ matrix.feed }}.json --clobber
 
   verify-pointer:
     name: Verify visible macOS video pointer

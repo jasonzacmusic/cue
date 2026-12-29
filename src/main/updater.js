@@ -118,7 +118,9 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
 
   // The feed, in one shape whichever platform it came from.
   function readOffer(body) {
-    if (MAC) {
+    // The pre-0.9 Mac feeds and isolated local test servers use the old shape.
+    // Production updates from 0.9 onward must carry the same signature as other platforms.
+    if (MAC && !body.sig && (FEED_URL.startsWith('http://127.0.0.1:') || !newer(body.version, '0.8.0'))) {
       if (!body.version || !body.url) throw new Error('the update file is incomplete');
       return { version: String(body.version), notes: String(body.notes || ''), url: body.url, sha256: body.sha256, size: Number(body.size) || 0 };
     }
@@ -126,6 +128,8 @@ function createUpdater({ onState, canInterrupt, beforeExit, log, auto, appsDir, 
       throw new Error(PUBLIC_KEY === core.PLACEHOLDER_KEY ? 'no public key is built in yet, so no feed is trusted' : 'the update file is not signed by us');
     }
     const e = core.pickEntry(body, KEY);
+    if (MAC && (!e || body.app !== 'Cue' || body.url !== e.url || body.size !== e.size || body.sha256 !== e.sha256))
+      throw new Error('Mac installer metadata does not match the signed offer');
     if (!e || !body.version) return null; // no build for this machine: nothing to do, nothing to say
     return { version: String(body.version), notes: String(body.notes || ''), ...e };
   }
