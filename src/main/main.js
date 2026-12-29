@@ -3340,8 +3340,8 @@ function resolveInput(text, engine) {
   const m = q.match(/^(\w+)\s+(.+)$/);
   if (m && PREFIX[m[1].toLowerCase()]) return ENGINES[PREFIX[m[1].toLowerCase()]] + encodeURIComponent(m[2]);
   if (/^[a-z][\w+.-]*:\/\//i.test(q) || /^(about|file|data|mailto):/i.test(q)) return q;
-  if (/^localhost(:\d+)?(\/.*)?$/i.test(q) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/.*)?$/.test(q)) return 'http://' + q;
-  if (!/\s/.test(q) && /^[^/]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(q)) return 'https://' + q;
+  if (/^localhost(:\d+)?([/?#].*)?$/i.test(q) || /^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#].*)?$/.test(q)) return 'http://' + q;
+  if (!/\s/.test(q) && /^[^/?#]+\.[a-z]{2,}(:\d+)?([/?#].*)?$/i.test(q)) return 'https://' + q;
   return ENGINES.google + encodeURIComponent(q);
 }
 
@@ -4414,7 +4414,7 @@ async function uiInvoke(cmd, a = {}) {
     catch { forgetMove(); return {error:'Could not complete the copy. Check the export format, available space and secure storage.'}; }
   }
   if (cmd === 'obs-scenes') return obs.scenes();
-  if (cmd === 'suggest') { const r = suggestions(a.q); warmUp(r); return r; }
+  if (cmd === 'suggest') return suggestions(a.q);
   if (cmd === 'import-find') return findImports();
 
   if (cmd === 'open-disk-access') return shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles');
@@ -4752,13 +4752,6 @@ function suggestions(q, folder = openFolder()) {
     apps: presets.apps().filter(hit).slice(0, 5),
     repos: repos.filter(hit).slice(0, 5),
   };
-}
-
-// Open the connection to the most likely page before Enter is pressed.
-function warmUp(r) {
-  const top = r.history[0] || r.bookmarks[0];
-  if (!top || !/^https:/.test(top.url)) return;
-  try { sessionFor(openFolder()).preconnect({ url: top.url, numSockets: 1 }); } catch {}
 }
 
 async function loadRepos() {
@@ -5518,11 +5511,11 @@ async function moveCommand(cmd,a) {
     return {error:'Secure password storage is unavailable. Unlock your system keyring or import without passwords.'};
   let data={};
   if (['csv','html','zip'].includes(a.kind)) {
-    const {canceled,filePaths}=await dialog.showOpenDialog(mainWin,{title:'Preview for '+folderName(identity),properties:['openFile'],
+    const {canceled,filePaths}=await dialog.showOpenDialog(mainWin,{title:'Preview for '+folderName(identity),properties:a.kind==='csv'?['openFile','multiSelections']:['openFile'],
       filters:[{name:'Browser export',extensions:a.kind==='html'?['html','htm']:[a.kind]}]});
     if (canceled || !filePaths.length) return {canceled:true};
     if (!valid()) return changed;
-    data=await moveIn.readExport(filePaths[0],a.kind,{
+    data=a.kind==='csv' ? await moveIn.readPasswordExports(filePaths) : await moveIn.readExport(filePaths[0],a.kind,{
       bookmarks:what.bookmarks!==false, passwords:!!what.passwords, history:!!what.history && !person.historyOff,
       chooseHistory:async names=>{
         if (!valid()) return -1;

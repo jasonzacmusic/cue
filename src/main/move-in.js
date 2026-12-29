@@ -14,6 +14,21 @@ function htmlBookmarks(html) {
     .map(m => ({url:decode(m[1]),title:decode(m[2]),folder:'Imported bookmarks'}));
 }
 
+// Read only the exports explicitly selected in the native picker. Plan all
+// sources together so the order of the files cannot decide a password conflict.
+async function readPasswordExports(files) {
+  if (!files.length || files.length > 20) throw Error('Choose between 1 and 20 exports');
+  const passwords = [];
+  let total = 0;
+  for (const file of files) {
+    total += (await fs.stat(file)).size;
+    if (total > limit) throw Error('Choose smaller exports');
+    const rows = (await readExport(file, 'csv')).passwords;
+    for (const row of rows) passwords.push(row);
+  }
+  return { passwords };
+}
+
 async function readExport(file, kind, options = {}) {
   if ((await fs.stat(file)).size > (kind === 'zip' ? 128 : 16) * 1024 * 1024) throw Error('Choose a smaller file.');
   if (kind === 'csv') return {passwords:passwordRows(await fs.readFile(file,'utf8'))};
@@ -141,4 +156,4 @@ function undo(lib,vault,folder,id) {
   } catch(e) { if (before.length!==vault.items.length) { vault.items=before; vault.write(); } throw e; }
   return n;
 }
-module.exports={preview,summary,apply,undo,readExport,htmlBookmarks};
+module.exports={preview,summary,apply,undo,readExport,readPasswordExports,htmlBookmarks};

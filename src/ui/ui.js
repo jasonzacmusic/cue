@@ -125,18 +125,15 @@ function shortName(t) {
 const siteIcons = new Map();
 function iconSources(t) {
   const kept = t.iconKey && siteIcons.get(t.iconKey);
-  if (kept) return [kept];
-  const tries = [t.favicon];
+  if (kept && !t.siteLogo) return [kept];
+  const bundled = t.siteLogo && '../../assets/logos/' + t.siteLogo;
+  const tries = t.siteLogo === 'nsm-apps.png' ? [kept,t.favicon,bundled] : [bundled,kept,t.favicon];
   if (/^https?:/.test(t.url || '') && t.identity !== 'vanish') {
     try {
       const u = new URL(t.url);
       tries.push(`${u.origin}/favicon.ico`, `${u.origin}/apple-touch-icon.png`, `${u.origin}/favicon.png`);
     } catch {}
   }
-  // Last, a logo Cue ships, for the sites whose own icon never arrives: several NSM apps answer
-  // 404 for /favicon.ico and used to show a bare letter. It comes after every attempt at the
-  // site's own logo, so a site that has one still draws its own.
-  if (t.siteLogo) tries.push(`../../assets/logos/${t.siteLogo}`);
   return tries.filter(Boolean);
 }
 // An image that quietly tries the next source, and falls back to a letter.
@@ -171,12 +168,14 @@ function offLogin(t) {
 function hueOf(text) { let h = 0; for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
 function letterTile(t) {
   const l = el('i', 'ltr'); const name = shortName(t) || hostOf(t.url) || '?';
-  l.textContent = (name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+  const words = name.match(/[\p{L}\p{N}]+/gu) || [];
+  l.textContent = words.length>1 ? words.slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase() : (name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+  if (l.textContent.length>1) l.classList.add('pair');
   l.style.setProperty('--h', hueOf(hostOf(t.url) || name));
   return l;
 }
 // A file on this computer has no logo to fetch: it is a page, a PDF, a picture or a sound.
-const DOC_KINDS = [[/\.pdf$/i, 'PDF', '#C0392B'], [/\.(png|jpe?g|gif|webp|svg|avif|heic)$/i, 'IMG', '#2E7D4F'], [/\.(mp3|wav|m4a|aac|flac|ogg|aiff?)$/i, '♪', '#1F6F8B'], [/\.(mp4|mov|m4v|webm|mkv)$/i, '▶', '#C2410C'], [/\.(txt|md|csv|json|log)$/i, 'TXT', '#5A646F']];
+const DOC_KINDS = [[/\.html?$/i, 'WEB', '#176D78'], [/\.docx?$/i,'DOC','#305795'], [/\.xlsx?$/i,'XLS','#18704B'], [/\.pdf$/i, 'PDF', '#C0392B'], [/\.(png|jpe?g|gif|webp|svg|avif|heic)$/i, 'IMG', '#2E7D4F'], [/\.(mp3|wav|m4a|aac|flac|ogg|aiff?)$/i, '♪', '#1F6F8B'], [/\.(mp4|mov|m4v|webm|mkv)$/i, '▶', '#C2410C'], [/\.(txt|md|csv|json|log)$/i, 'TXT', '#5A646F']];
 function docTile(t) {
   let file = ''; try { file = decodeURIComponent(new URL(t.url).pathname); } catch {}
   const k = DOC_KINDS.find(([re]) => re.test(file));
@@ -193,11 +192,11 @@ function favEl(t) {
   // small dot in the corner, not a ring around the icon: a ring on every row
   // turned the whole sidebar orange and hid the logos it was meant to mark.
   const letter = () => f.prepend(letterTile(t));
-  // A tab that has not woken up yet has no icon from its page, so Cue's own pages draw theirs
-  // and a site is tried at the usual address, then through Google's icon service.
+  // Internal pages and files use local symbols. No third-party favicon lookup.
   const page = /^cue:\/\/(\w+)/.exec(t.url || '');
   const srcs = iconSources(t);
-  if (page && ICONS[page[1]]) f.innerHTML = ICONS[page[1]];
+  if (!t.url) f.innerHTML = ICON('<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2q-5 6 0 12M8 2q5 6 0 12"/>');
+  else if (page && ICONS[page[1]]) f.innerHTML = ICONS[page[1]];
   else if (isFile(t)) f.append(docTile(t));
   else if (srcs.length) f.append(iconImg(srcs, letter));
   else letter();
@@ -551,6 +550,7 @@ function renderSpaces() {
   if (S.settings.simpleTabs) {
     const toggle = el('button', 'space-more', 'Spaces ▾');
     toggle.type = 'button';
+    tip(toggle,'Switch Space', 'Choose a different set of tabs');
     rest.hidden = !showSpaces;
     toggle.setAttribute('aria-expanded', String(showSpaces));
     toggle.onclick = () => { showSpaces = !showSpaces; renderSpaces(); };
@@ -942,6 +942,10 @@ function simpleList(box, splitIds, aiTabs) {
     const sec = el('section', 'group simple-list');
     const head = el(fold ? 'button' : 'div', 'ghead', (fold ? (shown ? '▾ ' : '▸ ') : '') + esc(label) + '<span class="n">' + rows.length + '</span>');
     if (fold) {
+      [head.dataset.label,head.dataset.symbol] = ({
+        'Recent files':['Files','▤'], 'Earlier tabs':['Earlier','◷'], 'Other copies':['Copies','▣']
+      })[label];
+      tip(head, label + ' · ' + rows.length, shown ? 'Fold this list' : 'Show these tabs');
       head.type = 'button'; head.setAttribute('aria-expanded', String(shown));
       head.onclick = () => {
         if (shown) expandedLists.delete(key); else expandedLists.add(key);
@@ -1164,6 +1168,7 @@ function logoClick(e, t, activateTab) {
 }
 function mediaControl(t, pin = false) {
   const button = el('button', pin ? 'pin-transport' : 'media', t.playing ? '❚❚' : '▶');
+  if (t.playing || t.audible) button.classList.add('playing');
   const label = `${t.playing ? 'Pause' : 'Play'} ${shortName(t)}`;
   button.setAttribute('aria-label', label);
   tip(button, label);
@@ -1668,6 +1673,7 @@ function renderAI() {
     S.aiPaused ? 'Nothing was taken away. Resume and they carry on in the same tabs.'
       : 'They stop at once and the tabs stay yours. Nothing has to be set up again when you resume.');
   p.onclick = () => send('setting', { key: 'aiPaused', value: !S.aiPaused });
+  b.dataset.short = 'AI'; p.dataset.short = S.aiPaused ? '▶' : 'Ⅱ';
   box.append(b, p);
   // Nothing about agents shows until AI tools are switched on in Settings (the port is listening).
   box.hidden = !S.agent.listening || (!n && !S.aiPaused);
@@ -1847,7 +1853,7 @@ let sugItems = []; let sugSel = 0;
 const openUrl = (url) => () => send('navigate', { text: url, newTab: true });
 function libraryHits(r) {
   return [
-    ...(r.archived || []).map(x => ({ k: 'Archived', v: x.title || x.url, run: () => send('restore-archive', { id: x.id }) })),
+    ...(r.archived || []).map(x => ({ k: 'Archived', v: x.title || x.url, sourceUrl:x.url, run: () => send('restore-archive', { id: x.id }) })),
     ...r.bookmarks.map((x) => ({ k: 'Bookmark', v: x.title || x.url, url: x.url, run: openUrl(x.url) })),
     ...r.history.map((x) => ({ k: 'History', v: x.title || x.url, url: x.url, run: openUrl(x.url) })),
     ...r.boards.map((x) => ({ k: 'Board', v: x.title || x.url, run: openUrl(x.url) })),
@@ -1856,24 +1862,80 @@ function libraryHits(r) {
   ];
 }
 
+// No network lookup while typing. Common names should work in a fresh account too.
+// Only exact aliases auto-open. Arbitrary prefixes must never turn into lookalike domains.
+const webShortcuts = new Map(Object.entries({
+  apple:'apple.com', google:'google.com', gmail:'mail.google.com', youtube:'youtube.com',
+  instagram:'instagram.com', whatsapp:'web.whatsapp.com', facebook:'facebook.com',
+  github:'github.com', chatgpt:'chatgpt.com', claude:'claude.ai', icloud:'icloud.com',
+  spotify:'spotify.com', microsoft:'microsoft.com', netflix:'netflix.com'
+}));
+let suggestionGeneration = 0;
+function addressSuggestions(q, library = []) {
+  const term = q.toLowerCase();
+  const matching = (name, url) => {
+    // A local path can contain com~apple~CloudDocs even for an unrelated document.
+    let address = url || '';
+    if (/^file:/i.test(address)) {
+      address = address.split(/[?#]/)[0].split('/').pop();
+      try { address = decodeURIComponent(address); } catch {}
+      name = String(name || '').split(/[\\/]/).pop();
+    }
+    return (name + ' ' + address).toLowerCase().includes(term);
+  };
+  const rows = S.tabs.filter(t => !t.away && !t.private && t.identity === S.folder && t.space === S.space &&
+    t.id !== S.activeId && matching(t.name || t.title, t.url))
+    .sort((a,b) => b.lastActive-a.lastActive)
+    .map(t => ({ k:'Switch to', v:t.name || t.title || hostOf(t.url), url:t.url, run:()=>send('activate',{id:t.id}) }));
+  const hits = [...rows, ...library.filter(x => !/^file:/i.test(x.url || x.sourceUrl) || matching(x.v,x.url || x.sourceUrl))];
+  const direct = /^(?:[a-z][\w+.-]*:\/\/|(?:about|file|data|mailto):|localhost(?:[:/?#]|$))/i.test(q) ||
+    /^[^\s/?#]+\.(?:[a-z]{2,}|\d+)(?::\d+)?(?:[/?#]\S*)?$/i.test(q);
+  const alias = webShortcuts.get(term);
+  const open = (v, text, k='Open') => ({ k, v, text, run:()=>send('navigate',{text}) });
+  const search = { k:'Search', v:q, run:()=>send('navigate',{text:q,engine:'google'}) };
+  const out = [direct ? open(q,q,'Go') : alias ? open(alias,'https://'+alias+'/') : open(q,q,'Search')];
+  if (alias || direct) out.push(search);
+  const seen = new Set();
+  const key = url => { try { return new URL(url).href; } catch { return url; } };
+  if (alias || direct) seen.add(key(alias ? 'https://'+alias : (/^[a-z][\w+.-]*:/i.test(q) ? q : 'https://'+q)));
+  if (!direct && !alias && /^[a-z0-9-]{2,}$/i.test(q)) {
+    const shortcuts = [...webShortcuts].filter(([n])=>n.startsWith(term)).map(([,host])=>'https://'+host);
+    const urls = hits.map(x=>x.url).filter(url=>/^https:\/\//.test(url) && hostOf(url).startsWith(term));
+    for (const url of [...urls,...shortcuts]) {
+      const u = new URL(url);
+      if (u.username || u.password || seen.has(u.origin+'/')) continue;
+      seen.add(u.origin+'/');
+      out.push(open(u.host,u.origin+'/'));
+      if (out.length === 3) break;
+    }
+  }
+  for (const row of hits) {
+    if (row.url && seen.has(key(row.url))) continue;
+    if (row.url) seen.add(key(row.url));
+    out.push(row);
+    if (out.length >= 7) break;
+  }
+  // Keep keyboard access to every search engine, including in small windows.
+  if (!direct) for (const e of Object.keys(ENGINE_NAMES).slice(1)) out.push({k:ENGINE_NAMES[e],v:q,run:()=>send('navigate',{text:q,engine:e})});
+  return out;
+}
+
 async function showSuggest() {
-  const q = $('#omnibox').value.trim();
-  const box = $('#suggest');
+  const q = omni.value.trim();
+  const generation = ++suggestionGeneration;
   if (!q) { hideSuggest(); return; }
-  const ql = q.toLowerCase();
-  const tabHits = S.tabs.filter((t) => !t.away && (t.title + ' ' + t.url).toLowerCase().includes(ql) && t.id !== S.activeId).slice(0, 5)
-    .map((t) => ({ k: 'Switch to', v: t.name || t.title, run: () => send('activate', { id: t.id }) }));
-  const engines = Object.keys(ENGINE_NAMES).map((e) => ({ k: ENGINE_NAMES[e], v: q, run: () => send('navigate', { text: q, engine: e }) }));
-  const lib = libraryHits(await window.cue.invoke('suggest', { q }));
-  if ($('#omnibox').value.trim() !== q) return;
-  // One box for addresses and searches. A site he has been to whose address starts with what he
-  // typed ("name" -> name.com) comes first, so Enter opens it; otherwise Enter goes to the address
-  // or searches Google, as before.
-  const site = !/\s/.test(q) && lib.find((x) => x.url && hostOf(x.url).startsWith(ql.replace(/^https?:\/\//, '').replace(/^www\./, '')));
-  const go = site
-    ? { k: 'Open', v: hostOf(site.url), run: () => send('navigate', { text: 'https://' + hostOf(site.url) }) }
-    : { k: /\s/.test(q) || !/\./.test(q) ? 'Search' : 'Go', v: q, run: () => send('navigate', { text: q }) };
-  sugItems = [go, ...(site ? [{ k: 'Search', v: q, run: () => send('navigate', { text: q, engine: 'google' }) }] : []), ...tabHits, ...lib.slice(0, 8), ...engines.slice(1)];
+  const folder = S.folder, space = S.space;
+  // Replace the previous selection immediately. A fast Enter must use this keystroke.
+  drawSuggestions(addressSuggestions(q));
+  const lib = await window.cue.invoke('suggest', { q });
+  if (generation !== suggestionGeneration || omni.value.trim() !== q || S.folder !== folder ||
+      S.space !== space || document.activeElement !== omni || sugSel !== 0) return;
+  drawSuggestions(addressSuggestions(q,libraryHits(lib)));
+}
+function drawSuggestions(items) {
+  const box = $('#suggest');
+  sugItems = items;
+  box.scrollTop = 0;
   sugSel = 0;
   box.innerHTML = '';
   sugItems.forEach((it, i) => {
@@ -1885,11 +1947,12 @@ async function showSuggest() {
   Object.assign(box.style, { left: `${r.left}px`, top: `${r.bottom + 6}px`, width: `${r.width}px` });
   if (box.hidden) { box.hidden = false; overlay(true); }
 }
-function hideSuggest() { const box = $('#suggest'); if (!box.hidden) { box.hidden = true; overlay(false); } }
+function hideSuggest() { suggestionGeneration++; sugItems = []; const box = $('#suggest'); if (!box.hidden) { box.hidden = true; overlay(false); } }
 function moveSel(d) {
   if ($('#suggest').hidden) return;
   sugSel = (sugSel + d + sugItems.length) % sugItems.length;
   [...$('#suggest').children].forEach((c, i) => c.classList.toggle('sel', i === sugSel));
+  $('#suggest').children[sugSel]?.scrollIntoView({block:'nearest'});
 }
 function endEdit() { editingOmni = false; hideSuggest(); $('#engines').hidden = true; $('#omnibox').blur(); render(); }
 
@@ -1908,12 +1971,15 @@ omni.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSel(1); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); moveSel(-1); }
   else if (e.key === 'Escape') { endEdit(); }
-  else if (e.key === 'Enter') {
+  else if (e.key === 'Enter' && !e.isComposing) {
     e.preventDefault();
     const q = omni.value.trim();
-    if (!$('#suggest').hidden && sugItems[sugSel]) sugItems[sugSel].run();
+    const newTab = IS_MAC ? e.metaKey : (e.altKey || e.ctrlKey);
+    const row = !$('#suggest').hidden && sugItems[sugSel];
+    if (newTab && row?.text) send('navigate', {text:row.text, newTab:true});
+    else if (row) row.run();
     // A new tab: Cmd+Enter on a Mac, Alt+Enter or Ctrl+Enter elsewhere (as in Chrome and Edge).
-    else if (q) send('navigate', { text: q, newTab: IS_MAC ? e.metaKey : (e.altKey || e.ctrlKey) });
+    else if (q) send('navigate', { text: q, newTab });
     endEdit();
   }
 });
@@ -2061,7 +2127,7 @@ async function openImport(initial = '') {
         line(r.duplicates+' duplicates ignored · '+r.skipped+' unsupported or excluded · '+r.conflicts.length+' password conflicts')];
       if(r.conflicts.length) {
         const details=el('details');
-        details.append(el('summary','','Review conflicts · keep existing passwords'));
+        details.append(el('summary','','Review conflicts · nothing overwritten'));
         for(const c of r.conflicts) details.append(line(c.site+' · '+(c.username||'No username')));
         items.push(details,line('Conflicting logins are skipped. To change a password later, use Settings → Passwords.'));
       }
@@ -2088,9 +2154,9 @@ async function openImport(initial = '') {
     function choose(kind){
       if(kind==='csv') return show('Apple Passwords or Google Password Manager',[
         line('On Mac, use Passwords → File → Export All Passwords to File. In Chrome, export from Google Password Manager → Settings.'),
-        line('Choose the CSV locally. Anyone with the file can read it. Keep it outside cloud storage and delete it after checking the import.'),
+        line('Select both CSV files together to compare them before importing. Conflicting passwords stay out. Keep exports off cloud storage and delete them after checking the import.'),
         line('Only website, username and password are copied. Passkeys, notes and verification codes stay with their provider.')
-      ],[btn('Back',start),btn('Choose password CSV…',()=>preview({kind}))]);
+      ],[btn('Back',start),btn('Choose password CSV files…',()=>preview({kind}))]);
       const what={};
       const items=[];
       const option=(key,label,on)=>{

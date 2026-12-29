@@ -111,7 +111,29 @@ module.exports = async c => {
     assert.equal(c.vault.list(other).length,0);
     assert.equal((await cmd('undo',preview)).removed,1);
     assert.equal(c.vault.list(who).length,0);
+    const apple=path.join(c.app.getPath('userData'),'apple-test.csv');
+    fs.writeFileSync(apple,'Title,URL,Username,Password,Notes,OTPAuth\nA,https://a.test,u,fictional,,\nB,https://b.test,u,one,,\n');
+    fs.writeFileSync(file,'name,url,username,password\nA,https://a.test/signin,u,fictional\nB,https://b.test/login,u,two\nC,https://c.test,u,three\n');
+    dialog.showOpenDialog=async(_w,opts)=>{
+      assert(opts.properties.includes('multiSelections'));return {canceled:false,filePaths:[apple,file]};
+    };
+    const combined=await cmd('preview',{kind:'csv'});
+    assert.equal(combined.passwords,2);assert.equal(combined.duplicates,1);assert.equal(combined.conflicts.length,1);
+    assert(!JSON.stringify(combined).includes('fictional'));
+    assert.equal((await cmd('apply',combined)).passwords,2);
+    assert.equal(c.vault.list(who).length,2);
+    const repeated=await cmd('preview',{kind:'csv'});
+    assert.equal(repeated.passwords,0);
+    assert.equal((await cmd('undo',combined)).removed,2);
     dialog.showOpenDialog=original;
+    const badDir=fs.mkdtempSync(path.join(c.app.getPath('userData'),'invalid-'));
+    const badPath=path.join(badDir,'passwords.json');
+    fs.writeFileSync(badPath,'{');
+    const locked=new c.vault.constructor(badDir);
+    assert(!locked.available()); assert.throws(()=>locked.write());
+    assert.equal(fs.readFileSync(badPath,'utf8'),'{');
+    console.log('PASS combined exports, repeat, conflict, undo and unreadable vault');
+
     const projected=move.preview(c.lib,c.vault,who,{
       tabs:[{url:'https://demo.test/one'},{url:'https://demo.test/one'}],
       bookmarks:move.htmlBookmarks('<A HREF="https://demo.test/two">Two</A><a href="javascript:void(0)">Unsafe</a>'),
@@ -123,6 +145,26 @@ module.exports = async c => {
     assert.equal(move.undo(c.lib,c.vault,who,projected.id),2);
     assert.equal(c.lib.in(who).history('demo.test').length,1);
     console.log('PASS Apple and Chrome CSV preview, conflicts, account scope, bookmark collection and undo');
+    await ui("omni.focus();omni.value='apple';omni.dispatchEvent(new Event('input'));true");
+    await wait(300);
+    assert.equal(await ui("document.querySelector('#suggest .sel .v')?.textContent"),'apple.com');
+    assert.equal(await ui("addressSuggestions('apple.com/account?x=Y')[0].text"),'apple.com/account?x=Y');
+    assert.equal(await ui("addressSuggestions('apple pie')[0].k"),'Search');
+    assert.equal(await ui("addressSuggestions('apple',[{v:'Lesson',url:'file:///Library/com~apple~CloudDocs/lesson.html'}]).some(r=>r.v==='Lesson')"),false);
+    assert.equal(await ui("addressSuggestions('apple.com',[{v:'Other',url:'https://apple.com.evil.test/'}])[0].text"),'apple.com');
+    await ui("omni.value='apple.com';omni.dispatchEvent(new Event('input'));endEdit();true");await wait(100);
+    assert(await ui("document.querySelector('#suggest').hidden"));
+    await ui("S.aiCount=6;S.agent.listening=true;renderAI(); S.spaces=['Teach','Create','Build','Finance']; S.spaces[0]=S.space; renderSpaces();true");
+    await ui("['youtube.png','gmail.png','instagram.png','claude.png','chatgpt.png'].forEach((siteLogo,i)=>S.tabs.push({...S.tabs[0],id:1000+i,url:'https://test-'+i+'.invalid/',title:siteLogo,name:null,space:S.space,identity:S.folder,pinned:true,temp:false,siteLogo,iconKey:null,mediaCapable:true,muted:i===1}));renderPins();true");
+    for (const width of [64,114,248]) {
+      await ui('applySide('+width+');true'); await wait(150);
+      if (width===114 && process.env.CUE_OUT) {
+        const img=await c.ui().webContents.capturePage({x:0,y:0,width,height:Math.min(900,c.win().getContentSize()[1])});
+        fs.writeFileSync(path.join(process.env.CUE_OUT,'rail.png'),img.toPNG());
+      }
+      assert(await ui("document.querySelector('#side').scrollWidth<=document.querySelector('#side').clientWidth+1"),'rail overflow '+width);
+    }
+    console.log('PASS Apple shortcut, file path noise, query, dismissal and rail widths');
     await ui('openImport("csv");true');await wait(350);
     assert(await ui("document.querySelector('.movein').textContent.includes('Apple Passwords')"));
     if(process.env.CUE_OUT) await require('./shoot')(c.win(),path.join(process.env.CUE_OUT,'move.png'));

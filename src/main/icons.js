@@ -95,7 +95,7 @@ class Icons {
   // site. Never a third party. Answers with the key it is kept under, or null.
   async find(folder, ses, pageUrl, named = []) {
     const origin = originOf(pageUrl);
-    const usual = origin ? [`${origin}/favicon.ico`, `${origin}/apple-touch-icon.png`, `${origin}/favicon.png`] : [];
+    const usual = origin ? [`${origin}/apple-touch-icon.png`, `${origin}/favicon.png`, `${origin}/favicon.ico`] : [];
     for (const url of [...new Set([...named, ...usual].filter(Boolean))]) {
       const inline = /^data:/i.test(url);
       const key = this.key(folder, inline ? `data:${origin || pageUrl}` : url);

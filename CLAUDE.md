@@ -285,7 +285,7 @@ and Cue says on screen when an agent reaches into a tab he did not hand it.
    labs.nathanielschool.com reads Cue's version from, so without the tag the Labs page keeps
    showing the old release however the registry reads.
 6. The two Mac feeds use the existing release signing key in Actions. Build and notarize both
-   architectures separately, plus one loopback-only predecessor each with CUE_UPGRADE_FIXTURE=0.8.0.
+   architectures separately, plus one loopback-only predecessor each with CUE_UPGRADE_FIXTURE=0.9.0.
    Stage Cue.dmg, Cue-Intel.dmg, Cue-Baseline.dmg and Cue-Intel-Baseline.dmg in the unpublished
    cue-intel-acceptance-v<version> draft with the exact notes as its body. Dispatch build.yml with
    verify_intel=true. The two Mac runners must each finish a native upgrade and attach their signed

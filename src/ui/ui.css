@@ -1000,3 +1000,59 @@ body.rail .aisec .aiclear { display: none; }
 .movein .btn:hover { background:var(--hover); }
 .movein .foot .btn:nth-last-child(2) { background:var(--tone); color:var(--side); font-weight:600; }
 .movein .impcard p { margin:0; }
+
+/* A narrow rail has room for two equal columns, or one at its smallest width.
+   Let the rail itself scroll on short displays so footer actions stay reachable. */
+body.rail #side { container-type:inline-size; gap:8px; padding-inline:6px; overflow-y:auto; scrollbar-width:none; }
+body.rail .side-top { height:58px; width:100%; }
+body.rail .folders, body.rail .airow, body.rail .spaces, body.rail .folders .fbottom,
+body.rail .side-tools, body.rail .spacerow { width:100%; flex-flow:row wrap; justify-content:center; gap:5px; }
+body.rail .folders { align-items:flex-start; }
+body.rail .folder { width:auto; max-width:100%; flex:0 0 auto; }
+body.rail .folder .fface { padding:4px; }
+body.rail .folders .addperson { width:28px; padding:0; justify-content:center; }
+body.rail .folders .addperson:has(.newperson) { width:100%; }
+body.rail .folders .newperson { min-width:0; }
+body.rail .airow button { margin:0; padding:4px; height:26px; border-radius:8px; gap:3px; justify-content:center; }
+body.rail .aifilter .nm { display:none; }
+body.rail .aipause { font-size:0; gap:0; width:26px; }
+body.rail .airow button::before { content:attr(data-short); font:650 11px system-ui; }
+body.rail .spaces { margin:0; }
+body.rail .spaces .space-more { font-size:0; width:26px; text-indent:0; letter-spacing:0; line-height:22px; }
+body.rail .spaces .space-more::before { content:'•••'; font:600 11px/22px system-ui; }
+body.rail .pins, body.rail.one-sidebar .simple-list .tablist, body.rail.one-sidebar .aisec .tablist {
+  display:grid; grid-template-columns:repeat(auto-fit,38px); gap:6px; width:100%; justify-content:center;
+}
+body.rail .pins { padding-block:7px; border-block:1px solid var(--line); max-height:34vh; overflow-y:auto; scrollbar-width:none; }
+body.rail .pins:empty { display:none; }
+body.rail .pin, body.rail .tab { width:38px; height:38px; border-radius:11px; }
+body.rail .fav, body.rail .tab .fav img, body.rail .pin img { width:24px; height:24px; }
+body.rail .pin.ismuted img, body.rail .tab.sleeping .fav { opacity:1; }
+body.rail .pin .pinmute.favsound.off { width:14px; height:14px; bottom:-2px; right:-2px; }
+body.rail .pin:not(:hover,:focus-within) .pin-transport:not(.playing) { opacity:0; pointer-events:none; }
+body.rail .groups { flex:1 0 88px; }
+body.rail.one-sidebar .simple-list .tab { gap:0; }
+body.rail.one-sidebar .group { margin-bottom:5px; }
+body.rail.one-sidebar .simple-list div.ghead { display:none; }
+body.rail.one-sidebar .simple-list button.ghead, body.rail.one-sidebar .aisec .ghead {
+  display:flex; align-items:center; justify-content:center; gap:4px; border-radius:7px;
+  color:var(--muted); background:var(--raised); min-height:28px; padding:3px; font-size:0;
+}
+body.rail.one-sidebar .group .ghead[aria-expanded=true] { background:var(--hover); color:var(--tone); }
+body.rail.one-sidebar .group .ghead[aria-expanded]::after { display:none; }
+body.rail.one-sidebar .simple-list button.ghead::before, body.rail.one-sidebar .aisec .ghead::before { content:attr(data-label); font:600 11px system-ui; }
+body.rail.one-sidebar .aisec .ghead::before { content:'AI'; color:var(--agent); }
+body.rail.one-sidebar .group .ghead[aria-expanded] .n { display:inline; font-size:10px; }
+@container (max-width:76px) {
+  body.rail.one-sidebar .simple-list button.ghead::before { content:attr(data-symbol); font-size:14px; }
+}
+#suggest .sg:first-child.sel .k { color:var(--tone); }
+#suggest .sg:first-child .v { font-weight:600; }
+
+.fav .ltr.pair { font-size:9px; }
+.ts .fav .ltr.pair { font-size:8px; }
+body.rail .tab .fav .ltr { width:24px; height:24px; }
+body.rail .tab .fav .ltr.pair { font-size:10px; }
+body.rail .tab .doc { width:21px; height:24px; }
+body.rail .tab .doc.wide { font-size:8px; }
+img[src$="/github.svg"] { background:#fff; border-radius:50%; }

@@ -438,7 +438,7 @@ jobs:
       - name: Verify Apple notarization and perform the native in-app update
         env:
           CUE_EXPECT_ARCH: ${{ matrix.arch }}
-          CUE_UPGRADE_BASELINE_VERSION: '0.8.0'
+          CUE_UPGRADE_BASELINE_VERSION: '0.9.0'
           CUE_UPDATE_BASELINE: mac/${{ matrix.dmg }}-Baseline.dmg
           CUE_UPDATE_CANDIDATE: mac/${{ matrix.dmg }}.dmg
         run: |

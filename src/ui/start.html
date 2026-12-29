@@ -21,6 +21,7 @@ input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; c
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
 .tiles a { display: grid; grid-template-columns: 28px 1fr; grid-template-rows: auto auto; column-gap: 10px; row-gap: 2px; align-items: center; padding: 12px; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; }
     .tiles img { grid-row: 1 / span 2; width: 28px; height: 28px; object-fit: contain; border-radius: 6px; }
+    .tiles img[src$="/github.svg"] { background:#fff; border-radius:50%; }
     .tiles a.nologo { grid-template-columns: 1fr; }
 .tiles a:hover { border-color: var(--muted); }
 .tiles b { font-size: 14px; align-self: end; }

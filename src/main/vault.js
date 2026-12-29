@@ -44,10 +44,20 @@ class Vault {
     this.file = path.join(dir, 'passwords.json');
     this.items = [];
     this.never = [];
-    try { const j = JSON.parse(fs.readFileSync(this.file, 'utf8')); this.items = j.items || []; this.never = j.never || []; } catch {}
+    this.saved = null;
+    try {
+      const raw = fs.readFileSync(this.file, 'utf8');
+      const j = JSON.parse(raw);
+      if (!Array.isArray(j.items) || (j.never !== undefined && !Array.isArray(j.never))) throw Error();
+      this.items = j.items; this.never = j.never || [];
+      this.saved = raw; // encrypted representation only
+    } catch (error) {
+      // An unreadable file isn't an empty vault. Never replace it with a new import.
+      this.unreadable = error.code !== 'ENOENT';
+    }
   }
 
-  available() { return safeStorage.isEncryptionAvailable(); }
+  available() { return !this.unreadable && safeStorage.isEncryptionAvailable(); }
 
   storageBackend() {
     try { return typeof safeStorage.getSelectedStorageBackend === 'function' ? safeStorage.getSelectedStorageBackend() : 'unknown'; } catch { return 'unknown'; }
@@ -59,9 +69,18 @@ class Vault {
   static sameSite(a, b) { return sameSite(a, b); }
 
   write() {
-    const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ items: this.items, never: this.never }), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    if (this.unreadable) throw Error('Password storage unavailable');
+    let previous = null;
+    try { previous = fs.readFileSync(this.file, 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (previous !== this.saved) throw Error('Password storage changed. Reopen Cue before saving.');
+    const raw = JSON.stringify({ items: this.items, never: this.never });
+    const tmp = this.file + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(tmp, raw, { mode: 0o600, flag: 'wx', flush: true });
+      fs.renameSync(tmp, this.file);
+      this.saved = raw;
+    } finally { try { fs.unlinkSync(tmp); } catch {} }
   }
 
   // Exact-origin matches first, then same-site HTTPS subdomain matches (e.g. accounts.example.com <-> example.com).
