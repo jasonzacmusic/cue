@@ -756,6 +756,11 @@ code.addr { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; backgroun
 .sroom { border: 0; background: none; padding: 2px 0 4px; font: 600 14px/1.2 -apple-system, system-ui, sans-serif; color: var(--ink); cursor: pointer; }
 .sroom span { color: var(--muted); }
 .sroom:hover { color: var(--accent); }
+/* Keep navigation still on short laptop displays. Only the selected pane scrolls. */
+@media (min-width: 861px) and (max-height: 760px) {
+  .sheet.settings .snav button { padding-block: 4px; }
+  .sheet.settings { height: min(760px, 95vh); }
+}
 /* Cue's window is never narrower than 760px, so a "small window" starts here. */
 @media (max-width: 860px) {
   .sheet.settings { padding: 14px 14px 12px; }

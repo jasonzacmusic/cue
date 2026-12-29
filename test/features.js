@@ -437,8 +437,10 @@ module.exports = async function run(c) {
   await awc.executeJavaScript('document.getElementById("a").play().then(()=>1)', true);
   await sleep(500);
   c.sendEvent('rec-start');
-  await until(() => lastState && lastState.recording); await sleep(3000);
-  check('record: recording started', !!(lastState && lastState.recording), { toasts: events.filter((e) => e[0] === 'toast').map((e) => e[1]).slice(-2) });
+  // The main process reserves the tab before Chromium supplies the first frame.
+  const recording = await until(() => ui("typeof rec !== 'undefined' && rec?.recorder?.state === 'recording'"),15000);
+  await sleep(3000);
+  check('record: recording started', !!(recording && lastState && lastState.recording), { status:await ui(`document.querySelector('#toast')?.textContent`), toasts: events.filter((e) => e[0] === 'toast').map((e) => e[1]).slice(-2) });
   c.sendEvent('rec-stop');
   const recFile = await until(() => fs.readdirSync(dir).find((f) => /\.(mp4|webm)$/.test(f)), 30000);
   // When this fails, say what the app actually reported rather than just "null".
@@ -500,6 +502,10 @@ module.exports = async function run(c) {
   }
 
   // ---- the same tools on a real YouTube lesson
+  // Hosted runners may be stopped by the YouTube sign-in challenge. Keep the live test
+  // on the Mac and exercise the recorded local video on every runner.
+  if (process.env.CUE_LOCAL_FIXTURES) console.log('[cue-feature] SKIP live YouTube on hosted runners');
+  else {
   const href = 'https://www.youtube.com/watch?v=rWGvrodpcBc';
   const ch = c.openTab({ url: href, identity: 'personal' }); await sleep(9000);
   if (href) {
@@ -533,6 +539,7 @@ module.exports = async function run(c) {
     check('YouTube: grabs a frame', !!ytFrame);
   }
   c.closeTab(ch.id);
+  }
 
   // ---- downloads
   const dl = c.openTab({ url: `${base}/note?dl`, identity: 'personal' }); await loaded(dl);
@@ -590,6 +597,8 @@ module.exports = async function run(c) {
   // ---- image search from a file
   const img2 = await c.captureTab(im).catch(() => null);
   c.closeTab(im.id);
+  if (process.env.CUE_LOCAL_FIXTURES) console.log('[cue-feature] SKIP external Lens upload on hosted runners');
+  else {
   const { nativeImage } = require('electron');
   const pngBytes = (img2 || nativeImage.createFromBuffer(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))).resize({ width: 200 }).toPNG();
   await c.lensFile({ name: 'test.png', type: 'image/png', bytes: pngBytes });
@@ -597,6 +606,7 @@ module.exports = async function run(c) {
   await until(() => /google\.com\/(search|sorry)|lens\.google/.test(lensTab.view.webContents.getURL()) && !lensTab.view.webContents.isLoading(), 12000);
   check('image search: sends the picture to Google Lens', /google\.com/.test(lensTab.view.webContents.getURL()), lensTab.view.webContents.getURL().slice(0, 90));
   c.closeTab(lensTab.id);
+  }
 
   // ---- find anything (Cmd+K), kits
   c.sendEvent('palette-open');

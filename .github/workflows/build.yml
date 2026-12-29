@@ -516,7 +516,11 @@ jobs:
           case "$SUITE" in
             tabs) suites='smart-tabs music-workspace top-strip' ;;
             settings) suites='first-run settings-tabs' ;;
-            features) suites='features' ;;
+            features)
+              suites='features'
+              export CUE_LOCAL_FIXTURES=1
+              command -v ffprobe || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+              ;;
           esac
           for suite in $suites; do
             echo "Testing $suite"

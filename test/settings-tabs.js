@@ -202,6 +202,14 @@ module.exports = async function run(c) {
   await search('');
   check('search: emptying the box goes back to the room', await js(`!!document.querySelector('.snav button.on') && !document.querySelector('.sresult')`));
 
+  await size(1100, 680);
+  const compactNav = await js(`(() => {
+    const nav = document.querySelector('.sheet.settings .snav');
+    return {height:innerHeight, full:nav.scrollHeight, shown:nav.clientHeight};
+  })()`);
+  check('settings: room list stays still at laptop height', compactNav.height <= 680 && compactNav.full <= compactNav.shown, compactNav);
+  await size(1280, 900);
+
   // ---- actions answer inside Settings
   await js(`closeModal(); openSettings('tabs')`); await sleep(300);
   await js(`[...document.querySelectorAll('.spane .btn')].find((b) => /Merge duplicate/.test(b.textContent)).click()`); await sleep(500);

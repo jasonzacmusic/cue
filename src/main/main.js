@@ -6507,7 +6507,8 @@ function onScreen(saved) {
 function createMain() {
   const b = onScreen(store.data.bounds);
   mainWin = new BaseWindow({
-    ...b, minWidth: 760, minHeight: 480, title: 'Cue', backgroundColor: '#E3E6E9',
+    ...b, enableLargerThanScreen: process.env.CUE_TEST === 'settings-tabs',
+    minWidth: 760, minHeight: 480, title: 'Cue', backgroundColor: '#E3E6E9',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', trafficLightPosition: lightsAt(),
   });
   zoomControls = createZoomControls(mainWin, () => byId(activeId), zoomTab);
