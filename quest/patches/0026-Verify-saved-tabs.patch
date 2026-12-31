@@ -1,0 +1,31 @@
+From 9b1bf94c1e450e1c83fd2abd09073e4ee44ad143 Mon Sep 17 00:00:00 2001
+From: cue <cue@localhost>
+Date: Thu, 31 Dec 2026 21:26:40 +0530
+Subject: [PATCH] Check saved tabs from older Cue versions under the new
+ recovery rule
+
+---
+ .../com/igalia/wolvic/browser/engine/SessionStateTest.java | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java b/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java
+index 9c6a9a5..d34d5d9 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/engine/SessionStateTest.java
+@@ -143,8 +143,11 @@ public class SessionStateTest {
+         assertEquals("https://nathanielschool.com", state.mUri);
+         assertFalse(state.mCueJustForNow);
+         assertFalse("no text field is open after a restart", state.mIsInputActive);
+-        assertEquals(CueTabRules.Verdict.LEAVE, CueTabRules.judge(state.mCueJustForNow, false, false, false,
+-                state.mLastUse, 1798000000000L));
++        assertEquals(1, state.mLastUse);
++        assertTrue(CueTabRules.restore(true, state.cueIsVanish()));
++        state.mCueJustForNow = true;
++        assertTrue("age cannot expire an open tab", CueTabRules.restore(true, state.cueIsVanish()));
++        assertFalse(CueTabRules.restore(true, true));
+     }
+ 
+     @Test
+-- 
+2.98.0
+

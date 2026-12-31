@@ -218,6 +218,181 @@
     return wrap;
   }
 
+  // The site keeps its own video, captions, controls, login and immersive button.
+  // No document, cookie, title or URL leaves the tab to enable this mode.
+  const encrypted = new WeakSet();
+  const protectedVideo = video => video && (video.mediaKeys || encrypted.has(video));
+  document.addEventListener('encrypted', event => {
+    if (event.target instanceof HTMLVideoElement) encrypted.add(event.target);
+  }, true);
+  let siteMode = null;
+
+  function visiblePlayer(preferred) {
+    if (preferred?.isConnected && visibleArea(preferred)) return preferred;
+    let best = null, size = 0;
+    for (const el of document.querySelectorAll('video,iframe,canvas')) {
+      const score = visibleArea(el) * (el.tagName === 'VIDEO' ? (el.paused ? 2 : 4) : 1);
+      if (score > size) { size = score; best = el; }
+    }
+    return best;
+  }
+
+  function visibleArea(el) {
+    const r = el.getBoundingClientRect();
+    const width = Math.min(innerWidth, r.right) - Math.max(0, r.left);
+    const height = Math.min(innerHeight, r.bottom) - Math.max(0, r.top);
+    return width >= 240 && height >= 135 ? width * height : 0;
+  }
+
+  function openSite(preferred, message = '') {
+    if (stage || siteMode) return;
+    clearTimeout(hideTimer);
+    if (pill) { pill.style.opacity = '0'; pill.style.pointerEvents = 'none'; }
+    const host = document.createElement('div');
+    const root = host.attachShadow({mode:'closed'});
+    const style = document.createElement('style');
+    style.textContent = `
+      :host{all:initial}
+      .back{position:fixed;pointer-events:none;z-index:2147483645;transition:box-shadow .18s}
+      section{position:fixed;top:12px;right:12px;z-index:2147483646;width:min(412px,94vw);
+        box-sizing:border-box;padding:16px;background:#101822f7;border:1px solid #465465;
+        box-shadow:0 8px 28px #0006;border-radius:20px;color:#f1f6ff;font:15px/1.45 system-ui,sans-serif}
+      header,nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+      b{font-size:17px;margin-right:auto}
+      output{display:block;margin:12px 0 4px;color:#8eead7;font-weight:650}
+      p{margin:0 0 14px;color:#c4d1e2;line-height:1.4}
+      button{all:unset;padding:10px 14px;cursor:pointer;background:#283849;
+        color:#eef6ff;border-radius:14px;font-weight:600}
+      button:hover,button:focus-visible{background:#38516c;outline:2px solid #a9e6fa}
+      button[aria-pressed=true]{background:#85e3d0;color:#11272b}
+      section.small{width:auto;padding:3px;opacity:.72}
+      .small :is(b,nav,output,p,.done){display:none}
+      section.small:hover{opacity:1}`;
+    const make = name => document.createElement(name);
+    const back = make('div'), panel = make('section'), head = make('header'), title = make('b');
+    const info = make('output'), hint = make('p'), nav = make('nav');
+    title.textContent = 'Cue  /  Enhanced';
+    back.className = 'back';
+    panel.setAttribute('aria-label','Enhanced viewing');
+    root.append(style,back,panel);
+    document.documentElement.appendChild(host);
+    let target = null, oldFilter = null, applied = '', mood = 0, color = 0;
+    let waiting = 0, entered = false, timer, stopped = false;
+    const moods = ['Site','Midnight','Amber','Black'];
+    const shades = ['transparent','#0b1938de','#321c13da','#000f'];
+    const profiles = ['Original','Cinema','Sport'];
+    const filters = ['', 'contrast(1.06) saturate(1.07)', 'contrast(1.09) saturate(1.12) brightness(1.04)'];
+    const action = (label, fn) => button(label, event => { if (event.isTrusted && !stopped) fn(event); });
+    const fold = action('Hide', () => {
+      fold.textContent = panel.classList.toggle('small') ? 'Enhanced' : 'Hide';
+    });
+    const done = action('Done', leave);
+    done.className = 'done';
+    const light = action('Room · Site', () => {
+      mood = (mood + 1) % moods.length;
+      light.textContent = 'Room · ' + moods[mood];
+      light.setAttribute('aria-pressed', String(!!mood));
+      refresh();
+    });
+    const picture = action('Picture · Original', () => {
+      undo();
+      color = (color + 1) % profiles.length;
+      picture.textContent = 'Picture · ' + profiles[color];
+      picture.setAttribute('aria-pressed', String(!!color));
+      refresh();
+    });
+    const full = action('Full site', async () => {
+      try {
+        if (entered && document.fullscreenElement === document.documentElement) return await document.exitFullscreen();
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen();
+          entered = true;
+          if (stopped && document.fullscreenElement === document.documentElement) await document.exitFullscreen();
+        }
+        syncFull();
+      } catch { hint.textContent = 'Use the full-screen control on the site.'; }
+    });
+    function syncFull() {
+      if (document.fullscreenElement !== document.documentElement) entered = false;
+      full.textContent = entered ? 'Window' : 'Full site';
+    }
+    function undo() {
+      if (target && oldFilter && target.style.getPropertyValue('filter') === applied) {
+        if (oldFilter[0]) target.style.setProperty('filter', ...oldFilter);
+        else target.style.removeProperty('filter');
+      }
+      applied = '';
+      oldFilter = null;
+    }
+    function refresh() {
+      if (!host.isConnected) return leave();
+      if (document.hidden) return;
+      const el = visiblePlayer(preferred);
+      if (target !== el) { undo(); target = el; waiting = 0; }
+      const movie = el instanceof HTMLVideoElement ? el : null;
+      const locked = !!protectedVideo(movie);
+      const rect = el?.getBoundingClientRect();
+      back.style.display = rect && mood ? 'block' : 'none';
+      if (rect && mood) Object.assign(back.style, {
+        left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px',
+        boxShadow:'0 0 0 200vmax '+shades[mood]
+      });
+      picture.hidden = !movie || locked;
+      picture.style.display = picture.hidden ? 'none' : '';
+      light.style.display = el ? '' : 'none';
+      if (locked) undo();
+      if (color && movie && !locked && !oldFilter) {
+        oldFilter = [el.style.getPropertyValue('filter'),el.style.getPropertyPriority('filter')];
+        const current = getComputedStyle(el).filter;
+        el.style.setProperty('filter', (current === 'none' ? '' : current + ' ') + filters[color], 'important');
+        applied = el.style.getPropertyValue('filter');
+      }
+      const stuck = movie && !movie.paused && !movie.ended && movie.readyState < 3;
+      if (!stuck) waiting = 0;
+      else if (!waiting) waiting = performance.now();
+      const state = !navigator.onLine ? 'Offline' : !movie ? (el ? 'Embedded player' : 'Full page') :
+        movie.error ? 'Playback error' : movie.ended ? 'Finished' : movie.paused ? 'Paused' :
+        stuck ? 'Buffering' : 'Playing';
+      const frames = movie?.getVideoPlaybackQuality?.();
+      info.textContent = [state,locked && 'Protected',movie?.videoWidth && movie.videoWidth+' × '+movie.videoHeight,
+        frames?.totalVideoFrames > 60 && Math.round(frames.droppedVideoFrames * 1000 / frames.totalVideoFrames)/10+'% dropped']
+        .filter(Boolean).join('  ·  ');
+      hint.textContent = !navigator.onLine ? 'Reconnect to resume streaming. Your page stays open.' :
+        movie?.error || (waiting && performance.now()-waiting > 4500) ?
+          'Use Auto or a lower quality in the site player. Check the site for a sign-in or playback message.' :
+        locked ? 'Protected playback stays on this site. Use its quality, subtitles and full-screen controls.' :
+        message || 'The site keeps its player and sign-in. Use its VR button for the site environment or Full site for Cue’s room.';
+    }
+    function keys(event) { if (event.isTrusted && event.key === 'Escape') leave(); }
+    function leave() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      removeEventListener('pagehide', leave);
+      document.removeEventListener('keydown', keys, true);
+      document.removeEventListener('fullscreenchange', syncFull);
+      if (entered && document.fullscreenElement === document.documentElement) document.exitFullscreen().catch(() => {});
+      undo(); host.remove(); siteMode = null;
+    }
+    head.append(title,fold,done);
+    nav.append(full,light,picture);
+    panel.append(head,info,hint,nav);
+    siteMode = {leave};
+    document.addEventListener('keydown',keys,true);
+    document.addEventListener('fullscreenchange',syncFull);
+    addEventListener('pagehide',leave,{once:true});
+    timer = setInterval(refresh, 450);
+    refresh();
+  }
+
+  // Reduce GPU memory and fill rate for oversized readable videos. This changes
+  // render size only. HLS/DASH bitrate selection happens in the native player.
+  function renderSize(width, height, maxTexture, economy) {
+    const pixels = economy ? 1920 * 1080 : 4096 * 2160;
+    const scale = Math.min(1, maxTexture / width, maxTexture / height, Math.sqrt(pixels / (width * height)));
+    return [Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale))];
+  }
+
   let pill = null;
   let pillFor = null;
   let hideTimer = 0;
@@ -230,6 +405,7 @@
   }
 
   function placePill(video) {
+    if (siteMode || stage) return;
     if (!pill) {
       const host = document.createElement('div');
       const shadow = host.attachShadow({ mode: 'closed' });
@@ -237,10 +413,12 @@
       pill = document.createElement('div');
       pill.className = 'cue-vr-pill';
       pill.append(
+        button('Enhanced', event => { if (event.isTrusted) openSite(pillFor); }),
         button('▣ Cinema', () => openScreen(pillFor)),
         button('◎ Watch VR', (event) => {
-          if (!event.isTrusted || !pillFor) return;
-          if (pillFor.mediaKeys) return openVr(pillFor);
+          if (!event.isTrusted) return;
+          if (!pillFor) return openSite(null);
+          if (protectedVideo(pillFor)) return openSite(pillFor);
           openScreen(pillFor, false, event);
         }),
         button('Playlist', () => openScreen(pillFor, true)),
@@ -251,8 +429,10 @@
     }
     pillFor = video;
     const box = video?.getBoundingClientRect() || { left: 8, top: 8 };
-    pill.style.left = `${Math.max(8, box.left + 12)}px`;
-    pill.style.top = `${Math.max(8, box.top + 12)}px`;
+    pill.style.maxWidth = 'calc(100vw - 32px)';
+    pill.style.flexWrap = 'wrap';
+    pill.style.left = `${Math.max(8, Math.min(innerWidth - pill.offsetWidth - 12, box.left + 12))}px`;
+    pill.style.top = `${Math.max(8, Math.min(innerHeight - pill.offsetHeight - 8, box.top + 12))}px`;
     pill.style.opacity = '1';
     pill.style.pointerEvents = 'auto';
     clearTimeout(hideTimer);
@@ -262,7 +442,7 @@
   }
 
   document.addEventListener('pointermove', (event) => {
-    if (stage) return;
+    if (stage || siteMode || !event.isTrusted || document.hidden) return;
     const hit = bigVideos().find((video) => {
       const box = video.getBoundingClientRect();
       return event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
@@ -275,7 +455,10 @@
 
   if (advertisedFeed() || inlineFeed() || /\.m3u8$/i.test(location.pathname)) placePill(null);
   document.addEventListener('pointermove', (event) => {
-    if (!stage && event.isTrusted && event.clientX < 110 && event.clientY < 65 && !bigVideos().length) placePill(null);
+    if (!stage && !siteMode && event.isTrusted && event.clientX < 75 && event.clientY < 45) {
+      const player = visiblePlayer();
+      placePill(player instanceof HTMLVideoElement ? player : null);
+    }
   }, { passive: true });
 
   function openVr(video) {
@@ -489,7 +672,8 @@
 
   function openScreen(originalVideo, startWithPlaylist = false, immersiveClick = null) {
     let video = originalVideo || document.createElement('video');
-    if (stage) return;
+    if (stage || siteMode) return;
+    if (protectedVideo(originalVideo) && !startWithPlaylist) return openSite(originalVideo);
     const host = document.createElement('div');
     const shadow = host.attachShadow({ mode: 'closed' });
     addStyle(shadow);
@@ -522,6 +706,14 @@
     const bar = document.createElement('div');
     bar.className = 'cue-vr-bar';
 
+    let economy = false;
+    const renderQuality = button('Render · Auto', () => {
+      economy = !economy;
+      renderQuality.textContent = economy ? 'Render · Light' : 'Render · Auto';
+      mediaChanged = true;
+      say(economy ? 'Light limits texture size and screen resolution. Use a lower source quality to reduce data.' :
+        'Automatic rendering keeps the source aspect ratio within the texture budget.');
+    });
     let limitMbps = 0;
     const quality = button('Native · Auto', () => {
       const levels = [0, 35, 15, 6];
@@ -596,7 +788,7 @@
       if (!event.isTrusted || !globalThis.browser?.runtime || entering || closed || xrSession) return;
       if (native) return stopNative();
       const url = webUrl(currentMedia?.url || video.currentSrc);
-      if (!picker && (!url?.startsWith('https:') || video.mediaKeys || video.srcObject)) {
+      if (!picker && (!url?.startsWith('https:') || protectedVideo(video) || video.srcObject)) {
         return say('Native VR needs an unprotected, direct HTTPS media URL. Site sign-ins and browser-only streams stay in the web player.');
       }
       const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, '0')).join('');
@@ -629,7 +821,10 @@
       btnNative.toggleAttribute('data-on', false);
       note.style.display = 'none';
       if (!closed && !prior.paused && prior.video === video) video.play().catch(() => {});
-      if (state === 'blocked' || state === 'error') say('Cue Shield or the native decoder could not play this source. Web playback is available.');
+      if (state === 'blocked' || state === 'error') {
+        if (originalVideo === video) backToSite('Native playback stalled or was unavailable. Continue in the site player.');
+        else say('Playback stopped. Check the connection or try a lower stream quality.');
+      }
     }
 
     function stopNative() {
@@ -921,6 +1116,7 @@
       button('Watch VR', watchVr), formatButton, quality, sep(),
       button('\u2212', () => zoomBy(1 / 1.15)), button('+', () => zoomBy(1.15)),
       button('Centre', resetAll),
+      button('Enhanced', () => backToSite()), renderQuality,
       sep(), btnOptics, btnMr, btnTools, btnPlaylist, btnNative,
       sep(), playButton,
       button('◎ Enter immersive', (event) => { if (event.isTrusted) enterImmersive(); }),
@@ -998,7 +1194,22 @@
     let xrSession = null;
     let entering = false;
     let closed = false;
+    let scaleCanvas, scaleContext, lastScaled = -Infinity, sitePending = false;
+    let xrTimer = 0;
     let uploaded = false;
+    function backToSite(reason = '') {
+      if (closed || sitePending) return;
+      sitePending = true;
+      // Allow the current GL or XR render callback to unwind before teardown.
+      queueMicrotask(() => {
+        if (closed) return;
+        close();
+        openSite(originalVideo, reason);
+      });
+    }
+    canvas.addEventListener('webglcontextlost', () => backToSite('The graphics session ended. Your site is still open.'));
+    function onEncrypted(event) { if (event.target === video) backToSite(); }
+    document.addEventListener('encrypted', onEncrypted, true);
     let failedSource = null;
     let uploadKey = '';
     let mediaChanged = true;
@@ -1024,6 +1235,7 @@
       say('Cue could not start WebGL. Cue fullscreen is available.');
     }
     if (program) frame = requestAnimationFrame(draw);
+    else if (originalVideo && !startWithPlaylist && !immersiveClick) backToSite('WebGL is unavailable. Continue in the site player.');
     bindVideo(video);
     addEventListener('pagehide', close, { once: true });
     globalThis.browser?.runtime?.onMessage.addListener(showNativeState);
@@ -1032,7 +1244,7 @@
 
     function watchVr(event) {
       if (!event.isTrusted || entering || closed || native || xrSession) return;
-      if (video.mediaKeys) return openVr(video);
+      if (protectedVideo(video)) return backToSite();
       const source = currentMedia?.url || video.currentSrc || '';
       if (/^https:.*\.(mp4|m4v|webm|m3u8|mpd)(?:[?#]|$)/i.test(source) && !video.srcObject && globalThis.browser?.runtime) {
         return toggleNative(event);
@@ -1089,22 +1301,32 @@
       const source = video.currentSrc;
       if (failedSource?.video === video && failedSource.src === source &&
           (!failedSource.width || (failedSource.width === video.videoWidth && failedSource.height === video.videoHeight))) return false;
-      if (video.videoWidth * video.videoHeight > 16777216) {
-        failedSource = { video, src: source, width: video.videoWidth, height: video.videoHeight };
-        say('Use Native VR for high-resolution direct video, or lower the site resolution for this canvas.');
-        return false;
-      }
-      if (video.videoWidth > gl.getParameter(gl.MAX_TEXTURE_SIZE) || video.videoHeight > gl.getParameter(gl.MAX_TEXTURE_SIZE)) {
-        failedSource = { video, src: source };
-        say('This video exceeds the WebGL texture limit. Try a smaller encoding or Cue fullscreen.');
-        return false;
-      }
+      if (protectedVideo(video)) { backToSite(); return false; }
+      const [tw, th] = renderSize(video.videoWidth, video.videoHeight, gl.getParameter(gl.MAX_TEXTURE_SIZE), economy);
+      const resized = tw !== video.videoWidth || th !== video.videoHeight;
       const stats = video.getVideoPlaybackQuality?.();
       const key = `${source}|${stats?.totalVideoFrames || video.currentTime}|${video.videoWidth}|${video.videoHeight}`;
       if (uploaded && !mediaChanged && key === uploadKey) return true;
       try {
         gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        let image = video;
+        if (resized) {
+          const now = performance.now();
+          if (!mediaChanged && uploaded && now-lastScaled < 1000 / (economy ? 24 : 30)) return true;
+          if (!scaleCanvas) {
+            scaleCanvas = document.createElement('canvas');
+            scaleContext = scaleCanvas.getContext('2d', {alpha:false});
+          }
+          if (scaleCanvas.width !== tw || scaleCanvas.height !== th) {
+            scaleCanvas.width = tw;
+            scaleCanvas.height = th;
+          }
+          scaleContext.drawImage(video, 0, 0, tw, th);
+          image = scaleCanvas;
+          lastScaled = now;
+        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        if (resized && gl.getError() !== gl.NO_ERROR) throw Error('Texture unavailable');
         uploaded = true;
         mediaChanged = false;
         uploadKey = key;
@@ -1112,7 +1334,8 @@
       } catch {
         uploaded = false;
         failedSource = { video, src: source };
-        say('This site restricts access to its video pixels. Open Cue fullscreen or use the site player.');
+        if (originalVideo === video) backToSite('This source needs its site player. Your page and controls are still available.');
+        else say('This encoding is unavailable to the canvas. Try a direct source in Native VR.');
         return false;
       }
     }
@@ -1189,9 +1412,9 @@
     function draw(now) {
       if (closed || xrSession) return;
       frame = requestAnimationFrame(draw);
-      if (native || entering) return;
+      if (native || entering || document.hidden) return;
       if (gl.isContextLost()) return;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = Math.min(window.devicePixelRatio || 1, economy ? 1 : 2, 4096 / Math.max(1,canvas.clientWidth), 2160 / Math.max(1,canvas.clientHeight));
       const w = Math.max(1, Math.round(canvas.clientWidth * ratio));
       const h = Math.max(1, Math.round(canvas.clientHeight * ratio));
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -1218,6 +1441,9 @@
       const mode = view.keyMode > 0 ? 'immersive-ar' : 'immersive-vr';
       let session;
       entering = true;
+      xrTimer = setTimeout(() => {
+        if (entering && !closed) backToSite('VR setup took too long. Try the site’s own immersive control.');
+      }, 18000);
       try {
         session = await navigator.xr.requestSession(mode, {
           optionalFeatures: ['local', 'dom-overlay'],
@@ -1312,7 +1538,7 @@
         await session?.end().catch(() => {});
         if (!closed) say(mode === 'immersive-ar' ? 'Immersive passthrough is unavailable. The MR key still works in the cinema canvas.' :
           'Cue could not start immersive WebXR. Try Screen Fullscreen or Cue fullscreen.');
-      } finally { entering = false; }
+      } finally { entering = false; clearTimeout(xrTimer); }
     }
 
     function say(text) { note.textContent = text; note.style.display = 'block'; }
@@ -1320,6 +1546,9 @@
     function close() {
       if (closed) return;
       closed = true;
+      clearTimeout(xrTimer);
+      document.removeEventListener('encrypted', onEncrypted, true);
+      if (scaleCanvas) scaleCanvas.width = scaleCanvas.height = 1;
       cancelAnimationFrame(frame);
       sourceRequest?.abort();
       stopNative();

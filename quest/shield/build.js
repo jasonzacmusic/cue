@@ -48,11 +48,11 @@ const sharedThreatSrc = [
 ].join('\n');
 fs.writeFileSync(path.join(__dirname, 'src/rules.js'), `${sharedThreatSrc}\n`);
 
-const pkg = require('../../package.json');
+// Gecko checks this version when refreshing the built-in extension on update.
 fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({
   manifest_version: 2,
   name: 'Cue Shield',
-  version: pkg.version,
+  version: '0.9.0',
   description: 'Blocks ads, trackers and dangerous sites with the same lists as desktop Cue.',
   browser_specific_settings: { gecko: { id: 'shield@cue.nathanielschool.com' } },
   incognito: 'spanning',
