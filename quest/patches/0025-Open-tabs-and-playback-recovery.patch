@@ -1,0 +1,408 @@
+From ee2c2adc4f8b242d63db3869b28d615830fdc78c Mon Sep 17 00:00:00 2001
+From: cue <cue@localhost>
+Date: Thu, 31 Dec 2026 21:15:37 +0530
+Subject: [PATCH] Keep open tabs and recover stalled adaptive cinema playback
+
+---
+ app/build.gradle                              |  2 +-
+ .../wolvic/browser/CueCinemaPlayer.java       | 45 ++++++++--
+ .../wolvic/browser/CueStreamLimits.java       | 12 +++
+ .../wolvic/browser/engine/CueTabRules.java    | 50 +----------
+ .../wolvic/ui/widgets/TopBarWidget.java       |  3 +-
+ .../wolvic/ui/widgets/WindowWidget.java       |  3 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 83 ++++---------------
+ app/src/main/res/values/cue_tabs.xml          |  6 +-
+ 8 files changed, 83 insertions(+), 121 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/CueStreamLimits.java
+
+diff --git a/app/build.gradle b/app/build.gradle
+index b52e14f..750bac7 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -101,7 +101,7 @@ def isWebKitAvailable = {
+ }
+ 
+ // Version names for Gecko and Chromium releases.
+-def GECKO_VERSION_NAME = '0.8.2' // Cue for Quest's own version (Wolvic 1.11 underneath)
++def GECKO_VERSION_NAME = '0.9.0' // Cue for Quest's own version (Wolvic 1.11 underneath)
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
+ android {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+index 29ace8e..0a9d056 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/CueCinemaPlayer.java
+@@ -50,6 +50,30 @@ public final class CueCinemaPlayer {
+     private final Surface surface;
+     private volatile boolean closed;
+     private boolean started;
++    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
++    private final Runnable lower;
++    private final Runnable timeout;
++    private int limit;
++
++    private void setLimit(int mbps) {
++        limit = mbps;
++        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
++                .clearViewportSizeConstraints()
++                .setMaxVideoBitrate(mbps == 0 ? Integer.MAX_VALUE : mbps * 1000000)
++                .build());
++    }
++
++    private void watchBuffer() {
++        if (!closed && started && player.getPlayWhenReady() && player.getPlaybackState() == Player.STATE_BUFFERING) {
++            if (!handler.hasCallbacks(timeout)) {
++                handler.postDelayed(lower, 6000);
++                handler.postDelayed(timeout, 22000);
++            }
++        } else {
++            handler.removeCallbacks(lower);
++            handler.removeCallbacks(timeout);
++        }
++    }
+ 
+     public CueCinemaPlayer(Context context, String id, Uri uri, boolean hls, int limitMbps, Surface surface,
+                            long position, boolean muted, float volume, Listener listener) {
+@@ -82,6 +106,7 @@ public final class CueCinemaPlayer {
+         // Hardware video decoder only. Audio codecs and container parsing use Media3's
+         // regular pipeline. The hardware/OS still decides which sizes and rates it supports.
+         DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
++                .setEnableDecoderFallback(true)
+                 .setMediaCodecSelector((mimeType, secure, tunneling) ->
+                         MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling).stream()
+                                 .filter(codec -> !mimeType.startsWith("video/") || codec.hardwareAccelerated)
+@@ -90,11 +115,13 @@ public final class CueCinemaPlayer {
+                 .setMediaSourceFactory(new DefaultMediaSourceFactory(requests))
+                 .build();
+         // Media3 adapts to measured throughput within the device and user limits.
+-        int cap = limitMbps == 6 || limitMbps == 15 || limitMbps == 35 ? limitMbps * 1000000 : Integer.MAX_VALUE;
+-        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+-                .clearViewportSizeConstraints()
+-                .setMaxVideoBitrate(cap)
+-                .build());
++        setLimit(CueStreamLimits.initial(limitMbps));
++        timeout = () -> { if (!closed) listener.onFinished(true); };
++        lower = () -> {
++            if (!closed && limit != 6 && "https".equalsIgnoreCase(uri.getScheme())) {
++                setLimit(CueStreamLimits.lower(limit));
++            }
++        };
+         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
+         player.setVolume(muted ? 0f : volume);
+         player.setVideoSurface(surface);
+@@ -109,6 +136,7 @@ public final class CueCinemaPlayer {
+                 if (!started) {
+                     started = true;
+                     listener.onPlaying();
++                    watchBuffer();
+                 }
+             }
+ 
+@@ -118,8 +146,14 @@ public final class CueCinemaPlayer {
+                 listener.onFinished(true);
+             }
+ 
++            @Override
++            public void onPlayWhenReadyChanged(boolean ready, int reason) {
++                watchBuffer();
++            }
++
+             @Override
+             public void onPlaybackStateChanged(int state) {
++                watchBuffer();
+                 if (state == Player.STATE_ENDED) listener.onFinished(false);
+             }
+         });
+@@ -145,6 +179,7 @@ public final class CueCinemaPlayer {
+     public void close() {
+         if (closed) return;
+         closed = true;
++        handler.removeCallbacksAndMessages(null);
+         shut(client, () -> {
+             player.clearVideoSurface(surface);
+             player.release();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CueStreamLimits.java b/app/src/common/shared/com/igalia/wolvic/browser/CueStreamLimits.java
+new file mode 100644
+index 0000000..59e5edf
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/CueStreamLimits.java
+@@ -0,0 +1,12 @@
++package com.igalia.wolvic.browser;
++
++/** Quality ceilings in Mbps. Zero means automatic. Only lower the ceiling for this play. */
++public final class CueStreamLimits {
++    private CueStreamLimits() {}
++    public static int initial(int choice) {
++        return choice == 6 || choice == 15 || choice == 35 ? choice : 0;
++    }
++    public static int lower(int current) {
++        return current == 0 ? 35 : current == 35 ? 15 : 6;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
+index f6985c7..db940a6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/CueTabRules.java
+@@ -1,53 +1,11 @@
+ package com.igalia.wolvic.browser.engine;
+ 
+-/**
+- * Cue's two kinds of tab, as plain rules with no Android in them so they can be tested on any
+- * computer (quest/test/CueTabRulesTest.java).
+- *
+- * "Just for now": every tab you open. Cleared 24 hours after it was last used.
+- * "Kept": stays until you close it. Every tab saved by a Cue older than 0.8.0 counts as kept,
+- * because those files do not say which kind a tab is.
+- * Vanish tabs are neither: these rules never touch them and they are never saved.
+- */
++/** Open tabs survive until closed. Only non-private saved sessions can be recovered. */
+ public final class CueTabRules {
++    private CueTabRules() {}
+ 
+-    public static final long CLEAR_AFTER_MS = 24L * 60 * 60 * 1000;
+-
+-    // A headset whose battery ran flat can start with its clock years in the past.
+-    static final long CLOCK_IS_SET_AFTER = 1577836800000L; // 1 January 2020
+-
+-    public enum Verdict {
+-        /** Leave the tab as it is. */
+-        LEAVE,
+-        /** Leave the tab and note that it was used now. */
+-        STAMP,
+-        /** Its 24 hours are over. */
+-        CLEAR
+-    }
+-
+-    private CueTabRules() {
+-    }
+-
+-    /**
+-     * @param aHeld     the tab belongs to an open window, seen or not
+-     * @param aInUse    the tab is in a window on show, or is playing something
+-     * @param aLastUse  when the tab was last used, 0 when that was never written down
+-     */
+-    public static Verdict judge(boolean aJustForNow, boolean aPrivate, boolean aHeld, boolean aInUse,
+-                                long aLastUse, long aNow) {
+-        if (aPrivate || !aJustForNow) {
+-            return Verdict.LEAVE;
+-        }
+-        if (aNow < CLOCK_IS_SET_AFTER) {
+-            return Verdict.LEAVE; // the clock is wrong: decide when it is right
+-        }
+-        if (aInUse || aLastUse < CLOCK_IS_SET_AFTER) {
+-            return Verdict.STAMP; // in use, or no usable time: its 24 hours start now
+-        }
+-        if (aHeld || aLastUse > aNow) {
+-            return Verdict.LEAVE;
+-        }
+-        return aNow - aLastUse >= CLEAR_AFTER_MS ? Verdict.CLEAR : Verdict.LEAVE;
++    public static boolean restore(boolean readable, boolean vanish) {
++        return readable && !vanish;
+     }
+ 
+     /** Where each saved tab ends up once the cleared ones are gone, or -1 for a cleared one. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index d9b255d..e77ab3e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -692,7 +692,8 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         if (target == null && w != null) target = w.getFocusedWindow();
+         if (target == null) return;
+         String guide =
+-                "Tabs • Tabs you open are just for now: they sit in the strip above the page and clear 24 hours after you last used them. Tap the pin to keep one in the list on the left, and the clock there to send it back.\n\n" +
++                "Tabs • Open tabs stay until you close them. Pin a tab to move it to the left. Tap the clock to put it back. Use Vanish for private sessions.\n\n" +
++                "Video • Choose Enhanced to keep the site and its controls, or use VR for compatible video.\n\n" +
+                 "Windows • Pinch index and thumb or hold the trigger on Move. Point left, right, up or down. Push or pull, or tilt the stick to change depth. Solo shows one centered window. Arrange keeps each position.\n\n" +
+                 "Hands • Pinch thumb and middle finger and flick sideways for tabs, up for a new tab or down for the next window. Double pinch for the address bar. Stretch both middle pinches to resize. Hold thumb and little finger for one second to show or hide Vanish.\n\n" +
+                 "One controller • Stick scrolls. Click for next window. Grip + stick switches tabs sideways, opens a tab up, or asks to close after holding down. Tap Grip + A/X for layouts or hold both and tilt the stick to resize. Grip + B/Y switches Vanish. A/X opens the keyboard.\n\n" +
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index d4aca19..8ca92c2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -2197,6 +2197,9 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             captureImage();
+         }
+ 
++        if (b && mSession != null && !mSession.isPrivateMode() && mWidgetManager.getWindows() != null) {
++            mWidgetManager.getWindows().cueCheckpoint();
++        }
+         mViewModel.setIsLoading(false);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 1657607..c8c694d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -231,7 +231,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         mIsRestoreEnabled = SettingsStore.getInstance(mContext).isRestoreTabsEnabled();
+         mStateStore = new WindowsStateStore(mContext);
+         mWindowsState = mStateStore.read();
+-        if (mIsRestoreEnabled) cueClearSavedTabs(mWindowsState);
++        if (mIsRestoreEnabled) cueValidateSavedTabs(mWindowsState);
+         restoreWindows();
+     }
+ 
+@@ -250,6 +250,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         sessions = SessionStore.get().getSessions(false);
+ 
+         state.tabs = sessions.stream()
++                .filter(session -> !session.isPrivateMode() && !session.isWebExtensionSession())
+                 .map(Session::getSessionState)
+                 .filter(sessionState -> HistoryStore.getBLOCK_LIST().stream().noneMatch(uri ->
+                     sessionState.mUri != null && sessionState.mUri.startsWith(uri)
+@@ -699,8 +700,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+     public void onPause() {
+         mIsPaused = true;
+-        mTabClearHandler.removeCallbacks(mTabClearTick);
+-        cueClearOldTabs(); // notes the tabs on show as used now
++        mCheckpointHandler.removeCallbacks(mCheckpoint);
+         saveState();
+     }
+ 
+@@ -713,8 +713,6 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         TelemetryService.resetOpenedWindowsCount(mRegularWindows.size(), false);
+         TelemetryService.resetOpenedWindowsCount(mPrivateWindows.size(), true);
+ 
+-        mTabClearHandler.removeCallbacks(mTabClearTick);
+-        mTabClearHandler.post(mTabClearTick);
+     }
+ 
+     public boolean isPaused() {
+@@ -722,7 +720,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     public void onDestroy() {
+-        mTabClearHandler.removeCallbacks(mTabClearTick);
++        mCheckpointHandler.removeCallbacks(mCheckpoint);
+         if (mTabsWidget != null && !mTabsWidget.isReleased()) {
+             mTabsWidget.releaseWidget();
+             mTabsWidget = null;
+@@ -981,43 +979,25 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+     }
+ 
+-    // ---- Cue 0.8.0: "just for now" and "kept" tabs (the rules are in CueTabRules)
+-
+-    private static final long TAB_CLEAR_EVERY_MS = 30 * 60 * 1000;
+-    private final android.os.Handler mTabClearHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+-    private final Runnable mTabClearTick = new Runnable() {
+-        @Override
+-        public void run() {
+-            cueClearOldTabs();
+-            mTabClearHandler.postDelayed(this, TAB_CLEAR_EVERY_MS);
+-        }
++    // Never expire open tabs on a timer. Coalesce a burst of navigation, close and
++    // switch events. onPause persists immediately even if the timer hasn't fired yet.
++    private final android.os.Handler mCheckpointHandler = new android.os.Handler(android.os.Looper.getMainLooper());
++    private final Runnable mCheckpoint = () -> {
++        if (mAfterRestore && !mIsPaused && SettingsStore.getInstance(mContext).isRestoreTabsEnabled()) saveState();
+     };
+ 
+-    /** Before anything is reopened: drops the saved just-for-now tabs whose 24 hours are over. */
+-    private void cueClearSavedTabs(@Nullable WindowsState aState) {
++    public void cueCheckpoint() {
++        if (!mAfterRestore || mIsPaused || mPrivateMode) return;
++        if (!mCheckpointHandler.hasCallbacks(mCheckpoint)) mCheckpointHandler.postDelayed(mCheckpoint, 650);
++    }
++
++    private void cueValidateSavedTabs(@Nullable WindowsState aState) {
+         if (aState == null || aState.tabs == null) return;
+-        // A tab that could not be read back comes as null, and nothing can be opened from it.
+-        long now = System.currentTimeMillis();
+         boolean[] cleared = new boolean[aState.tabs.size()];
+         boolean any = false;
+         for (int i = 0; i < cleared.length; i++) {
+             com.igalia.wolvic.browser.engine.SessionState tab = aState.tabs.get(i);
+-            if (tab == null) {
+-                cleared[i] = true;
+-            } else {
+-                boolean vanish = tab.cueIsVanish();
+-                switch (CueTabRules.judge(tab.mCueJustForNow, vanish, false, false, tab.mLastUse, now)) {
+-                    case CLEAR:
+-                        cleared[i] = true;
+-                        cueRememberClosed(tab.mUri, tab.mTitle, false);
+-                        break;
+-                    case STAMP:
+-                        tab.mLastUse = now;
+-                        break;
+-                    default:
+-                        break;
+-                }
+-            }
++            cleared[i] = !CueTabRules.restore(tab != null, tab != null && tab.cueIsVanish());
+             any |= cleared[i];
+         }
+         if (!any) return;
+@@ -1057,35 +1037,6 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         aState.regularWindowsState.addAll(stay);
+     }
+ 
+-    /** While Cue is running: a tab in a window, or one playing something, is never taken away. */
+-    private void cueClearOldTabs() {
+-        if (!mAfterRestore) return;
+-        long now = System.currentTimeMillis();
+-        boolean any = false;
+-        for (Session tab : new ArrayList<>(SessionStore.get().getSessions(false))) {
+-            WindowWidget holder = getWindowWithSession(tab, false);
+-            boolean inUse = tab.getActiveVideo() != null || (!mPrivateMode && holder != null && holder.isVisible());
+-            switch (CueTabRules.judge(tab.cueIsJustForNow(), tab.isPrivateMode(), holder != null, inUse, tab.getLastUse(), now)) {
+-                case STAMP:
+-                    tab.updateLastUse();
+-                    break;
+-                case CLEAR:
+-                    recordClosedSession(tab, false);
+-                    mParkedRegularSessions.remove(tab);
+-                    BitmapCache.getInstance(mContext).removeBitmap(tab.getId());
+-                    SessionStore.get().destroySession(tab);
+-                    any = true;
+-                    break;
+-                default:
+-                    break;
+-            }
+-        }
+-        if (any) {
+-            updateViews();
+-            saveState();
+-        }
+-    }
+-
+     /** One tap moves a tab between the strip above the page and the list on its left. */
+     public void cueSetKept(@Nullable Session tab, boolean kept) {
+         if (tab == null || tab.isPrivateMode() || tab.isWebExtensionSession()) return;
+@@ -2796,6 +2747,7 @@ public void selectTab(@NonNull Session aTab) {
+                 (popUpSession == null && aTab.isWebExtensionSession()) || parentPopupSession == currentWindowSession ?
+                         WindowWidget.LEAVE_CURRENT_SESSION_ACTIVE :
+                         WindowWidget.DEACTIVATE_CURRENT_SESSION);
++        cueCheckpoint();
+         updateViews();
+     }
+ 
+@@ -3023,6 +2975,7 @@ public void selectTab(@NonNull Session aTab) {
+                 SessionStore.get().destroySession(session);
+             }
+         }
++        cueCheckpoint();
+         updateViews();
+     }
+ 
+diff --git a/app/src/main/res/values/cue_tabs.xml b/app/src/main/res/values/cue_tabs.xml
+index 28664e0..7c9694c 100644
+--- a/app/src/main/res/values/cue_tabs.xml
++++ b/app/src/main/res/values/cue_tabs.xml
+@@ -4,9 +4,9 @@
+     <string name="cue_keep" translatable="false">Keep</string>
+     <string name="cue_keep_tab" translatable="false">Keep this tab</string>
+     <string name="cue_kept" translatable="false">Kept</string>
+-    <string name="cue_just_for_now" translatable="false">Just for now</string>
+-    <string name="cue_just_for_now_tab" translatable="false">Make this tab just for now</string>
+-    <string name="cue_strip_empty" translatable="false">New tabs open here and clear after 24 hours</string>
++    <string name="cue_just_for_now" translatable="false">Open tabs</string>
++    <string name="cue_just_for_now_tab" translatable="false">Return to open tabs</string>
++    <string name="cue_strip_empty" translatable="false">New tabs stay here until you close them</string>
+     <string name="cue_all_tabs" translatable="false">All tabs</string>
+     <string name="cue_close_tab" translatable="false">Close tab</string>
+     <string name="cue_vanish" translatable="false">Vanish on or off</string>
+-- 
+2.98.0
+

@@ -22,7 +22,7 @@ if grep -nE "new std::function|reinterpret_cast<std::function" "$app"/main/cpp/{
 fi
 "$out/press"
 "${bin}javac" -d "$out/java" -sourcepath "$here/stubs" \
-  "$java/browser/engine/CueTabRules.java" "$java/input/CueKeyboardDock.java" "$java/input/MotionEventGenerator.java" \
+  "$java/browser/CueStreamLimits.java" "$java/browser/engine/CueTabRules.java" "$java/input/CueKeyboardDock.java" "$java/input/MotionEventGenerator.java" \
   "$java/FinalizerRunnable.java" "$here/FirstDrawTest.java" \
   "$here/CueTabRulesTest.java" "$here/CueKeyboardDockTest.java" "$here/TwoHandTypingTest.java"
 "${bin}java" -cp "$out/java" com.igalia.wolvic.FirstDrawTest

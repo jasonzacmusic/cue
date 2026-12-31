@@ -100,7 +100,26 @@ PY
 fi
 
 NAME=Cue-quest
-if [ "${CUE_DIAG:-}" = 1 ]; then
+# This dedicated device-test branch uses its own profile in the existing Quest CI.
+if [ "${GITHUB_REF:-}" = refs/heads/codex/cue-quest-cinema ] && [ -z "${CUE_AUDIT:-}${CUE_DIAG:-}${CUE_FLAT:-}" ]; then
+  CUE_CINEMA=1
+fi
+if [ "${CUE_CINEMA:-}" = 1 ]; then
+  # Separate profile for on-headset tests. Never enable the diagnostic bridge here.
+  NAME=Cue-quest-cinema
+  python3 - <<'PROFILE'
+from pathlib import Path
+gradle = Path("app/build.gradle")
+s = gradle.read_text()
+for old, new in [('applicationId = "com.nathanielschool.cue.quest"', 'applicationId = "com.nathanielschool.cue.quest.cinema"'),
+                 ("resValue 'string', 'app_name', 'Cue'", "resValue 'string', 'app_name', 'Cue Cinema'")]:
+    assert s.count(old) == 1, old
+    s = s.replace(old, new)
+gradle.write_text(s)
+manifest = Path("app/src/main/AndroidManifest.xml")
+manifest.write_text(manifest.read_text().replace('android:host="com.nathanielschool.cue.quest"', 'android:host="com.nathanielschool.cue.quest.cinema"'))
+PROFILE
+elif [ "${CUE_DIAG:-}" = 1 ]; then
   # A diagnostic copy (…quest.diag): like the audit copy, plus the engine's and extensions'
   # console messages in the headset log. Never for daily use or for the trace test.
   echo "== Diagnostic copy"
