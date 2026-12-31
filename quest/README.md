@@ -4,6 +4,45 @@ Cue's browser for the Quest 3: ordinary sites, big-screen video, WebXR and 180°
 with Vanish and Cue's shield (ads, trackers, malware and phishing) working the same way as on the
 Mac, Windows and Linux.
 
+## Cue Quest 0.9.0 · Enhanced viewing and tab recovery
+
+Point at a playing video or the top left of any web page and choose **Enhanced**.
+The page keeps its player, captions, account and interactive controls. **Full site**
+works on the page as a whole, including an embedded player. **Room** shades the area
+around the player. **Picture** changes the appearance of eligible video. **Hide**
+folds the controls and **Done** restores the original view. Enhanced mode stores no
+session data. A provider can still expire a session or require a supported browser.
+
+Use the site's VR button for its immersive environment. For accessible sources,
+**Watch VR** and **Cinema** offer Cue's projection and optics controls. The Light
+option caps render size at roughly two megapixels. This can reduce GPU work but
+does not change the delivered file. The native HLS or DASH player starts with the
+chosen bitrate ceiling. After six seconds of rebuffering it tries the next lower
+ceiling. After 22 seconds of uninterrupted rebuffering it returns control to the
+page. Encrypted media stays with the provider. A network error or loss of graphics
+context can return the user to the original page without an automatic reload.
+
+Regular tabs no longer expire after 24 hours. Pinning controls their placement.
+Tab restoration is on by default. Cue saves regular tabs after successful page
+loads, switches and closes, with a 650 ms delay to combine rapid changes. Pause
+also saves the current state. Vanish tabs stay out of recovery. **Reopen** uses
+the current session's recently closed list while history is enabled.
+
+### Verification and packaging
+
+Run the existing Quest checks with patches 0025 and 0026 applied. Also run
+`node --test quest/test/cinema.test.js quest/test/enhanced.test.cjs` with
+Playwright, Chrome and FFmpeg available. The browser test uses local generated
+media and a disposable session. It tests a simulated encrypted event, offline
+status, full site, visual controls, tab isolation, resolution limits and cleanup.
+It cannot certify provider playback or headset optics.
+
+`CUE_CINEMA=1` makes a separate device-test package named Cue Cinema with an
+empty profile. The dedicated `codex/cue-quest-cinema` CI branch chooses this
+profile for its Quest build. It has no audit bridge. Leave the original package
+and signing identity intact. A release from the normal branch keeps the existing
+Cue package name and requires the original signing key.
+
 ## Cue Quest 0.8.2 · faults only · 23 December 2026
 
 Patch 0024, and nothing new to use. versionCode 203444003.
